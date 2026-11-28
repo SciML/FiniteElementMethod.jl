@@ -5,15 +5,23 @@ using FerriteGmsh: FerriteGmsh
 
 const gmsh = FerriteGmsh.gmsh
 
-# Opens the file as a new model, checks the names of its boundary physical groups and converts that model.
-# FerriteGmsh.togrid(file) would open it a second time. A Gmsh session that the caller started stays as it
-# was, with its current model; a session started here is finalized, also when the conversion throws.
-function _read_grid(file)
-    should_finalize = FerriteGmsh.Gmsh.initialize()
+const GMSH_LOCK = ReentrantLock() # Gmsh has one process-wide session and current model
+
+# Opens `copied` as a new model, checks the names of its boundary physical groups and converts that model; the
+# errors name `file`. FerriteGmsh.togrid(copied) would open it a second time. A Gmsh session that the caller
+# started stays as it was, with its current model, views and `Mesh.SaveAll`; a session started here is finalized,
+# also when the conversion throws.
+function _read_grid(copied, file)
+    should_finalize = FerriteGmsh.Gmsh.initialize(; finalize_atexit = false)
     previous = gmsh.model.getCurrent()
+    save_all = gmsh.option.getNumber("Mesh.SaveAll") # togrid sets it and does not restore it when it throws
+    views = gmsh.view.getTags()
+    view_names = [gmsh.view.option.getString(view, "Name") for view in views]
     try
+        # Gmsh appends a data section of the file to the view of the same name, so the caller's are renamed meanwhile
+        foreach(view -> gmsh.view.option.setString(view, "Name", "FiniteElementMethod gmsh_domain $view"), views)
         gmsh.model.add("FiniteElementMethod gmsh_domain") # Gmsh.open loads into an empty current model, so the caller's is never reused
-        gmsh.open(file)
+        gmsh.open(copied)
         facedim = Int(gmsh.model.getDimension()) - 1
         names = [gmsh.model.getPhysicalName(d, tag) for (d, tag) in gmsh.model.getPhysicalGroups(facedim)]
         isempty(names) && throw(
@@ -24,9 +32,12 @@ function _read_grid(file)
         )
         return FerriteGmsh.togrid()
     finally
+        gmsh.option.setNumber("Mesh.SaveAll", save_all)
         if should_finalize
             FerriteGmsh.Gmsh.finalize()
         else
+            foreach(gmsh.view.remove, setdiff(gmsh.view.getTags(), views))
+            foreach((view, name) -> gmsh.view.option.setString(view, "Name", name), views, view_names)
             gmsh.model.remove()
             isempty(previous) || gmsh.model.setCurrent(previous)
         end
@@ -36,7 +47,14 @@ end
 function FiniteElementMethod.gmsh_domain(path::AbstractString)
     file = String(path)
     isfile(file) || throw(ArgumentError("gmsh_domain: no such file $(repr(file))"))
-    return MeshDomain(_read_grid(file))
+    # Gmsh runs a file that it does not recognise as a mesh as a script, and after opening a file it does the same
+    # with `<file>.opt`. So it gets a copy with no neighbours, and only if the content is MSH.
+    return mktempdir() do dir
+        copied = cp(file, joinpath(dir, "mesh.msh"); follow_symlinks = true)
+        read(copied, ncodeunits("\$MeshFormat")) == codeunits("\$MeshFormat") ||
+            throw(ArgumentError("gmsh_domain: $(repr(file)) is not a Gmsh MSH file, which starts with `\$MeshFormat`"))
+        MeshDomain(lock(() -> _read_grid(copied, file), GMSH_LOCK))
+    end
 end
 
 end # module

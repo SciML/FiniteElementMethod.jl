@@ -9,7 +9,7 @@ using ModelingToolkit: t_nounits as t
 @variables x y u(..)
 Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
 
-function write_lshape(path; h = 0.5, groups = true, unnamed = false, order = 1)
+function write_lshape(path; h = 0.5, groups = true, unnamed = false, order = 1, names = ("inlet", "outlet", "wall"))
     Gmsh.initialize()
     try
         gmsh.option.setNumber("General.Terminal", 0)
@@ -20,9 +20,9 @@ function write_lshape(path; h = 0.5, groups = true, unnamed = false, order = 1)
         surface = gmsh.model.geo.addPlaneSurface([gmsh.model.geo.addCurveLoop(lines)])
         gmsh.model.geo.synchronize()
         if groups
-            gmsh.model.addPhysicalGroup(1, [lines[6]], -1, unnamed ? "" : "inlet")
-            gmsh.model.addPhysicalGroup(1, [lines[2]], -1, unnamed ? "" : "outlet")
-            gmsh.model.addPhysicalGroup(1, lines[[1, 3, 4, 5]], -1, unnamed ? "" : "wall")
+            gmsh.model.addPhysicalGroup(1, [lines[6]], -1, unnamed ? "" : names[1])
+            gmsh.model.addPhysicalGroup(1, [lines[2]], -1, unnamed ? "" : names[2])
+            gmsh.model.addPhysicalGroup(1, lines[[1, 3, 4, 5]], -1, unnamed ? "" : names[3])
             gmsh.model.addPhysicalGroup(2, [surface], -1, "domain")
         end
         gmsh.option.setNumber("Mesh.ElementOrder", order)
@@ -64,6 +64,8 @@ end
         @test_throws "has no facet set :outflow; valid names are :inlet, :outlet, :wall" boundarypiece(Ω, :outflow)
         sol, sol_manual = lshape_solution(Ω), lshape_solution(manual)
         @test maximum(abs, sol[u(t, x, y)][end, :] .- sol_manual[u(t, x, y)][end, :]) < 1.0e-12
+        @test sol.t[end] == 1
+        @test sol[u(t, x, y)][end, :] ≈ sol[x] .^ 2 .+ sol[y] .^ 2 .+ 8 atol = 1.0e-8
 
         @test_throws "no such file" gmsh_domain(joinpath(dir, "missing.msh"))
         bare = write_lshape(joinpath(dir, "bare.msh"); groups = false)
@@ -92,7 +94,9 @@ end
                 @test gmsh.model.list() == models
                 @test gmsh.model.getCurrent() == "caller"
             end
-            @test_throws Exception gmsh_domain(cubic)
+            gmsh.option.setNumber("Mesh.SaveAll", 0)
+            @test_throws "unsupported gmsh element type" gmsh_domain(cubic)
+            @test gmsh.option.getNumber("Mesh.SaveAll") == 0
             @test gmsh.model.list() == models
             @test gmsh.model.getCurrent() == "caller"
         finally
@@ -101,7 +105,92 @@ end
         @test iszero(gmsh.isInitialized())
         @test_throws Exception gmsh_domain(cubic)
         @test iszero(gmsh.isInitialized())
-        @test gmsh_domain(path) isa MeshDomain
-        @test iszero(gmsh.isInitialized())
+        hooks = length(Base.atexit_hooks)
+        for _ in 1:2
+            @test gmsh_domain(path) isa MeshDomain
+            @test iszero(gmsh.isInitialized())
+        end
+        @test length(Base.atexit_hooks) == hooks
+    end
+end
+
+# Shows: the data sections of a file leave the caller's views as they were: none is added, and a view with the
+#        name of a data section does not receive its values.
+@testset "gmsh_domain leaves the caller's views as they were" begin
+    mktempdir() do dir
+        path = write_lshape(joinpath(dir, "data.msh"))
+        open(path, "a") do io # one value at node 1, time step 1
+            print(io, "\$NodeData\n1\n\"temperature\"\n1\n1.0\n3\n1\n1\n1\n1 2.0\n\$EndNodeData\n")
+        end
+        Gmsh.initialize()
+        try
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.model.add("caller")
+            gmsh.model.geo.addPoint(0, 0, 0, 1)
+            gmsh.model.geo.synchronize()
+            gmsh.model.mesh.generate(0)
+            own = gmsh.view.add("temperature")
+            gmsh.view.addModelData(own, 0, "caller", "NodeData", [1], [[5.0]], 0.0, 1)
+            views = gmsh.view.getTags()
+            @test gmsh_domain(path) isa MeshDomain
+            @test gmsh.view.getTags() == views
+            @test gmsh.view.option.getString(own, "Name") == "temperature"
+            @test gmsh.view.option.getNumber(own, "NbTimeStep") == 1
+        finally
+            Gmsh.finalize()
+        end
+    end
+end
+
+# Shows: Gmsh runs what it does not recognise as a mesh as a script, and after opening a file it does the same
+#        with `<file>.opt`. `gmsh_domain` passes neither to Gmsh. The fixtures are plain text that does nothing.
+@testset "gmsh_domain gives Gmsh nothing to run as a script" begin
+    mktempdir() do dir
+        text = "this is not a mesh\n"
+        path = write_lshape(joinpath(dir, "sidecar.msh"))
+        write(path * ".opt", text)
+        Gmsh.initialize()
+        try
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.logger.start()
+            for name in ("text.msh", "text.geo")
+                write(joinpath(dir, name), text)
+                @test_throws ArgumentError gmsh_domain(joinpath(dir, name))
+            end
+            @test !any(contains("Reading"), gmsh.logger.get())
+            @test gmsh_domain(path) isa MeshDomain
+            @test !any(contains(".opt"), gmsh.logger.get())
+            gmsh.logger.stop()
+        finally
+            Gmsh.finalize()
+        end
+    end
+end
+
+# Shows: imports from several tasks take turns, so each returns the groups of its own file and the caller's
+#        model stays. The test holds the lock of the extension, so that both imports are pending at once.
+@testset "gmsh_domain imports take turns" begin
+    mktempdir() do dir
+        names = (("inlet", "outlet", "wall"), ("west", "east", "rest"))
+        paths = [write_lshape(joinpath(dir, "$(first(n)).msh"); names = n) for n in names]
+        gmsh_lock = Base.get_extension(FiniteElementMethod, :FiniteElementMethodFerriteGmshExt).GMSH_LOCK
+        Gmsh.initialize()
+        try
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.model.add("caller")
+            models = gmsh.model.list()
+            imports = lock(gmsh_lock) do
+                tasks = [Threads.@spawn(gmsh_domain(p)) for p in paths]
+                @test timedwait(() -> any(istaskdone, tasks), 1.0) == :timed_out
+                tasks
+            end
+            for (task, n) in zip(imports, names)
+                @test issetequal(keys(fetch(task).mesh.facetsets), n)
+            end
+            @test gmsh.model.list() == models
+            @test gmsh.model.getCurrent() == "caller"
+        finally
+            Gmsh.finalize()
+        end
     end
 end

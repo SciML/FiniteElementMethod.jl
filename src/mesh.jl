@@ -218,7 +218,11 @@ The `MeshDomain` of the Gmsh mesh file `path` (a `.msh` file), read with Ferrite
 physical group of dimension `dim - 1` is a boundary piece, so `boundarypiece(Ω, :inlet)` is the physical group
 `"inlet"`. A missing file, a mesh without physical groups of that dimension, or physical groups that are
 unnamed or share a name (FerriteGmsh keys facet sets by name, so they would overwrite each other) is an
-`ArgumentError`.
+`ArgumentError`, as is a file that does not start with `\$MeshFormat`. Gmsh reads a temporary copy, so option
+files next to `path` (`path.opt`) are not applied.
+
+Gmsh has one session per process. Calls of `gmsh_domain` from several tasks take turns; your own calls into Gmsh
+from other tasks must not run at the same time.
 """
 function gmsh_domain(path)
     throw(ArgumentError("gmsh_domain needs FerriteGmsh.jl; run `using FerriteGmsh` first"))
