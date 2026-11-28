@@ -28,7 +28,7 @@ Restrictions of this release:
   - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
   - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
   - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
-  - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`, and `operators` takes them only with `periodic_identification = true`, returning their identification as the matrix `P`. Interface conditions between regions have no syntax; every field lives on the whole mesh.
+  - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`. For `operators`, their identification is the matrix `P`. Pass `periodic_identification = true` to obtain `P`. The default call accepts periodic cases in which every dof of each pair is prescribed. Interface conditions between regions have no syntax; every field lives on the whole mesh.
   - Boundary pieces must be disjoint and lie on the boundary. Boundary facets with no condition for a field get the natural zero-flux condition, with a warning when that field's equation has a flux; `natural` declares them and `boundary_check` makes the warning an error or turns it off.
   - Where two Dirichlet pieces of one field meet, the condition listed last in the `PDESystem` wins.
   - Every field with a time derivative needs an initial condition, linear in that one field and finite at every node.
@@ -160,12 +160,13 @@ time-dependent data are compared again at every evaluation by the solver; a diff
 
 ```@example periodic
 using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF
-using Ferrite: generate_grid, Triangle, Vec
+using FiniteElementMethod: rectangle_grid
+using Ferrite: Triangle
 using ModelingToolkit: t_nounits as t
 @variables x y u(..)
 Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
 
-Ω = MeshDomain(generate_grid(Triangle, (16, 16), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+Ω = MeshDomain(rectangle_grid(Triangle, (16, 16)))
 left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
 @named pdesys = PDESystem(
     [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))],
@@ -186,6 +187,10 @@ returns a sparse matrix `P` with one column per class master and per untied dof,
 ops = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t); periodic_identification = true)
 (size(ops.M, 1), size(ops.P, 2), length(ops.tied))
 ```
+
+The reduced free equations agree with `discretize` when prescribed values are exactly equal within each periodic class.
+For data that agree only within tolerance, the reduced system uses the class master's value, while `discretize` retains
+each prescribed value. The free equations can therefore differ.
 
 Periodic pairs work in every problem class of this package, including nonlinear terms (the
 nonlinear residual and Jacobian get the same row sums and ties inside Newton's method), SUPG test

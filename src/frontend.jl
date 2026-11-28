@@ -734,6 +734,10 @@ dof of its class when it has one, and the other prescribed dofs of a class share
 Values at periodically equivalent dofs that agree only within the agreement tolerance are replaced by the master's, in
 `u0` and in `dirichlet_values`, so `P * c == u0` for `c = u0[masters]`. This replacement happens only with
 `periodic_identification = true`.
+
+The reduced free equations agree with `discretize` when prescribed values are exactly equal within each periodic class.
+For data that agree only within tolerance, the reduced system uses the class master's value, while `discretize` retains
+each prescribed value. The free equations can therefore differ.
 """
 function operators(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; periodic_identification::Bool = false)
     parts = _lower(pdesys, disc)
