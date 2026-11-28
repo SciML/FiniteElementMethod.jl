@@ -282,11 +282,11 @@ end
 # PrecompileTools `precompile_workload` preference explicitly in a temporary environment placed FIRST on the load path:
 # preferences from earlier environments take precedence, so a value in the active project's LocalPreferences.toml cannot
 # override either mode. The two values precompile separate caches, which the first run of each builds while loading.
-function time_in_fresh_process(script; workload::Bool, package = Base.PkgId(FiniteElementMethod))
+function time_in_fresh_process(script; workload::Bool, package = Base.PkgId(FiniteElementMethod), flags = ``)
     return mktempdir() do dir
         write(joinpath(dir, "Project.toml"), "[extras]\n$(package.name) = \"$(package.uuid)\"\n")
         write(joinpath(dir, "LocalPreferences.toml"), "[$(package.name)]\nprecompile_workload = $workload\n")
-        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`
+        cmd = `$(Base.julia_cmd()) $flags --startup-file=no --project=$(Base.active_project()) -e $script`
         return parse(Float64, readchomp(addenv(cmd, "JULIA_LOAD_PATH" => "$dir:@:@stdlib")))
     end
 end
@@ -312,12 +312,15 @@ end
 
 # Total time of a session's first linear and first nonlinear `DFBDF` solve, for heat problems the OrdinaryDiffEqBDF
 # extension's workload does not build (another grid and source). `discretize` is not timed. The preference is the
-# extension's own, so the package's workloads stay on in both modes.
+# extension's own, so the package's workloads stay on in both modes. The child turns coverage off, which it would
+# otherwise inherit, so that this gate also holds in CI's coverage run.
 function time_to_first_solves(; workload::Bool)
     script = """
     using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF
     using ModelingToolkit: t_nounits as t
     using Ferrite: generate_grid, Triangle
+    using SciMLBase: successful_retcode
+    using Test
     @variables x y u(..)
     Ω = MeshDomain(generate_grid(Triangle, (4, 4)))
     sides = boundarypiece.(Ω, (:left, :right, :bottom, :top))
@@ -328,21 +331,23 @@ function time_to_first_solves(; workload::Bool)
     seconds = map((2, 2 - U^3)) do source
         @named sys = PDESystem([Differential(t)(U) ~ lap + source], bcs, domains, [t, x, y], [U], [])
         prob = discretize(sys, FEMDiscretization(Ω, t))
-        @elapsed solve(prob, DFBDF())
+        elapsed = @elapsed sol = solve(prob, DFBDF())
+        @test successful_retcode(sol)
+        elapsed
     end
     print(sum(seconds))
     """
     extension = Base.get_extension(FiniteElementMethod, :FiniteElementMethodOrdinaryDiffEqBDFExt)
-    return time_in_fresh_process(script; workload, package = Base.PkgId(extension))
+    return time_in_fresh_process(script; workload, package = Base.PkgId(extension), flags = `--code-coverage=none`)
 end
 
 @testset "cold latency: first DFBDF solves with and without the extension's precompile workload" begin
     with, without = time_to_first_solves(; workload = true), time_to_first_solves(; workload = false)
     @info "first linear and nonlinear DFBDF solve in a fresh process (s)" with without ratio = with / without
-    # Skipped under coverage like the gate above. Dropping either of the workload's two problems leaves about 3 s here,
-    # so the ratio gate fails for that as well as for no workload at all.
-    @test with ≤ 0.2 * without skip = INSTRUMENTED
-    @test with ≤ 2.0 skip = INSTRUMENTED
+    # Dropping either of the workload's two problems leaves about 3 s here, so the ratio gate fails for that as well as
+    # for no workload at all.
+    @test with ≤ 0.2 * without
+    @test with ≤ 2.0
 end
 
 # Time of the first projected-gradient read of a DFBDF solution in a fresh process, for the heat solution
