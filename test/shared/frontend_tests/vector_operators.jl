@@ -135,14 +135,11 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
 
     @testset "the two-dimensional cross product grad × [u, v], where Symbolics has it" begin
         U, V, W = u(x, y), v(x, y), w(x, y)
-        cross2 = try
-            grad × [U, V]
-        catch
-            nothing   # Symbolics defines `×` for three variables only; `Curl(X)([u, v])` is the 2D curl
-        end
-        if cross2 !== nothing
+        if pkgversion(Symbolics) < v"7.50"   # `×` takes three variables only; `Curl(X)([u, v])` is the 2D curl
+            @test_skip grad × [U, V]
+        else
             eqs(c) = [0 ~ Dx(Dx(U)) + Dy(Dy(U)) + Dx(V), 0 ~ Dx(Dx(V)) + Dy(Dy(V)) - Dy(U), 0 ~ c - W]
-            @test same_operators(steady_operators(eqs(cross2), [U, V, W], 0.0), steady_operators(eqs(Dx(V) - Dy(U)), [U, V, W], 0.0))
+            @test same_operators(steady_operators(eqs(grad × [U, V]), [U, V, W], 0.0), steady_operators(eqs(Dx(V) - Dy(U)), [U, V, W], 0.0))
         end
     end
 
