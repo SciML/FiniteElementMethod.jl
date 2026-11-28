@@ -4,13 +4,14 @@
 #
 #     julia --project=docs examples/periodic_heat.jl
 using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF
-using Ferrite: generate_grid, Triangle, Vec
+using FiniteElementMethod: rectangle_grid
+using Ferrite: Triangle
 using ModelingToolkit: t_nounits as t
 @variables x y u(..)
 Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
 exact(x_, y_) = exp(-8pi^2 * 0.05) * sin(2pi * (x_ + y_))
 function l2err(n)
-    Ω = MeshDomain(generate_grid(Triangle, (n, n), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (n, n)))
     left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     bcs = [u(t, left) ~ u(t, right), u(t, bottom) ~ u(t, top), u(0, x, y) ~ sin(2pi * (x + y))]
     @named pdesys = PDESystem([Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))], bcs, [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.05)], [t, x, y], [u(t, x, y)], [])

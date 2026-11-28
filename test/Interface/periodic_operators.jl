@@ -1,9 +1,6 @@
-# `operators(...; periodic_identification = true)` on a PDESystem with periodic conditions returns the periodic identification `P` (one column per class master
-# and per untied dof) and the tied dofs, so that `P' M P`, `P' K P` and `P' F` are the system `discretize` condenses.
-# Each case reduces the heat equation with `P`, advances it exactly with a matrix exponential and compares with `discretize`.
 using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF, Test
-using FiniteElementMethod: operators
-using Ferrite: generate_grid, Triangle, Quadrilateral, Hexahedron, Vec
+using FiniteElementMethod: operators, rectangle_grid
+using Ferrite: Triangle, Quadrilateral, Hexahedron
 using LinearAlgebra: eigvals, Symmetric, norm
 using SparseArrays: sparse
 using ModelingToolkit: t_nounits as t
@@ -38,8 +35,11 @@ with_columns(ops) = merge(ops, (; prescribed_columns = [argmax(Vector(ops.P[d, :
 
 reldiff(a, b) = norm(a - b) / norm(b)
 
+coordinate_extrema(Ω) = [extrema(node -> node.x[d], Ω.mesh.nodes) for d in 1:length(first(Ω.mesh.nodes).x)]
+
 @testset "operators reduces a fully periodic box to the system discretize solves" begin
-    Ω = MeshDomain(generate_grid(Triangle, (16, 16), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (16, 16)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))],
@@ -60,8 +60,9 @@ reldiff(a, b) = norm(a - b) / norm(b)
 end
 
 @testset "operators reduces a fully periodic cube to the system discretize solves" begin
-    Ω = MeshDomain(generate_grid(Hexahedron, (4, 4, 4), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 1.0)))
-    left, right, front, back, bottom, top = boundarypiece.(Ω, (:left, :right, :front, :back, :bottom, :top))
+    Ω = MeshDomain(rectangle_grid(Hexahedron, (4, 4, 4)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 3)
+    left, right, front, back, bottom, top = boundarypiece.(Ω, (:x1_lo, :x1_hi, :x2_lo, :x2_hi, :x3_lo, :x3_hi))
     U = u(t, x, y, z)
     @named pdesys = PDESystem(
         [Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U)) + Dz(Dz(U))],
@@ -77,7 +78,8 @@ end
 end
 
 @testset "operators with periodic x and Dirichlet y keeps the prescribed dof as master" begin
-    Ω = MeshDomain(generate_grid(Triangle, (8, 8), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (8, 8)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))],
@@ -93,7 +95,8 @@ end
 
 @testset "P has one column per periodic class when the class holds several prescribed dofs" begin
     n = 8
-    Ω = MeshDomain(generate_grid(Triangle, (n, n), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (n, n)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))],
@@ -112,7 +115,8 @@ end
 end
 
 @testset "operators returns u0 and Dirichlet values that P reproduces when corner data agree within tolerance" begin
-    Ω = MeshDomain(generate_grid(Triangle, (8, 8), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (8, 8)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))],
@@ -134,13 +138,17 @@ end
     xy = dof_coordinates(ops.metadata)
     corners = [d for d in ops.prescribed if xy[2, d] == 0 && xy[1, d] in (0.0, 1.0)]
     @test length(corners) == 2
+    sort!(corners; by = d -> xy[1, d])
+    @test discretize(pdesys, FEMDiscretization(Ω, t)).u0[corners] == [0.0, 5.0e-9]
+    @test ops.u0[corners] == [0.0, 0.0]
     spread = abs(dirichlet[corners[1]] - dirichlet[corners[2]]) + abs(ops.u0[corners[1]] - ops.u0[corners[2]])
     println("bottom corner values u0: ", ops.u0[corners], ", Dirichlet: ", dirichlet[corners], ", spread: ", spread)
     @test spread == 0
 end
 
 @testset "operators reduces a constant source on a periodic box through P'F" begin
-    Ω = MeshDomain(generate_grid(Triangle, (8, 8), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (8, 8)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) + 1],
@@ -161,7 +169,8 @@ end
 # K has the five-point stencil (4, -1, -1, -1, -1) and M = h^2/12 (6; 1 on the four axis neighbours; 1 along the cut diagonal).
 @testset "periodic operators on a structured triangle grid have the discrete Fourier eigenvalues" begin
     n = 8
-    Ω = MeshDomain(generate_grid(Triangle, (n, n), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (n, n)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))],
@@ -185,7 +194,8 @@ end
 end
 
 @testset "operators without periodic pairs returns the identity P" begin
-    Ω = MeshDomain(generate_grid(Triangle, (4, 3), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (4, 3)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     sides = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))], [[u(t, Γ) ~ 0 for Γ in sides]; u(0, x, y) ~ 0],
@@ -200,7 +210,8 @@ end
 const DEFAULT_KEYS = (:M, :K, :F, :fields, :differential_vars, :prescribed, :dirichlet_values, :u0, :metadata)
 
 @testset "default operators returns the documented fields without periodic pairs" begin
-    Ω = MeshDomain(generate_grid(Triangle, (4, 3), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (4, 3)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     sides = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))], [[u(t, Γ) ~ 0 for Γ in sides]; u(0, x, y) ~ 0],
@@ -211,7 +222,8 @@ end
 
 # Every node of the 4 x 1 mesh lies on bottom or top, so the periodic pair ties nothing in the solver.
 @testset "operators on a periodic pair whose dofs are all prescribed" begin
-    Ω = MeshDomain(generate_grid(Triangle, (4, 1), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (4, 1)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))],
@@ -235,7 +247,8 @@ end
 end
 
 @testset "default operators rejects periodic pairs that tie dofs" begin
-    Ω = MeshDomain(generate_grid(Triangle, (4, 3), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    Ω = MeshDomain(rectangle_grid(Triangle, (4, 3)))
+    @test coordinate_extrema(Ω) == fill((0.0, 1.0), 2)
     left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     @named pdesys = PDESystem(
         [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))],
