@@ -203,7 +203,12 @@ end
     @test outside(1.0e154; a0 = 5.0, a2 = 5.0e-308)  # the net reaction 8.4e-17 against ε = -net/ω² underflowing
     @test outside(2.0e-162; nu = 1.0e-30, a2 = 1.0e308, a0 = 0.0, f = [-4.0e-16, 0.0, 0.0])  # ω² subnormal
     @test outside(2.0^-511; nu = 1.0e-307, a0 = 2.0^-1074, f = [2.0^-1074, 0.0, 0.0])  # assembled reaction and load underflow
+    # The same with no ∂ₜ² term on two cells per axis, where ε = -2^-52 and ω² = floatmin are both normal.
+    let Ω2 = MeshDomain(unit_cube(2))
+        @test occursin("supported window", message(() -> discretize(maxwell_system(Ω2; nu = 1.0e-307, a2 = 0, a0 = 2.0^-1074, f = [2.0^-1074, 0.0, 0.0]), maxwell_disc(Ω2, 2.0^-511))))
+    end
     @test outside(1.0e154; nu = 1.0e-30, a2 = 0, a0 = 1.0e-20)
+    @test outside(2.0^-520; nu = 1.0e-30, a2 = 2.0^1020, a0 = 0)  # exactly representable, but outside the window
     @test outside(1.0e154; nu = 1.0e-180, a0 = 0, a2 = 0, a1 = 2.0^-1074)  # the conductivity block underflows in assembly
     @test outside(1.0; nu = 1.0e101)
     @test outside(1.0; f = [1.0e-101, 0.0, 0.0])
