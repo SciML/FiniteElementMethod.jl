@@ -204,7 +204,7 @@ end
 # The centroids, vertices and quadrature points of every cell: a term that the model drops (a coupling of the
 # components, a first-order term) must vanish at each, not only at the centroid where the coefficients are sampled.
 function _check_points(grid, quadrature, centroids)
-    ξs = Ferrite.getpoints(Ferrite.QuadratureRule{Ferrite.RefTetrahedron}(quadrature))
+    ξs = Ferrite.QuadratureRule{Ferrite.RefTetrahedron}(quadrature).points
     points = copy(centroids)
     for cell in 1:Ferrite.getncells(grid)
         v = Ferrite.getcoordinates(grid, cell)
