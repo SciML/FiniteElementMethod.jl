@@ -504,7 +504,8 @@ function _recognise_boundaries(bcs, fields, pvals, ctx, domain, cells, ω)
                 # Each equation is judged by its own size, so that one written with a large coefficient hides no other.
                 Cn = Cn[[norm(Cn[i, :]) > 0 for i in axes(Cn, 1)], :]
                 Cn = Cn ./ norm.(eachrow(Cn))
-                maximum(abs, Cn * n; init = 0.0) > 1.0e-10 && throw(
+                # A row is tangential only if its normal component is at the rounding level of its own terms.
+                any(r -> abs(dot(r, n)) > 64 * eps() * dot(abs.(r), abs.(n)), eachrow(Cn)) && throw(
                     ArgumentError("the conditions $where constrain the normal component of E, unlike n × E = 0; $form")
                 )
                 rank(Cn) == 2 || throw(
@@ -634,7 +635,7 @@ function maxwell_model(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretizatio
     pv = PDEBase.VariableMap(phasor_sys, disc; replaced_vars = replaced)
     an = StrongForm.analyse(phasor_sys, pv, Dict())
     ctx = StrongForm.SlotContext(phasor_sys, pv)
-    _check_parameter_values(phasor_sys)
+    _check_parameter_values(pdesys)  # the given values: the phasor system promotes an integer to Float64
     pvals = _parameter_values(phasor_sys, ctx)
     js = [findfirst(isequal(unwrap(p)), ctx.params) for p in s]
     slot_s = an.slots.P[js]
@@ -647,9 +648,6 @@ function maxwell_model(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretizatio
     X = an.slots.X
     compile(exs) = Symbolics.build_function([substitute(ex, fixed) for ex in exs], X...; expression = Val(false))[1]
     coefficient_at = compile([coeffs.nu, coeffs.a0, coeffs.a1, coeffs.a2])
-    given = Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
-    exact = setprecision(() -> Dict{Any, Any}(unwrap(an.slots.P[j]) => big(given[ctx.params[j]]) for j in keep), BigFloat, 1024)
-    reaction_at = Symbolics.build_function([substitute(ex, exact) for ex in (coeffs.a0, coeffs.a2)], X...; expression = Val(false))[1]
     source_at = compile(coeffs.sources)
     cells = map(enumerate(centroids)) do (cell, x)
         nu, a0, a1, a2 = _real_values(coefficient_at(x...), "a coefficient")
@@ -690,10 +688,8 @@ function maxwell_model(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretizatio
         all(isfinite, (c.a0, c.a2, ω)) || throw(
             ArgumentError("the reaction a₀ - ω² a₂ ($(c.a0) - $ω^2 $(c.a2)) in cell $cell is not representable as ε = a₂ - a₀/ω²; the coefficients must be finite")
         )
-        # Exact rational arithmetic of a₀ and a₂ evaluated from the given parameter values (an integer 2^54 + 1 is not
-        # rounded to a Float64 first) at 1024 bits, so that the cancellation does not depend on the BigFloat precision.
-        a0x, a2x = setprecision(() -> Rational{BigInt}.(big.(reaction_at(big.(centroids[cell])...))), BigFloat, 1024)
-        net = a0x - Rational{BigInt}(ω)^2 * a2x
+        # Exact rational arithmetic of the Float64 inputs, so that the cancellation does not depend on any BigFloat precision.
+        net = Rational{BigInt}(c.a0) - Rational{BigInt}(ω)^2 * Rational{BigInt}(c.a2)
         eps_r = Float64(-net / Rational{BigInt}(ω)^2)
         # Round trip: the reaction -ω² eps_r that assembly forms (with ω² rounded as it rounds it) must be the exact net
         # reaction to 1e-10, far above the few ulps that two roundings cost and far below the loss when ω² or eps_r is
@@ -763,6 +759,10 @@ function _check_parameter_values(pdesys)
             throw(ArgumentError("the parameter $(p.first) = $value must be real and finite as a Float64"))
         iszero(value) || !(iszero(converted) || issubnormal(converted)) ||
             throw(_window_error("the parameter $(p.first)", value, nothing, _WINDOW...))
+        # Every check and the assembly see the Float64 value, so it must be the given one (an irrational has none).
+        value isa Union{Integer, AbstractFloat, Rational} && converted != value && throw(
+            ArgumentError("the parameter $(p.first) = $value is not exactly representable as a Float64, in which the Maxwell front end checks and assembles every coefficient; give a Float64 value")
+        )
     end
     return nothing
 end
