@@ -322,6 +322,8 @@ end
     # (n × E)₁ = n₂E₃ - n₃E₂ vanishes identically where n = -e₁.
     @test occursin(r"constrain 0 of the two tangential components", message(() -> bad([cross(n, Etr)[1] ~ 0])))
     @test occursin(r"constrain 1 of the two tangential components", message(() -> bad([Etr[2] ~ 0])))
+    # A normal component far above rounding is no perfect conductor, however small next to the tangential one.
+    @test occursin("constrain the normal component of E", message(() -> bad([Etr[2] + 1.0e-11 * Etr[1] ~ 0, Etr[3] ~ 0])))
     # A factor that vanishes on the actual normal of the piece is no conductor there.
     Γt = boundarypiece(Ω, :top)
     top(bcs) = discretize(maxwell_system(Ω; bcs), maxwell_disc(Ω, 1.0))
@@ -460,15 +462,14 @@ end
         "the zeroth-order term of equation 1 couples the components of E; the coefficients of E and its time derivatives must be scalars"
 end
 
-@testset "the net reaction is formed from the exact parameter values" begin
-    # a₀ - ω² a₂ = 1 with a₂ = 2^54 and the integer a₀ = 2^54 + 1, which rounds to 2^54 as a Float64.
-    Ω = MeshDomain(unit_cube(2))
+@testset "a parameter value that Float64 cannot hold exactly is rejected" begin
+    Ω = MeshDomain(unit_cube(1))
     @parameters p
-    sys = maxwell_system(Ω; nu = 1.0, a2 = 2.0^54, a0 = p, ps = [p => 2^54 + 1], f = [1.0, 0.0, 0.0])
-    disc = maxwell_disc(Ω, 1.0)
-    (; model) = maxwell_model(sys, disc)
-    @test all(m -> m.eps_r == -1.0, model.materials)
-    prob = discretize(sys, disc)
-    E = field_values(MaxwellSolution(model, 1.0, prob.A \ prob.b), [Vec(0.31, 0.37, 0.41)]).E[1]
-    @test collect(E) ≈ [1.0, 0.0, 0.0] atol = 1.0e-10
+    run(value; kw...) = message(() -> discretize(maxwell_system(Ω; ps = [p => value], kw...), maxwell_disc(Ω, 1.0)))
+    @test occursin("not exactly representable as a Float64", run(2^54 + 1; a0 = p, a2 = 2.0^54))
+    @test occursin("not exactly representable as a Float64", run(big"0.1"; a0 = p))
+    # Only the first equation has a₀ = p; rounded, it would look like the others and hide the anisotropy.
+    @test occursin("not exactly representable as a Float64", run(2^54 + 1; a2 = 2.0^54, extra = c -> (c == 1 ? p : 2.0^54) * Ev[c]))
+    @test discretize(maxwell_system(Ω; ps = [p => 2^53], a0 = p, a2 = 1.0), maxwell_disc(Ω, 1.0)) isa LinearProblem
+    @test discretize(maxwell_system(Ω; ps = [p => big"0.5"], a0 = p), maxwell_disc(Ω, 1.0)) isa LinearProblem
 end
