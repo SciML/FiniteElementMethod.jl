@@ -91,6 +91,11 @@ FiniteElementMethod.update!
 
 ## Precompilation
 
+Loading OrdinaryDiffEqBDF.jl also loads the package extension
+`FiniteElementMethodOrdinaryDiffEqBDFExt`, which solves a small linear and a small nonlinear heat
+problem with `DFBDF` while it precompiles, so that a session's first solve reuses that compiled
+code.
+
 ```@docs
 FiniteElementMethod.workload_chain
 FiniteElementMethod.workload_discretize
