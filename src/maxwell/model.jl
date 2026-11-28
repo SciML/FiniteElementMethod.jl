@@ -59,7 +59,8 @@ Silver-Müller absorbing condition `n × (μr⁻¹ ∇ × E) = -i k0 sqrt(εc/μ
 `materials` maps cell set names of `grid` (as `FerriteGmsh.togrid` makes from Gmsh physical groups) to
 [`MaxwellMaterial`](@ref)s; cells in no named set are vacuum, and a cell in two named sets is an error.
 It may also be a vector of `MaxwellMaterial`s, one per cell of `grid` in cell order.
-Mesh coordinates are in units of `length_scale` metres. `eps0` and `mu0` default to their SI values;
+Mesh coordinates are in units of `length_scale` metres, which must be finite and positive. `length_scale`, `eps0`
+and `mu0` are stored as `Float64`; `eps0` and `mu0` default to their SI values;
 `eps0 = mu0 = 1` with `length_scale = 1` gives normalised units with `c = 1`.
 
 Galerkin discretisation divided through by `length_scale` (`L`) gives `A(ω) u = b`, where `A` is a sum of real
@@ -71,8 +72,8 @@ sparse blocks on one sparsity pattern, each with a complex coefficient that is a
 mesh (so `Im(εr) = -ε''` gives the `+iω²μ0ε0L² ε''` loss term). The absorbing boundary adds
 `+i k0 L ∮ sqrt(εc/μr) (n × Nᵢ)⋅(n × Nⱼ) dS` (`k0 = ω sqrt(μ0 ε0)`, material of the adjacent cell) and each
 wave port `+i (β(ω)/μr) L p pᵀ / norm`, the rank-one term of the TE10 projection of its face (see [`WavePort`](@ref) and
-[`FiniteElementMethod.WavePortData`](@ref)), whose dof pairs widen the cell-based sparsity pattern. `A` is complex
-symmetric, not Hermitian.
+[`FiniteElementMethod.WavePortData`](@ref)), whose dof pairs widen the cell-based sparsity pattern. The volume
+operator is complex symmetric, not Hermitian; additional terms preserve symmetry when their blocks are symmetric.
 
 Fields: `grid`, `dh`, `ch` (zero `AffineConstraint`s on the PEC edge dofs), `cellvalues`, `materials` (one
 per cell), `pec`, `eps0`, `mu0`, `length_scale`, `blocks` (the volume blocks `curlcurl`, `eps_real`,
@@ -102,6 +103,9 @@ function MaxwellModel(
     )
     Ferrite.getcelltype(grid) === Ferrite.Tetrahedron ||
         throw(ArgumentError("MaxwellModel needs a grid of Tetrahedron cells, got $(Ferrite.getcelltype(grid))"))
+    L = Float64(length_scale)
+    isfinite(L) && L > 0 || throw(ArgumentError("length_scale must be finite and positive as a Float64, got $length_scale"))
+    length_scale, eps0, mu0 = L, Float64(eps0), Float64(mu0)
     pec = String.(collect(pec))
     absorbing = String.(collect(absorbing))
     ports = collect(ports)
@@ -217,7 +221,7 @@ function _assemble_blocks(pattern, dh, cv, cell_materials)
     mats = (curlcurl = pattern, eps_real = copy(pattern), eps_imag = copy(pattern), sigma = copy(pattern))
     assemblers = map(Ferrite.start_assemble, mats)
     n = Ferrite.getnbasefunctions(cv)
-    kc, m = zeros(n, n), zeros(n, n)
+    kc, m, ke = zeros(n, n), zeros(n, n), zeros(n, n)
     for cc in Ferrite.CellIterator(dh)
         Ferrite.reinit!(cv, cc)
         fill!(kc, 0.0)
@@ -234,13 +238,17 @@ function _assemble_blocks(pattern, dh, cv, cell_materials)
         end
         (; eps_r, mu_r, sigma) = cell_materials[Ferrite.cellid(cc)]
         dofs = Ferrite.celldofs(cc)
-        Ferrite.assemble!(assemblers.curlcurl, dofs, kc ./ mu_r)
-        Ferrite.assemble!(assemblers.eps_real, dofs, real(eps_r) .* m)
-        Ferrite.assemble!(assemblers.eps_imag, dofs, imag(eps_r) .* m)
-        Ferrite.assemble!(assemblers.sigma, dofs, sigma .* m)
+        Ferrite.assemble!(assemblers.curlcurl, dofs, ke .= kc ./ mu_r)
+        Ferrite.assemble!(assemblers.eps_real, dofs, ke .= real(eps_r) .* m)
+        Ferrite.assemble!(assemblers.eps_imag, dofs, ke .= imag(eps_r) .* m)
+        Ferrite.assemble!(assemblers.sigma, dofs, ke .= sigma .* m)
     end
     return mats
 end
+
+# The angular frequency in at least Float64, real or complex: ω^2 overflows above ~3e9 rad/s for an integer and
+# above 255 rad/s for a Float16.
+_frequency(ω::Number) = convert(promote_type(typeof(float(ω)), Float64), ω)
 
 _same_pattern(A, B) = A.colptr == B.colptr && rowvals(A) == rowvals(B)
 
@@ -249,7 +257,9 @@ _same_pattern(A, B) = A.colptr == B.colptr && rowvals(A) == rowvals(B)
 
 Append the term `coefficient(ω) * block` to the system matrix of `model`. `block` must have the sparsity
 pattern of `model.blocks`, which a wave port widens beyond that of `Ferrite.allocate_matrix(model.dh)`: make it as a copy
-of `model.blocks.curlcurl` with its values zeroed, or with `tangential_mass` for a boundary term.
+of `model.blocks.curlcurl` with its values zeroed, or with `tangential_mass` for a boundary term. It need not be
+symmetric, and the system matrix stays complex symmetric only if it is. `coefficient` receives `ω` promoted to
+at least `Float64`.
 """
 function add_term!(model::MaxwellModel, block::SparseMatrixCSC{Float64, Int}, coefficient)
     _same_pattern(block, model.blocks.curlcurl) ||
@@ -267,7 +277,7 @@ Overwrite the nonzero values of the complex sparse matrix `A`, which must have t
 function maxwell_operator!(A::SparseMatrixCSC{<:Complex}, model::MaxwellModel, ω::Number)
     _same_pattern(A, model.blocks.curlcurl) ||
         throw(ArgumentError("A must have the sparsity pattern of the model's blocks"))
-    ω = float(ω)  # an integer ω^2 overflows above ~3e9 rad/s
+    ω = _frequency(ω)
     nz = nonzeros(A)
     fill!(nz, 0)
     for term in model.terms
@@ -279,8 +289,9 @@ end
 """
     maxwell_operator(model::MaxwellModel, ω)
 
-The complex symmetric system matrix `A(ω)` of [`MaxwellModel`](@ref), without the PEC constraints, as a new
-`SparseMatrixCSC{ComplexF64}` on the pattern of `model.blocks`.
+The system matrix `A(ω)` of [`MaxwellModel`](@ref), without the PEC constraints, as a new
+`SparseMatrixCSC{ComplexF64}` on the pattern of `model.blocks`. The volume operator is complex symmetric.
+Additional terms preserve symmetry when their blocks are symmetric.
 """
 function maxwell_operator(model::MaxwellModel, ω::Number)
     pattern = model.blocks.curlcurl
