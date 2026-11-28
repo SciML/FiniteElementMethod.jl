@@ -200,19 +200,17 @@ function _slotted(space::SUPG, ctx, slots)
     to_slots = Dict(unwrap(iv) => unwrap(s) for (iv, s) in zip(ivs, ctx.t === nothing ? slots.X : [slots.X; slots.T]))
     slot(ex) = substitute(ex, to_slots)
     # When a coordinate is itself named like the cell-size slot or a slot of `b`, substituting the coordinates into
-    # τ(hK, b) would rewrite those arguments, so τ is then called on fresh symbols for hK and the symbolic entries of
-    # `b`, which are restored afterwards. Otherwise τ sees hK and `b` as they are.
+    # τ(hK, b) would rewrite those arguments, so τ is called with only the colliding symbols renamed to fresh ones,
+    # which keeps the relations within and between hK and `b`, and the names are restored afterwards.
     function τ_of(hK, b)
-        coordinates = collect(keys(to_slots))
-        any(ex -> _depends(unwrap(Num(ex)), coordinates), (hK, b...)) || return slot(space.τ(hK, b))
-        h = Symbolics.variable(gensym(:hK))
-        placeholders = Dict{Any, Any}()
-        fresh = map(b) do bd
-            bd isa Union{Real, Complex} && !(bd isa Num) && return bd
-            return get!(() -> Symbolics.variable(gensym(:b)), placeholders, unwrap(bd))
-        end
-        protected = slot(space.τ(h, fresh))
-        return substitute(protected, Dict(h => hK, (unwrap(f) => bd for (f, bd) in zip(fresh, b) if f isa Num)...))
+        numeric(ex) = ex isa Union{Real, Complex} && !(ex isa Num)
+        symbolic = [ex for ex in (hK, b...) if !numeric(ex)]
+        colliding = unique(v for ex in symbolic for v in Symbolics.get_variables(unwrap(ex)) if haskey(to_slots, v))
+        isempty(colliding) && return slot(space.τ(hK, b))
+        fresh = Dict(v => unwrap(Symbolics.variable(gensym(nameof(v)))) for v in colliding)
+        rename(ex) = numeric(ex) ? ex : substitute(ex, fresh)
+        protected = slot(space.τ(rename(hK), map(rename, b)))
+        return substitute(protected, Dict(f => v for (v, f) in fresh))
     end
     τ = space.τ isa Function ? τ_of : slot(space.τ)
     return SUPG(τ, space.b === nothing ? nothing : map(slot, space.b))

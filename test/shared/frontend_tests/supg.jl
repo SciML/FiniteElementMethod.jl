@@ -93,6 +93,7 @@ end
         ("τ = hK / 2|b|, b from the equation", varying, SUPG(quotient), quotient, b_varying),
         ("number τ, constant b", constant, SUPG(0.05), (hK, b) -> 0.05, b_constant),
         ("τ function without hK", varying, SUPG((hK, b) -> 0.05), (hK, b) -> 0.05, b_varying),
+        ("τ an expression in the coordinates", varying, SUPG(0.05 * (1 + y)), (hK, b) -> 0.05 * b[1], b_varying),
     ]
     @testset "$name" for (name, pdesys, space, τ, b) in cases
         disc = FEMDiscretization(Ω, t; test_space = space)
@@ -137,6 +138,27 @@ end
         renamed, collided = operators_with(x, y, τ, b), operators_with(X₂, y, τ, b)
         @test collided.M ≈ renamed.M atol = 1.0e-14
         @test collided.K ≈ renamed.K atol = 1.0e-14
+    end
+end
+
+@testset "SUPG τ(hK, b) keeps the relations within an inferred b when a coordinate is named like a coordinate slot" begin
+    # b = (2y, y) is read from the equation onto the second coordinate slot X₂; with the first coordinate named X₂,
+    # τ must still see b[1] equal to 2b[2], so both operators match the hand assembly with τ = 1.
+    Ω = MeshDomain(rectangle_grid(Quadrilateral, (3, 3)))
+    τ(h, b) = isequal(b[1], 2b[2]) ? 1.0 : 0.5
+    function operators_with(r, s)
+        U = u(t, r, s)
+        Dr, Ds = Differential(r), Differential(s)
+        eq = Dt(U) ~ EPS * (Dr(Dr(U)) + Ds(Ds(U))) - 2s * Dr(U) - s * Ds(U)
+        bcs = [[u(t, g) ~ 0 for g in boundarypieces(Ω)]; u(0, r, s) ~ 0]
+        @named pdesys = PDESystem([eq], bcs, [(r, s) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, r, s], [U], [])
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(τ)))
+    end
+    M, K = supg_reference(Ω.mesh, (h, b) -> 1.0, X -> Vec(2X[2], X[2]))
+    for r in (x, Symbolics.variable(:X, 2))
+        ops = operators_with(r, y)
+        @test norm(ops.M - M) <= 1.0e-12 * norm(M)
+        @test norm(ops.K - K) <= 1.0e-12 * norm(K)
     end
 end
 
