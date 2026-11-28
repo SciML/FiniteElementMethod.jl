@@ -95,6 +95,11 @@ end
                 @test gmsh.model.getCurrent() == "caller"
             end
             gmsh.option.setNumber("Mesh.SaveAll", 0)
+            gmsh.model.setCurrent("") # Gmsh's default model has no name
+            gmsh_domain(path)
+            @test gmsh.model.getCurrent() == ""
+            @test gmsh.model.list() == models
+            gmsh.model.setCurrent("caller")
             @test_throws "unsupported gmsh element type" gmsh_domain(cubic)
             @test gmsh.option.getNumber("Mesh.SaveAll") == 0
             @test gmsh.model.list() == models

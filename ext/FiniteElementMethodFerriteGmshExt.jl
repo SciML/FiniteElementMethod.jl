@@ -39,7 +39,7 @@ function _read_grid(copied, file)
             foreach(gmsh.view.remove, setdiff(gmsh.view.getTags(), views))
             foreach((view, name) -> gmsh.view.option.setString(view, "Name", name), views, view_names)
             gmsh.model.remove()
-            isempty(previous) || gmsh.model.setCurrent(previous)
+            gmsh.model.setCurrent(previous) # also "", the name of the default model
         end
     end
 end
