@@ -237,6 +237,10 @@ end
     typed, direct = ops(SUPG((h, b) -> speed_τ(h, b[1]); b = [1])), ops(SUPG((h, b) -> h / 2; b = [1]))
     @test typed.M ≈ direct.M atol = 1.0e-14
     @test typed.K ≈ direct.K atol = 1.0e-14
+    # b reaches τ in the container it was given in.
+    tupled = ops(SUPG((h, b::Tuple) -> h / (2b[1]); b = (1.0,)))
+    @test tupled.M ≈ direct.M atol = 1.0e-14
+    @test tupled.K ≈ direct.K atol = 1.0e-14
 end
 
 @testset verbose = true "SUPG front end" begin

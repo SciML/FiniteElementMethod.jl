@@ -204,8 +204,8 @@ end
 # from the equation renamed from its slots by `names`, with a constant entry as a number. The weak form and the
 # parameter check both call τ through this, so it sees one representation of `b`.
 function _user_τ(space::SUPG, h, b, names)
-    user_b = space.b === nothing ? [substitute(bd, names) for bd in b] : space.b
-    return space.τ(h, [fold(Num(bd)) for bd in user_b])
+    user_b = space.b === nothing ? map(bd -> substitute(bd, names), b) : space.b
+    return space.τ(h, map(bd -> fold(Num(bd)), user_b))
 end
 
 # A SUPG whose τ and b name the coordinates and time of the PDESystem, rewritten onto the slots; a `b` read from the
