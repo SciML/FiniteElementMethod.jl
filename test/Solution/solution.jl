@@ -689,3 +689,7 @@ end
         end
     end
 end
+
+@testset "The solution precompile workload runs" begin
+    @test FiniteElementMethod.workload_solution() === nothing
+end
