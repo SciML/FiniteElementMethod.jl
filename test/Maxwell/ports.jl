@@ -280,6 +280,21 @@ end
     @test m.terms[end].coefficient(ω) ≈ expected rtol = 1.0e-12
 end
 
+@testset "an absorbing coefficient that underflows in Float64 is formed again" begin
+    # εr/μr = 1e-400 underflows to 0, but i ω sqrt(εr/μr) = 1e-200 i is a Float64.
+    grid = generate_grid(Tetrahedron, (1, 1, 1))
+    addcellset!(grid, "all", x -> true)
+    m = MaxwellModel(grid; absorbing = ["top"], materials = Dict("all" => MaxwellMaterial(; eps_r = 1.0e-200, mu_r = 1.0e200)), eps0 = 1.0, mu0 = 1.0)
+    @test m.terms[end].coefficient(1.0) ≈ 1.0e-200im rtol = 1.0e-12
+end
+
+@testset "a Float16 frequency is promoted before it is squared" begin
+    model = wr90(5.0, 10.0)
+    @test FiniteElementMethod.propagation_constant(model, 1, Float16(300)) == FiniteElementMethod.propagation_constant(model, 1, 300.0)
+    S = solve_sweep(model, Float16[300]).S
+    @test all(isfinite, S) && S ≈ solve_sweep(model, [300.0]).S
+end
+
 @testset "the lossless absorbing admittance is the lossy-side limit for every sign of eps_r, mu_r and ω" begin
     admittance(eps_r, mu_r, ω, σ) = FiniteElementMethod._admittance(eps_r - im * σ / ω, mu_r, ω)
     for (eps_r, mu_r, ω) in ((1.0, -1.0, 1.0), (1.0, -1.0, -1.0), (-1.0, 1.0, 1.0), (-1.0, 1.0, -1.0), (-1.0, -1.0, 1.0), (-1.0, -1.0, -1.0), (2.0, 1.5, 1.0), (2.0, 1.5, -1.0))

@@ -134,11 +134,12 @@ function _absorbing_terms(dh, pattern, names, cell_materials, mu0, eps0, L)
 end
 
 # i k0 L ηr⁻¹ of the absorbing term. σ/(ωε0) can overflow a Float64 (σ = 1e150 at ω = 1e-200) where the product with ω
-# does not, so a coefficient that is not finite is formed again in BigFloat; one that is still not finite is an error.
+# does not, and εr/μr can underflow to zero where the coefficient does not, so a coefficient that is not finite or is
+# zero is formed again in BigFloat; one that is still not finite is an error.
 function _absorbing_coefficient(m, ω, mu0, eps0, L)
     coefficient(ω, mu0, eps0, L, m) = im * ω * sqrt(mu0 * eps0) * L * _admittance(m.eps_r - im * m.sigma / (ω * eps0), m.mu_r, ω)
     c = coefficient(ω, mu0, eps0, L, m)
-    isfinite(c) && return c
+    isfinite(c) && !iszero(c) && return c
     c = setprecision(BigFloat, 256) do
         big_m = (; eps_r = big(m.eps_r), mu_r = big(m.mu_r), sigma = big(m.sigma))
         ComplexF64(coefficient(big(ω), big(mu0), big(eps0), big(L), big_m))
@@ -263,6 +264,7 @@ end
 
 # β = sqrt(k² - kc²) on the branch Im β ≤ 0, so that the outgoing exp(-iβζ) decays below cutoff.
 function _propagation_constant(data::WavePortData, mu0eps0, ω)
+    ω = _frequency(ω)  # before ω^2, which overflows above 255 rad/s for a Float16
     β = sqrt(complex(ω^2 * mu0eps0 * data.eps_r * data.mu_r - data.kc^2))
     return imag(β) > 0 ? -β : β
 end
