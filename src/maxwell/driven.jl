@@ -82,6 +82,9 @@ function driven_problem(model::MaxwellModel, ω::Real; load::AbstractVector{<:Nu
     A = maxwell_operator(model, float(ω))
     b = Vector{ComplexF64}(load)
     Ferrite.apply!(A, b, model.ch)
+    for d in model.ch.prescribed_dofs
+        iszero(A[d, d]) && (A[d, d] = 1)
+    end
     return SciMLBase.LinearProblem(A, b)
 end
 
