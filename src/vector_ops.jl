@@ -114,20 +114,16 @@ function _scalarized(ex)
 end
 
 # `Symbolics.scalarize` reads `A[i]` of an array variable or field over other axes than `1:n` at the wrong position, so
-# lowering sees each such read in `ex` as a scalar of its own, a field of the same arguments. The reads are also looked
-# for in the elements of constant arrays, which a matrix product scalarizes.
+# lowering sees each such read in `ex` as a scalar of its own, a field of the same arguments. Its name is a `gensym`, so
+# that it is no variable of the user's.
 function _offset_reads!(hidden, ex)
-    ex = _unwrap_arg(ex)
-    ex isa AbstractArray && (foreach(a -> _offset_reads!(hidden, a), ex); return hidden)
-    SymbolicUtils.iscall(ex) || return hidden
-    args = SymbolicUtils.arguments(ex)
-    if SymbolicUtils.operation(ex) === getindex && isempty(SymbolicUtils.shape(ex)) &&
-            (_is_field(args[1]) || SymbolicUtils.issym(args[1])) && any(r -> first(r) != 1, SymbolicUtils.shape(args[1]))
-        name = Symbol(ex)
-        at = _is_field(args[1]) ? SymbolicUtils.arguments(args[1]) : []
-        hidden[ex] = unwrap(isempty(at) ? Symbolics.variable(name) : first(@variables $name(..))(at...))
-    else
-        foreach(a -> _offset_reads!(hidden, a), args)
+    _walk(ex) do e
+        SymbolicUtils.iscall(e) && SymbolicUtils.operation(e) === getindex && isempty(SymbolicUtils.shape(e)) || return
+        base = first(SymbolicUtils.arguments(e))
+        (_is_field(base) || SymbolicUtils.issym(base)) && any(r -> first(r) != 1, SymbolicUtils.shape(base)) || return
+        name = gensym(Symbol(e))
+        at = _is_field(base) ? SymbolicUtils.arguments(base) : []
+        hidden[e] = unwrap(isempty(at) ? Symbolics.variable(name) : first(@variables $name(..))(at...))
     end
     return hidden
 end

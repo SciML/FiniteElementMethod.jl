@@ -337,6 +337,29 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
         @test !same_operators(system(0 ~ lap + sum(g(U) .+ A[0])), system(0 ~ lap + sum(g(U) .+ A[1])))
     end
 
+    @testset "a variable named like an offset-indexed read stays a variable of its own" begin
+        U = u(x, y)
+        @variables A(x, y)[0:1] q[0:1]
+        for read in (q[0], A[0])
+            name = Symbol(read)
+            others = (Symbolics.variable(name), first(@variables $name(..))(x, y))
+            for other in others
+                lowered = only(lower_vector_ops([0 ~ Laplacian(X)(U) + read - other])).rhs
+                @test isequal(lowered, Dx(Dx(U)) + Dy(Dy(U)) + read - other)
+            end
+        end
+    end
+
+    @testset "operators inside the components of a literal vector are lowered" begin
+        U = u(x, y)
+        g = Grad(X)
+        eq = [g(U)[1], g(U)[2]] ~ [x, y]
+        hand = [Dx(U) ~ x, Dy(U) ~ y]
+        @test isequal(lower_vector_ops([eq]), hand)
+        @named pdesys = PDESystem([eq], Equation[], [(x, y) ∈ square()], [x, y], [U], [])
+        @test isequal(lower_vector_ops(pdesys).eqs, hand)
+    end
+
     @testset "nested reductions reach a fixpoint; an empty shaped bcs container is harmless" begin
         U = u(x, y)
         g = Grad(X)
