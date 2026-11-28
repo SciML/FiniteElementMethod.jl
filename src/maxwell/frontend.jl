@@ -374,6 +374,16 @@ function _value_error(ex, normal)
     return normal[ex], eps() * abs(normal[ex])  # the normal of an oblique facet carries its own roundoff
 end
 
+# The value of the coefficient expression `ex` at `normal` in 1024-bit arithmetic on the same Float64 constants and
+# normal, so that it is zero only where those inputs cancel exactly: (n[1] + 0.25n[3]) + 1e-20 is 1e-20 plus the
+# residue of the normal here, where Float64 evaluation can round it to exactly 0.
+_exact_value(ex, normal) = setprecision(() -> _big_value(ex, normal), BigFloat, 1024)
+function _big_value(ex, normal)
+    SymbolicUtils.iscall(ex) && return SymbolicUtils.operation(ex)(map(a -> _big_value(a, normal), SymbolicUtils.arguments(ex))...)
+    value = SymbolicUtils.unwrap_const(ex)
+    return big(value isa Number ? value : normal[ex])
+end
+
 # An orthonormal basis of the row space of M, as rows. Each row is scaled to unit length first, so that the result
 # does not depend on how the equations are scaled; a row is zero only when all its entries are exactly zero, which
 # the caller makes of the entries that are roundoff of their own cancelling terms (see `_magnitude`), so a tiny
@@ -444,22 +454,23 @@ function _recognise_boundaries(bcs, fields, pvals, ctx, domain, cells, ω)
             # that n[1] * E vanishes there while n[1] + 1e-16 does not.
             n = [abs(x) < 1.0e-14 ? 0.0 : x for x in n]
             Cn = reshape(_real_values(C_at(n...), "a coefficient of the condition"), length(Bs), 15)
-            # Each entry is classified by its value v and the running error bound err of its evaluation (`_value_error`),
-            # and by nothing else, so that no other equation can change the outcome:
-            #   v == 0 exactly (a truly vanishing coefficient such as n[1] * E at n[1] = 0 on the snapped normal): zero;
+            # Each entry is classified by its value v, its error bound err (`_value_error`) and its exact value on the
+            # same inputs (`_exact_value`), and by nothing else, so that no other equation can change the outcome:
+            #   exactly 0 (a truly vanishing coefficient such as n[1] * E at n[1] = 0 on the snapped normal): zero;
             #   |v| > 4 err: nonzero, kept (the factor 4 allows for the compiled evaluation summing in another order
             #     than the bound);
-            #   0 < |v| <= 4 err: ambiguous, rejected. An error interval that contains zero does not show that the
-            #     coefficient is zero (1e15 (n[1] + 0.25 n[3]) + 1 is exactly 1, n[1] + 0.25 n[3] + 1e-16 is 1e-16), and
-            #     dropping it would silently delete an independent equation.
+            #   otherwise ambiguous, rejected, even where v rounds to 0. An error interval that contains zero does not
+            #     show that the coefficient is zero (1e15 (n[1] + 0.25 n[3]) + 1 is exactly 1, n[1] + 0.25 n[3] + 1e-16
+            #     is 1e-16, and + 1e-20 is 1e-20), and dropping it would silently delete an independent equation.
             # So a redundant combination of the equations is recognised only where it cancels exactly; one whose
             # cancellation leaves a rounding-level residue (r3 - 0.2 r1 - 0.3 r2 on an oblique face) is rejected as
             # ambiguous, and should be written without cancelling terms.
             normal = Dict(unwrap(slots.N[d]) => n[d] for d in 1:3)
             for i in eachindex(Bs), j in 1:15
                 value, error = _value_error(unwrap(C[i, j]), normal)
-                iszero(value) && (Cn[i, j] = 0.0)
-                iszero(value) || abs(value) > 4error || throw(
+                vanishes = iszero(_exact_value(unwrap(C[i, j]), normal))
+                vanishes && (Cn[i, j] = 0.0)
+                vanishes || abs(value) > 4error || throw(
                     ArgumentError(
                         "the coefficient of $(W[j]) in equation $(eqBs[i][1]) of the conditions on $name at facet $((facet[1], facet[2])) " *
                             "evaluates to $value with a rounding error bound of $error: it cannot be distinguished from rounding error at the " *

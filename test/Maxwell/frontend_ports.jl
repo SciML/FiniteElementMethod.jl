@@ -219,11 +219,12 @@ end
         end
         # Without the cancelling term it is an independent constraint.
         @test independent(message(() -> solve_with([dot(n, Dt.(Eb)) ~ 0])))
-        # An offset of the size of its own rounding error is ambiguous, never dropped. (An offset of 1e-20 is absorbed
-        # by the first addition, which then evaluates to exactly 0.0: that coefficient is indistinguishable from the
-        # truly vanishing n[1] * E, a limitation of floating-point evaluation.)
-        msg = message(() -> solve_with([(n[1] + 0.25n[3] + 1.0e-16) * dot(n, Dt.(Eb)) ~ 0]))
-        @test ambiguous(msg) || independent(msg)
+        # An offset at or below its own rounding error is ambiguous, never dropped, also where the Float64 evaluation
+        # rounds the coefficient to exactly 0 (the 1e-20 offset).
+        for offset in (1.0e-16, 1.0e-20)
+            msg = message(() -> solve_with([(n[1] + 0.25n[3] + offset) * dot(n, Dt.(Eb)) ~ 0]))
+            @test ambiguous(msg) || independent(msg)
+        end
     end
 end
 
