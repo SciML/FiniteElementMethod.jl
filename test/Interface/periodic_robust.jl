@@ -1,16 +1,14 @@
-# Robustness of the periodic matching: pieces whose nodes match but whose facets do not, meshes far from the origin or thin
-# along the periodic axis, and `operators` when every periodic node is prescribed.
 using FiniteElementMethod, ModelingToolkit, DomainSets, NonlinearSolveFirstOrder, Test
-using FiniteElementMethod: FEMSpace
+using FiniteElementMethod: FEMSpace, rectangle_grid
 using ModelingToolkit: t_nounits as t
-using Ferrite: Ferrite, Lagrange, RefQuadrilateral, Grid, Node, Tetrahedron, Hexahedron, Quadrilateral, generate_grid, addfacetset!, Vec
+using Ferrite: Ferrite, Lagrange, RefQuadrilateral, Grid, Node, Tetrahedron, Hexahedron, Quadrilateral, addfacetset!, Vec
 using LinearAlgebra: det
 
 @variables x y z u(..)
 Dx, Dy, Dz = Differential(x), Differential(y), Differential(z)
 
 # The unit cube as 5 tetrahedra, whose opposite faces are split along opposite diagonals, with the six facet sets of
-# `generate_grid`.
+# `rectangle_grid`.
 function five_tetrahedra_cube()
     corners = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
     nodes = [Node(Vec(Float64.(c)...)) for c in corners]
@@ -21,7 +19,7 @@ function five_tetrahedra_cube()
         push!(cells, Ferrite.Tetrahedron(positive ? t : (t[1], t[3], t[2], t[4])))
     end
     grid = Grid(cells, nodes)
-    for (name, axis, value) in (("left", 1, 0.0), ("right", 1, 1.0), ("front", 2, 0.0), ("back", 2, 1.0), ("bottom", 3, 0.0), ("top", 3, 1.0))
+    for (name, axis, value) in (("x1_lo", 1, 0.0), ("x1_hi", 1, 1.0), ("x2_lo", 2, 0.0), ("x2_hi", 2, 1.0), ("x3_lo", 3, 0.0), ("x3_hi", 3, 1.0))
         addfacetset!(grid, name, X -> X[axis] == value)
     end
     return grid
@@ -30,18 +28,18 @@ end
 @testset "periodic faces triangulated along different diagonals are rejected" begin
     function steady(grid)
         Ω = MeshDomain(grid)
-        left, right, front, back, bottom, top = boundarypiece.(Ω, (:left, :right, :front, :back, :bottom, :top))
+        left, right, front, back, bottom, top = boundarypiece.(Ω, (:x1_lo, :x1_hi, :x2_lo, :x2_hi, :x3_lo, :x3_hi))
         bcs = [u(left) ~ u(right), [u(Γ) ~ y * z for Γ in (front, back, bottom, top)]...]
         @named pdesys = PDESystem([Dx(Dx(u(x, y, z))) + Dy(Dy(u(x, y, z))) + Dz(Dz(u(x, y, z))) ~ 0], bcs, [(x, y, z) ∈ Ω], [x, y, z], [u(x, y, z)], [])
         return discretize(pdesys, FEMDiscretization(Ω))
     end
-    @test_throws "periodic pieces Γ_left and Γ_right of u do not match under a translation: the facet of Γ_left" steady(five_tetrahedra_cube())
+    @test_throws "periodic pieces Γ_x1_lo and Γ_x1_hi of u do not match under a translation: the facet of Γ_x1_lo" steady(five_tetrahedra_cube())
     @test_throws "triangulated differently" steady(five_tetrahedra_cube())
-    @test steady(generate_grid(Tetrahedron, (2, 2, 2), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 1.0))) isa SciMLBase.NonlinearProblem
-    @test steady(generate_grid(Hexahedron, (2, 2, 2), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 1.0))) isa SciMLBase.NonlinearProblem
+    @test steady(rectangle_grid(Tetrahedron, (2, 2, 2))) isa SciMLBase.NonlinearProblem
+    @test steady(rectangle_grid(Hexahedron, (2, 2, 2))) isa SciMLBase.NonlinearProblem
 end
 
-periodic_square(corner, size; n = (1, 1)) = generate_grid(Quadrilateral, n, Vec(corner...), Vec((corner .+ size)...))
+periodic_square(corner, size; n = (1, 1)) = rectangle_grid(Quadrilateral, n; lo = corner, hi = corner .+ size)
 
 # Integer keys of absolute coordinates would overflow at x0 = 1e14, so the matching uses coordinates relative to the mesh.
 @testset "periodic matching does not depend on the distance of the mesh from the origin" begin
@@ -163,7 +161,7 @@ end
 end
 
 @testset "periodic pieces must be translates in the mesh geometry, not only at the field's dofs" begin
-    straight = generate_grid(Ferrite.QuadraticQuadrilateral, (1, 1), Vec(0.0, 0.0), Vec(1.0, 1.0))
+    straight = rectangle_grid(Ferrite.QuadraticQuadrilateral, (1, 1))
     nodes = map(n -> n.x == Vec(0.0, 0.5) ? Node(Vec(0.15, 0.5)) : n, straight.nodes)
     steady, ops = periodic_pair(straight)
     @test steady() isa SciMLBase.NonlinearProblem
