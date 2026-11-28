@@ -3,7 +3,8 @@
 # Timings are the minimum of several runs after warm-up, and the gates are ratios, so a busy box slows both sides.
 include(joinpath(@__DIR__, "..", "shared", "references.jl"))
 using AllocCheck: check_allocs
-using FiniteElementMethod: NonlinearOperator, residual!, assemble_linear!, assemble_nonlinear!, LinearOp, NonlinearOp, _split, _kernels!,
+using OrdinaryDiffEqBDF: OrdinaryDiffEqBDF      # loads the extension whose first-solve latency is gated below
+using FiniteElementMethod: FiniteElementMethod, NonlinearOperator, residual!, assemble_linear!, assemble_nonlinear!, LinearOp, NonlinearOp, _split, _kernels!,
     _facet_groups!, _start_cell!
 
 const TIME_GATE = 3.0     # spec §6.6 item 1: within 3× of the hand-written loop
@@ -277,22 +278,27 @@ end
     @test first_linear ≤ 60.0 && first_residual ≤ 60.0      # loose: catches a codegen blow-up, not drift
 end
 
-# Time to first assembly in a fresh process, after `using FiniteElementMethod`, for kernels the precompile
-# workload did not generate (`workload_chain` with another `k` on another grid). Both modes set PrecompileTools'
-# `precompile_workload` preference explicitly in a temporary environment placed FIRST on the load path: preferences
-# from earlier environments take precedence, so a value in the active project's LocalPreferences.toml cannot
+# Runs `script`, which prints a time in seconds, in a fresh process. Both modes of `workload` set `package`'s
+# PrecompileTools `precompile_workload` preference explicitly in a temporary environment placed FIRST on the load path:
+# preferences from earlier environments take precedence, so a value in the active project's LocalPreferences.toml cannot
 # override either mode. The two values precompile separate caches.
+function fresh_process_time(script, package::Base.PkgId; workload::Bool)
+    return mktempdir() do dir
+        write(joinpath(dir, "Project.toml"), "[extras]\n$(package.name) = \"$(package.uuid)\"\n")
+        write(joinpath(dir, "LocalPreferences.toml"), "[$(package.name)]\nprecompile_workload = $workload\n")
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`
+        return parse(Float64, readchomp(addenv(cmd, "JULIA_LOAD_PATH" => "$dir:@:@stdlib")))
+    end
+end
+
+# Time to first assembly after `using FiniteElementMethod`, for kernels the precompile workload did not generate
+# (`workload_chain` with another `k` on another grid).
 function time_to_first_assembly(; workload::Bool)
     script = """
     using FiniteElementMethod
     print(@elapsed FiniteElementMethod.workload_chain(3.7; nel = 4))
     """
-    return mktempdir() do dir
-        write(joinpath(dir, "Project.toml"), "[extras]\nFiniteElementMethod = \"e08948db-0ae8-498a-9b98-73fc7f237ce3\"\n")
-        write(joinpath(dir, "LocalPreferences.toml"), "[FiniteElementMethod]\nprecompile_workload = $workload\n")
-        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`
-        return parse(Float64, readchomp(addenv(cmd, "JULIA_LOAD_PATH" => "$dir:@:@stdlib")))
-    end
+    return fresh_process_time(script, Base.PkgId(FiniteElementMethod); workload)
 end
 
 @testset "cold latency: time to first assembly with and without the precompile workload" begin
@@ -302,4 +308,39 @@ end
     # and 18 s against 23 s on 1.10, but 0.6 s against 6 to 13 s uninstrumented on both.
     @test with ≤ 0.5 * without skip = INSTRUMENTED        # measured 0.51 s against 14.4 s (0.04); slack for a busy box
     @test with ≤ 10.0 skip = INSTRUMENTED
+end
+
+# Total time of a session's first linear and first nonlinear `DFBDF` solve, for heat problems the OrdinaryDiffEqBDF
+# extension's workload does not build (another grid and source). `discretize` is not timed. The preference is the
+# extension's own, so the package's workloads stay on in both modes.
+function time_to_first_solves(; workload::Bool)
+    script = """
+    using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF
+    using ModelingToolkit: t_nounits as t
+    using Ferrite: generate_grid, Triangle
+    @variables x y u(..)
+    Ω = MeshDomain(generate_grid(Triangle, (4, 4)))
+    sides = boundarypiece.(Ω, (:left, :right, :bottom, :top))
+    U = u(t, x, y)
+    lap = Differential(x)(Differential(x)(U)) + Differential(y)(Differential(y)(U))
+    bcs = [[u(t, Γ) ~ 0 for Γ in sides]; u(0, x, y) ~ 0]
+    domains = [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.1)]
+    seconds = map((2, 2 - U^3)) do source
+        @named sys = PDESystem([Differential(t)(U) ~ lap + source], bcs, domains, [t, x, y], [U], [])
+        prob = discretize(sys, FEMDiscretization(Ω, t))
+        @elapsed solve(prob, DFBDF())
+    end
+    print(sum(seconds))
+    """
+    extension = Base.get_extension(FiniteElementMethod, :FiniteElementMethodOrdinaryDiffEqBDFExt)
+    return fresh_process_time(script, Base.PkgId(extension); workload)
+end
+
+@testset "cold latency: first DFBDF solves with and without the extension's precompile workload" begin
+    with, without = time_to_first_solves(; workload = true), time_to_first_solves(; workload = false)
+    @info "first linear and nonlinear DFBDF solve in a fresh process (s)" with without ratio = with / without
+    # Skipped under coverage like the gate above. Dropping either of the workload's two problems leaves about 3 s here,
+    # so the ratio gate fails for that as well as for no workload at all.
+    @test with ≤ 0.2 * without skip = INSTRUMENTED
+    @test with ≤ 2.0 skip = INSTRUMENTED
 end
