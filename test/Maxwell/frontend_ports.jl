@@ -135,6 +135,15 @@ end
     # A term in E next to the time derivative at a frequency where it is tiny in field units is still a term.
     withE = cross(facet_normal(Γ), curl(Eb, X)) .~ -cross(facet_normal(Γ), cross(facet_normal(Γ), Dt.(Eb) .+ Eb))
     @test occursin("are not n × (ν curl E)", message(() -> discretize(system(Ω, [pec(Ω, WALLS); withE]), edge_disc(Ω; omega = 1.0e12))))
+    # A tiny constraint added to an absorbing equation, r₁ + δ ∂ₜE_z = 0 next to r₁ = 0, imposes ∂ₜE_z = 0: never dropped.
+    r = [e.lhs - e.rhs for e in abc(Γ)]
+    for δ in (2.0^-40, 2.0^-55)
+        msg = message(() -> discretize(system(Ω, [pec(Ω, WALLS); abc(Γ); r[1] + δ * Dt(Eb[3]) ~ 0]), edge_disc(Ω; omega = 1.0)))
+        @test occursin("does not involve, so they add an independent equation", msg)
+    end
+    # ∂ₜE_x is in the absorbing condition, so r₁ + 2^-40 ∂ₜE_x = 0 is seen by its singular value.
+    msg = message(() -> discretize(system(Ω, [pec(Ω, WALLS); abc(Γ); r[1] + 2.0^-40 * Dt(Eb[1]) ~ 0]), edge_disc(Ω; omega = 1.0)))
+    @test occursin("cannot be distinguished from rounding error", msg)
     # Scaling an equation changes nothing: a tiny extra constraint is still one, and a tiny valid row is still valid.
     tiny = [pec(Ω, WALLS); abc(Γ); 1.0e-13 .* [Eb[3]] .~ 0]
     @test occursin("independent equations", message(() -> discretize(system(Ω, tiny), edge_disc(Ω; omega = 1.0))))

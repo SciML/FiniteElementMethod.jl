@@ -387,12 +387,13 @@ end
 # An orthonormal basis of the row space of M, as rows. Each row is scaled to unit length first, so that the result
 # does not depend on how the equations are scaled; a row is zero only when all its entries are exactly zero, which
 # the caller makes of the entries that are roundoff of their own cancelling terms (see `_magnitude`), so a tiny
-# factor that is really there (1e-13, 1e-20) still makes a row.
+# factor that is really there (1e-13, 1e-20) still makes a row. Also returns the singular values relative to the largest.
 function _rowspace(M)
     keep = findall(i -> norm(M[i, :]) > 0, axes(M, 1))
     M = M[keep, :] ./ norm.(eachrow(M[keep, :]))
     F = svd(M)
-    return F.Vt[1:count(>(1.0e-10 * maximum(F.S; init = 0.0)), F.S), :]
+    S = F.S ./ maximum(F.S; init = 1.0)
+    return F.Vt[1:count(>(1.0e-10), S), :], S
 end
 
 # Generic unit directions, at which no row of a boundary condition vanishes for a reason of geometry.
@@ -506,14 +507,25 @@ function _recognise_boundaries(bcs, fields, pvals, ctx, domain, cells, ω)
             scale = [fill(ω * sqrt(a2 / nu), 9); fill(ω, 3); ones(3)]'
             # A row that vanishes (all its entries zero above) is no equation; a term in E counts in a surviving row.
             has_e_term = any(i -> any(!iszero, Cn[i, 13:15]), eachindex(Bs))
-            Q = _rowspace(Cn .* scale)
+            Q, S = _rowspace(Cn .* scale)
             # The absorbing condition has two equations, its tangential components.
             axis = argmin(abs.(n))
             t1 = normalize(cross(n, [k == axis for k in 1:3]))
             tangents = [t1'; cross(n, t1)']
-            P = _rowspace((tangents * _absorbing_target(n, nu, c)) .* scale)
+            target = tangents * _absorbing_target(n, nu, c)
+            P = first(_rowspace(target .* scale))
             size(Q, 1) == 2 || throw(
                 ArgumentError("the conditions $where have $(size(Q, 1)) independent equations; the absorbing condition n × (ν curl E) = -sqrt(ε/μ) n × (n × ∂ₜE) has 2; $form")
+            )
+            # Below the rank cutoff, a constraint is never dropped where it can be seen: a coefficient where the absorbing
+            # condition has exactly none (∂ₜE_z on a face normal to z) is an independent equation however small, and a
+            # singular value between rounding (1e-14) and the cutoff cannot be told from a rounding residue.
+            outside = findfirst(j -> all(iszero, target[:, j]) && any(!iszero, Cn[:, j]), 1:12)
+            outside === nothing || throw(
+                ArgumentError("the conditions $where constrain $(W[outside]), which the absorbing condition n × (ν curl E) = -sqrt(ε/μ) n × (n × ∂ₜE) does not involve, so they add an independent equation; $form")
+            )
+            any(σ -> 1.0e-14 < σ <= 1.0e-10, S) && throw(
+                ArgumentError("the conditions $where have a singular value of $(S[findfirst(σ -> 1.0e-14 < σ <= 1.0e-10, S)]) relative to the largest: an independent equation that small cannot be distinguished from rounding error at the working precision; write each equation once, without a nearly redundant one")
             )
             # A term in E has the weight of E itself, which the field units of the derivative columns can make small.
             (has_e_term || norm(Q' * Q - P' * P) > 1.0e-8) && throw(
