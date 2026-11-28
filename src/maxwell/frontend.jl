@@ -535,7 +535,8 @@ function _recognise_boundaries(bcs, fields, pvals, ctx, domain, cells, ω)
             # Below the rank cutoff, a constraint is never dropped where it can be seen: a coefficient where the absorbing
             # condition has exactly none (∂ₜE_z on a face normal to z) is an independent equation however small, and a
             # singular value between rounding (1e-14) and the cutoff cannot be told from a rounding residue.
-            outside = findfirst(j -> all(iszero, target[:, j]) && any(!iszero, Cn[:, j]), 1:12)
+            derivative_part = Cn[:, 1:12]
+            outside = findfirst(j -> all(iszero, target[:, j]) && any(!iszero, derivative_part[:, j]), 1:12)
             outside === nothing || throw(
                 ArgumentError("the conditions $where constrain $(W[outside]), which the absorbing condition n × (ν curl E) = -sqrt(ε/μ) n × (n × ∂ₜE) does not involve, so they add an independent equation; $form")
             )
