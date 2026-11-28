@@ -162,6 +162,55 @@ end
     end
 end
 
+@testset "SUPG on distorted quadrilaterals against a hand assembly" begin
+    # On an axis-aligned grid every Q1 shape function has a zero Laplacian, so only a distorted grid checks the
+    # diffusion part −ε Δψ of the SUPG residual.
+    grid = rectangle_grid(Quadrilateral, (6, 6))
+    for (i, nd) in enumerate(grid.nodes)
+        X = nd.x
+        interior = all(c -> 1.0e-12 < c < 1 - 1.0e-12, X)
+        interior && (grid.nodes[i] = Ferrite.Node(X + 0.04 * Vec(sin(7i), cos(5i))))
+    end
+    Ω = MeshDomain(grid)
+    U = u(t, x, y)
+    bcs = [[u(t, g) ~ 0 for g in boundarypieces(Ω)]; u(0, x, y) ~ 0]
+    @named pdesys = PDESystem(
+        [Dt(U) ~ EPS * (Dx(Dx(U)) + Dy(Dy(U))) - (1 + y) * Dx(U) - x * Dy(U)], bcs,
+        [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [U], []
+    )
+    ops = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(0.05)))
+    M, K = supg_reference(grid, (hK, b) -> 0.05, X -> Vec(1 + X[2], X[1]))
+    @test norm(ops.M - M) <= 1.0e-12 * norm(M)
+    @test norm(ops.K - K) <= 1.0e-12 * norm(K)
+end
+
+@testset "SUPG τ(hK, b) sees an explicit b in the coordinates of the PDESystem" begin
+    # τ = h ∂b₁/∂x with b = [1 + x] is τ = h, which holds only if τ is called on b as written, in x.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    eq = Dt(u(t, x)) ~ EPS * Dx(Dx(u(t, x))) - (1 + x) * Dx(u(t, x))
+    @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, x) ~ 0], [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], [])
+    ops(τ) = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(τ; b = [1 + x])))
+    derived, direct = ops((h, b) -> h * Symbolics.derivative(b[1], x)), ops((h, b) -> h)
+    @test derived.M ≈ direct.M atol = 1.0e-14
+    @test derived.K ≈ direct.K atol = 1.0e-14
+end
+
+@testset "SUPG accepts a parameter named like a coordinate slot when τ and b do not use it" begin
+    # The diffusion parameter X₁ is the name of the first coordinate slot; τ = 0.05(1 + x) does not reference it.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    X₁ = Symbolics.variable(:X, 1)
+    function ops(κ, ps)
+        eq = Dt(u(t, x)) ~ κ * Dx(Dx(u(t, x))) - Dx(u(t, x))
+        @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, x) ~ 0], [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], ps)
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(0.05 * (1 + x))))
+    end
+    named, literal = ops(X₁, [X₁ => EPS]), ops(EPS, [])
+    @test named.M ≈ literal.M atol = 1.0e-14
+    @test named.K ≈ literal.K atol = 1.0e-14
+end
+
 @testset verbose = true "SUPG front end" begin
     @testset "boundary layer: Galerkin oscillates, SUPG is monotone" begin
         steady, err = boundary_layer(Galerkin())
