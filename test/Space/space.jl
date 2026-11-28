@@ -281,6 +281,18 @@ end
         boundary = filter(fi -> isempty(getneighborhood(topology, grid, fi)), allfacets(grid))
         @test onepass(grid, boundary)
     end
+    # Two quadratic tetrahedra on a common face: nodes 1 to 5 are corners, the others edge midpoints.
+    corners = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 1.0)]
+    edges = [(1, 2), (2, 3), (1, 3), (1, 4), (2, 4), (3, 4), (2, 5), (3, 5), (4, 5)]
+    midpoints = [(corners[i] .+ corners[j]) ./ 2 for (i, j) in edges]
+    cells = [
+        QuadraticTetrahedron((1, 2, 3, 4, 6, 7, 8, 9, 10, 11)),
+        QuadraticTetrahedron((2, 3, 4, 5, 7, 11, 10, 12, 13, 14)),
+    ]
+    grid = Grid(cells, Node.([corners; midpoints]))
+    @test onepass(grid, [FacetIndex(1, 1)])
+    addfacetset!(grid, "shared", [FacetIndex(1, 3)])
+    @test_throws "not on the boundary" check_facetsets(grid, [:shared])
     # Every other cell type is left to `ExclusiveTopology`.
     for grid in (
             box(Hexahedron, 3), box(Wedge, 3), box(Pyramid, 3),
