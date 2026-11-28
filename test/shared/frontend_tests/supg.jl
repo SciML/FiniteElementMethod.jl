@@ -211,6 +211,34 @@ end
     @test named.K ≈ literal.K atol = 1.0e-14
 end
 
+@testset "SUPG accepts a coordinate named like a parameter slot" begin
+    # The coordinate P₁ is the name of the first parameter slot, and τ = 0.05(1 + P₁) depends on position only.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    @parameters κ
+    function ops(r)
+        eq = Dt(u(t, r)) ~ κ * Dx_(r)(Dx_(r)(u(t, r))) - Dx_(r)(u(t, r))
+        @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, r) ~ 0], [r ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, r], [u(t, r)], [κ => EPS])
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(0.05 * (1 + r))))
+    end
+    named, plain = ops(Symbolics.variable(:P, 1)), ops(x)
+    @test named.M ≈ plain.M atol = 1.0e-14
+    @test named.K ≈ plain.K atol = 1.0e-14
+end
+
+@testset "SUPG calls τ(hK, b) on the folded b of the weak form" begin
+    # An explicit b = [1] reaches τ as the number 1.0, also when the front end checks τ for parameters.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    eq = Dt(u(t, x)) ~ EPS * Dx(Dx(u(t, x))) - Dx(u(t, x))
+    @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, x) ~ 0], [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], [])
+    ops(space) = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space))
+    speed_τ(h, speed::Float64) = h / (2speed)
+    typed, direct = ops(SUPG((h, b) -> speed_τ(h, b[1]); b = [1])), ops(SUPG((h, b) -> h / 2; b = [1]))
+    @test typed.M ≈ direct.M atol = 1.0e-14
+    @test typed.K ≈ direct.K atol = 1.0e-14
+end
+
 @testset verbose = true "SUPG front end" begin
     @testset "boundary layer: Galerkin oscillates, SUPG is monotone" begin
         steady, err = boundary_layer(Galerkin())
@@ -285,7 +313,7 @@ end
             "SUPG: equation 1 has τ = 0.05 and b·∇v = $(c * W1), which reference parameters of the PDESystem; τ and b " *
                 "must be numbers or expressions in the coordinates, time and hK, so write the parameter's value"
         ) lower(advected(c), SUPG(0.05; b = [c]); ps = [c => 1.0])
-        # The same error with b inferred from the equation, so τ and b·∇v hold the analysis' parameter slot, whose
+        # The same error with b inferred from the equation, so τ and b·∇v are read back from the analysis' slots, whose
         # printed form is the analysis' business: the fixed text around them is checked.
         msg = errmsg(() -> lower(advected(c), SUPG((hK, b) -> hK / (2abs(b[1]))); ps = [c => 1.0]))
         @test startswith(msg, "ArgumentError: SUPG: equation 1 has τ = ")

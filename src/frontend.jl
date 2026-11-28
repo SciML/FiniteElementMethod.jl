@@ -200,37 +200,47 @@ function _slot_maps(ctx, slots)
     return to_slots, Dict(s => iv for (iv, s) in to_slots)
 end
 
+# τ(h, b) of a SUPG called as the user wrote it, in the names of the PDESystem: on the explicit `b`, or on `b` read
+# from the equation renamed from its slots by `names`, with a constant entry as a number. The weak form and the
+# parameter check both call τ through this, so it sees one representation of `b`.
+function _user_τ(space::SUPG, h, b, names)
+    user_b = space.b === nothing ? [substitute(bd, names) for bd in b] : space.b
+    return space.τ(h, [fold(Num(bd)) for bd in user_b])
+end
+
 # A SUPG whose τ and b name the coordinates and time of the PDESystem, rewritten onto the slots; a `b` read from the
 # equation is in slots already.
 function _slotted(space::SUPG, ctx, slots)
     to_slots, from_slots = _slot_maps(ctx, slots)
     slot(ex) = substitute(ex, to_slots)
-    # τ is called as the user wrote it, on `b` in the coordinates and on a fresh symbol for hK (a coordinate may be
-    # named like a slot), and one simultaneous substitution puts the result onto the slots.
+    # τ is called on a fresh symbol for hK (a coordinate may be named like a slot), and one simultaneous substitution
+    # puts the result onto the slots.
     function τ_of(hK, b)
         h = Symbolics.variable(gensym(:hK))
-        τ = space.τ(h, [substitute(bd, from_slots) for bd in b])
-        return substitute(τ, Dict(to_slots..., unwrap(h) => unwrap(hK)))
+        return substitute(_user_τ(space, h, b, from_slots), Dict(to_slots..., unwrap(h) => unwrap(hK)))
     end
     τ = space.τ isa Function ? τ_of : slot(space.τ)
     return SUPG(τ, space.b === nothing ? nothing : map(slot, space.b))
 end
 
 # τ and b are compiled into the kernels as functions of the coordinates, time and hK only, so they cannot name a
-# parameter, whose value the kernels would not see. On the slots a parameter named like a slot reads as that slot, so
-# τ and b are checked as the user wrote them, in the coordinates; a `b` read from the equation holds parameter slots.
-function _check_supg(space, slotted, an, ctx)
+# parameter, whose value the kernels would not see. On the slots a parameter and a coordinate named like each other's
+# slot look alike, so the weight is checked in the names of the PDESystem: through `test_weight`, as the weak form
+# builds it, with an inferred `b` renamed from its slots and τ given a fresh hK.
+function _check_supg(space, an, ctx)
     test = TestSlots(an.dim)
     _, from_slots = _slot_maps(ctx, an.slots)
+    named = merge(from_slots, Dict(unwrap(P) => unwrap(p) for (P, p) in zip(an.slots.P, ctx.params)))
+    h = Symbolics.variable(gensym(:hK))
+    user = SUPG(space.τ isa Function ? (_, b) -> _user_τ(space, h, b, named) : space.τ, space.b)
     for e in eachindex(an.flux)
-        weight = test_weight(slotted, an, e, test)
+        weight = test_weight(user, an, e, test)
         weight === nothing && continue
-        τ, bW = weight
-        b = space.b === nothing ? [substitute(bd, from_slots) for bd in advection(an, e)] : space.b
-        τ_user = space.τ isa Function ? space.τ(Symbolics.variable(gensym(:hK)), b) : space.τ
-        any(ex -> _depends(unwrap(Num(ex)), [ctx.params; an.slots.P]), (τ_user, b...)) && throw(
+        τ, bW = weight[1], space.b === nothing ? substitute(weight[2], named) : weight[2]
+        any(ex -> _depends(unwrap(Num(ex)), ctx.params), (τ, bW)) && throw(
             ArgumentError(
-                "SUPG: equation $e has τ = $τ and b·∇v = $bW, which reference parameters of the PDESystem; " *
+                "SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and b·∇v = $bW, " *
+                    "which reference parameters of the PDESystem; " *
                     "τ and b must be numbers or expressions in the coordinates, time and hK, so write the parameter's value"
             )
         )
@@ -462,7 +472,7 @@ function _lower(pdesys, disc::FEMDiscretization)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
     _check_periodic_conflicts(periodic, an, ctx)
     test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
-    test_space isa SUPG && _check_supg(disc.test_space, test_space, an, ctx)
+    disc.test_space isa SUPG && _check_supg(disc.test_space, an, ctx)
     wf = weak_form(an; test_space)
     steady = disc.time === nothing
     _check_terms(wf)
