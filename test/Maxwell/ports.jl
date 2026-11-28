@@ -269,6 +269,17 @@ end
     end
 end
 
+@testset "a conductor at a tiny frequency gives a finite absorbing coefficient" begin
+    # σ/(ωε0) = 1e350 overflows a Float64, but i ω sqrt(εc) is about 1e-25.
+    grid = generate_grid(Tetrahedron, (1, 1, 1))
+    addcellset!(grid, "all", x -> true)
+    m = MaxwellModel(grid; absorbing = ["top"], materials = Dict("all" => MaxwellMaterial(; sigma = 1.0e150)), eps0 = 1.0, mu0 = 1.0)
+    ω = 1.0e-200
+    @test all(isfinite, maxwell_operator(m, ω).nzval)
+    expected = setprecision(() -> ComplexF64(im * big(ω) * sqrt(1 - im * big(1.0e150) / big(ω))), BigFloat, 256)
+    @test m.terms[end].coefficient(ω) ≈ expected rtol = 1.0e-12
+end
+
 @testset "the lossless absorbing admittance is the lossy-side limit for every sign of eps_r, mu_r and ω" begin
     admittance(eps_r, mu_r, ω, σ) = FiniteElementMethod._admittance(eps_r - im * σ / ω, mu_r, ω)
     for (eps_r, mu_r, ω) in ((1.0, -1.0, 1.0), (1.0, -1.0, -1.0), (-1.0, 1.0, 1.0), (-1.0, 1.0, -1.0), (-1.0, -1.0, 1.0), (-1.0, -1.0, -1.0), (2.0, 1.5, 1.0), (2.0, 1.5, -1.0))

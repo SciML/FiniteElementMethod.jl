@@ -129,11 +129,24 @@ function _absorbing_terms(dh, pattern, names, cell_materials, mu0, eps0, L)
     return map(materials) do m
         block = _tangential_mass(dh, pattern, names, cell -> Float64(cell_materials[cell] == m))
         # The coefficient is ω √εc with εc ~ 1/ω for a conductor, so it tends to 0 as ω → 0.
-        MaxwellTerm(
-            block,
-            ω -> iszero(ω) ? 0.0im : im * ω * sqrt(mu0 * eps0) * L * _admittance(m.eps_r - im * m.sigma / (ω * eps0), m.mu_r, ω)
-        )
+        MaxwellTerm(block, ω -> iszero(ω) ? 0.0im : _absorbing_coefficient(m, ω, mu0, eps0, L))
     end
+end
+
+# i k0 L ηr⁻¹ of the absorbing term. σ/(ωε0) can overflow a Float64 (σ = 1e150 at ω = 1e-200) where the product with ω
+# does not, so a coefficient that is not finite is formed again in BigFloat; one that is still not finite is an error.
+function _absorbing_coefficient(m, ω, mu0, eps0, L)
+    coefficient(ω, mu0, eps0, L, m) = im * ω * sqrt(mu0 * eps0) * L * _admittance(m.eps_r - im * m.sigma / (ω * eps0), m.mu_r, ω)
+    c = coefficient(ω, mu0, eps0, L, m)
+    isfinite(c) && return c
+    c = setprecision(BigFloat, 256) do
+        big_m = (; eps_r = big(m.eps_r), mu_r = big(m.mu_r), sigma = big(m.sigma))
+        ComplexF64(coefficient(big(ω), big(mu0), big(eps0), big(L), big_m))
+    end
+    isfinite(c) || throw(
+        ArgumentError("the absorbing boundary coefficient of the material $m at ω = $ω is not finite as a Float64; scale the model")
+    )
+    return c
 end
 
 function _port_frame(port, normal)
