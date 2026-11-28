@@ -307,6 +307,36 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
         @test same_operators(steady_operators([steady], [U], 0.0), steady_operators([hand], [U], 0.0))
     end
 
+    @testset "reads of offset-indexed arrays keep their index through reductions and operators" begin
+        U = u(x, y)
+        g = Grad(X)
+        @variables A(x, y)[0:1] q[0:1]
+        lowered(ex) = only(lower_vector_ops([ex ~ 1])).lhs
+        equal(a, b) = isequal(Symbolics.expand(Symbolics.wrap(a)), Symbolics.expand(b))
+        function system(eq)
+            @named pdesys = PDESystem(
+                [eq, 0 ~ Dx(Dx(A[0])) + Dy(Dy(A[0])) + A[0], 0 ~ Dx(Dx(A[1])) + Dy(Dy(A[1])) + A[1]],
+                Equation[], [(x, y) ∈ square()], [x, y], [U, A[0], A[1]], []
+            )
+            return operators(pdesys, FEMDiscretization(pdesys.domain[1].domain; boundary_check = :off))
+        end
+        lap = Dx(Dx(U)) + Dy(Dy(U))
+        for i in 0:1
+            reduction = Dx(U) + Dy(U) + 2A[i]
+            divergence = Dx(Dx(U) + A[i]) + Dy(Dy(U) + A[i])
+            @test equal(lowered(sum(g(U) .+ A[i])), reduction)
+            @test equal(lowered(grad ⋅ (g(U) .+ A[i])), divergence)
+            @test equal(lowered(sum(g(U) .+ q[i])), Dx(U) + Dy(U) + 2q[i])
+            @test equal(lowered(Laplacian(X)(U) + q[i]), lap + q[i])
+            # The read sits inside a constant matrix, which `scalarize` only reaches through the matrix product.
+            @test equal(lowered((fill(A[i], 2, 2) * g(U))[1]), A[i] * Dx(U) + A[i] * Dy(U))
+            @test equal(lowered(grad ⋅ [A[i], A[i]]), Dx(A[i]) + Dy(A[i]))
+            @test same_operators(system(0 ~ lap + sum(g(U) .+ A[i])), system(0 ~ lap + reduction))
+            @test same_operators(system(0 ~ grad ⋅ (g(U) .+ A[i])), system(0 ~ divergence))
+        end
+        @test !same_operators(system(0 ~ lap + sum(g(U) .+ A[0])), system(0 ~ lap + sum(g(U) .+ A[1])))
+    end
+
     @testset "nested reductions reach a fixpoint; an empty shaped bcs container is harmless" begin
         U = u(x, y)
         g = Grad(X)
