@@ -109,8 +109,9 @@ _iszero_expr(ex) = isequal(Symbolics.simplify(Symbolics.expand(Num(ex))), Num(0)
 # Field `c` of the analysis is component `c` of E. Equation `e` in slot form tests component `comps[e]`;
 # returns ν, a₀, a₁, a₂ and the sources in slots, after checking at every cell centroid `xs`, and for the
 # frequency slots `s` at (0, 0), (1, 0) and (0, 1), that the second-order part is curl(ν curl E) and the
-# rest is λ E - f with the same scalar ν and λ in every equation. `fixed` substitutes the parameter values.
-function _recognise_volume(an, s, fixed, xs)
+# rest is λ E - f with the same scalar ν and λ in every equation. The lower-order terms the model has no place for are
+# checked at `lower_xs` (see `_check_points`), since they are dropped. `fixed` substitutes the parameter values.
+function _recognise_volume(an, s, fixed, xs, lower_xs)
     (; slots) = an
     Gs(c, b) = slots.G[(c - 1) * 3 + b]
     state = [slots.U; slots.G]
@@ -193,11 +194,24 @@ function _recognise_volume(an, s, fixed, xs)
             ArgumentError("ν differs between the component equations at x = $(Tuple(x)), so the medium is anisotropic; the coefficients must be scalars")
         )
     end
-    _check_lower_order(an, s, fixed, xs, dU, dG, dF, comps)
+    _check_lower_order(an, s, fixed, xs, lower_xs, dU, dG, dF, comps)
     ce = comps[1]
     nu, λ = B[1][mod1(ce + 1, 3), mod1(ce + 1, 3), ce], dU[1][ce]
     a = (a0 = substitute(λ, Dict(unwrap(x) => 0 for x in s)), a1 = Symbolics.derivative(λ, s[1]), a2 = Symbolics.derivative(λ, s[2]))
     return (; nu, a..., sources = sources[invperm(comps)])
+end
+
+# The centroids, vertices and quadrature points of every cell: a term that the model drops (a coupling of the
+# components, a first-order term) must vanish at each, not only at the centroid where the coefficients are sampled.
+function _check_points(grid, quadrature, centroids)
+    ξs = Ferrite.getpoints(Ferrite.QuadratureRule{Ferrite.RefTetrahedron}(quadrature))
+    points = copy(centroids)
+    for cell in 1:Ferrite.getncells(grid)
+        v = Ferrite.getcoordinates(grid, cell)
+        append!(points, v)
+        append!(points, [v[1] + ξ[1] * (v[2] - v[1]) + ξ[2] * (v[3] - v[1]) + ξ[3] * (v[4] - v[1]) for ξ in ξs])
+    end
+    return points
 end
 
 # The working range of the PDESystem front end: every nonzero coefficient, the source amplitude and ω lie in
@@ -227,8 +241,9 @@ _check_window_sources(values) = foreach(v -> _check_window("a source amplitude",
 # The terms of lower order than the curl-curl, each judged on its own, with exact symbolic zero tests rather than
 # tolerances relative to the other coefficients, which a large one would hide behind: there is no first-order term,
 # the coefficients of E, ∂ₜE and ∂ₜ²E of an equation do not couple the components, and each is the same scalar
-# function in every equation.
-function _check_lower_order(an, s, fixed, xs, dU, dG, dF, comps)
+# function in every equation. The terms that are dropped are checked at `lower_xs`, the scalar coefficients, which are
+# sampled at the centroids, at the centroids `xs`.
+function _check_lower_order(an, s, fixed, xs, lower_xs, dU, dG, dF, comps)
     X = an.slots.X
     szero = Dict(unwrap(si) => 0 for si in s)
     orders = (ex -> substitute(ex, szero), ex -> Symbolics.derivative(ex, s[1]), ex -> Symbolics.derivative(ex, s[2]))
@@ -241,7 +256,7 @@ function _check_lower_order(an, s, fixed, xs, dU, dG, dF, comps)
         isempty(open) && return open
         g = Symbolics.build_function(exs[open], X...; expression = Val(false))[1]
         big = falses(length(open))
-        for x in xs
+        for x in lower_xs
             big .|= .!iszero.(_real_values(g(x...), "a coefficient"))
         end
         return open[big]
@@ -602,12 +617,16 @@ function maxwell_model(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretizatio
     comps = _maxwell_components(fields, replaced, disc)
     length(fields) == 3 && comps == 1:3 ||
         throw(ArgumentError("omega needs all three components of the vector unknown and no other unknowns; got $(join(Num.(fields), ", "))"))
-    s = collect(@parameters maxwell_dt maxwell_dt2)
+    ps = sys.ps isa SciMLBase.NullParameters ? [] : collect(sys.ps)
+    # The time-derivative slots get names that no symbol of the system has, so that no parameter is taken for one.
+    used = Set(string(v) for eq in sys.eqs for side in (eq.lhs, eq.rhs) for v in Symbolics.get_variables(side))
+    union!(used, string(p isa Pair ? p.first : p) for p in ps)
+    fresh(name) = Symbol(first(n for n in (k == 0 ? name : "$(name)_$k" for k in 0:length(used)) if !(n in used)))
+    s = [only(@parameters $(fresh("maxwell_dt"))), only(@parameters $(fresh("maxwell_dt2")))]
     ops = [SymbolicUtils.operation(unwrap(u)) for u in fields]
     isfield(ex) = SymbolicUtils.iscall(ex) && any(isequal(SymbolicUtils.operation(ex)), ops)
     eqs = [Num(_phasor(eq.lhs, v.time, isfield, s)) ~ Num(_phasor(eq.rhs, v.time, isfield, s)) for eq in sys.eqs]
     length(eqs) == 3 || throw(ArgumentError("the system has $(length(eqs)) equations for the 3 components of the vector unknown"))
-    ps = sys.ps isa SciMLBase.NullParameters ? [] : collect(sys.ps)
     phasor_sys = ModelingToolkit.PDESystem(
         eqs, Equation[], sys.domain, sys.ivs, sys.dvs, [ps; [p => 0.0 for p in s]]; name = nameof(pdesys)
     )
@@ -621,12 +640,15 @@ function maxwell_model(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretizatio
     keep = setdiff(eachindex(ctx.params), js)
     fixed = Dict{Any, Any}(unwrap(an.slots.P[j]) => pvals[j] for j in keep)
     centroids = [sum(Ferrite.getcoordinates(grid, cell)) / 4 for cell in 1:Ferrite.getncells(grid)]
-    coeffs = _recognise_volume(an, slot_s, fixed, centroids)
+    coeffs = _recognise_volume(an, slot_s, fixed, centroids, _check_points(grid, something(disc.quadrature, 2), centroids))
 
     # Compile the coefficients and sources as functions of the mesh coordinate.
     X = an.slots.X
     compile(exs) = Symbolics.build_function([substitute(ex, fixed) for ex in exs], X...; expression = Val(false))[1]
     coefficient_at = compile([coeffs.nu, coeffs.a0, coeffs.a1, coeffs.a2])
+    given = Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
+    exact = setprecision(() -> Dict{Any, Any}(unwrap(an.slots.P[j]) => big(given[ctx.params[j]]) for j in keep), BigFloat, 1024)
+    reaction_at = Symbolics.build_function([substitute(ex, exact) for ex in (coeffs.a0, coeffs.a2)], X...; expression = Val(false))[1]
     source_at = compile(coeffs.sources)
     cells = map(enumerate(centroids)) do (cell, x)
         nu, a0, a1, a2 = _real_values(coefficient_at(x...), "a coefficient")
@@ -667,8 +689,10 @@ function maxwell_model(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretizatio
         all(isfinite, (c.a0, c.a2, ω)) || throw(
             ArgumentError("the reaction a₀ - ω² a₂ ($(c.a0) - $ω^2 $(c.a2)) in cell $cell is not representable as ε = a₂ - a₀/ω²; the coefficients must be finite")
         )
-        # Exact rational arithmetic of the Float64 inputs, so that the cancellation does not depend on any BigFloat precision.
-        net = Rational{BigInt}(c.a0) - Rational{BigInt}(ω)^2 * Rational{BigInt}(c.a2)
+        # Exact rational arithmetic of a₀ and a₂ evaluated from the given parameter values (an integer 2^54 + 1 is not
+        # rounded to a Float64 first) at 1024 bits, so that the cancellation does not depend on the BigFloat precision.
+        a0x, a2x = setprecision(() -> Rational{BigInt}.(big.(reaction_at(big.(centroids[cell])...))), BigFloat, 1024)
+        net = a0x - Rational{BigInt}(ω)^2 * a2x
         eps_r = Float64(-net / Rational{BigInt}(ω)^2)
         # Round trip: the reaction -ω² eps_r that assembly forms (with ω² rounded as it rounds it) must be the exact net
         # reaction to 1e-10, far above the few ulps that two roundings cost and far below the loss when ω² or eps_r is
