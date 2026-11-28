@@ -442,3 +442,33 @@ end
         @test occursin("not a condition at one time", message(() -> discretize(sys(trace), maxwell_disc(Ω, 1.0))))
     end
 end
+
+@testset "a user parameter may share a name with the front end's internal ones" begin
+    Ω = MeshDomain(unit_cube(1))
+    @parameters maxwell_dt maxwell_dt2
+    named = maxwell_model(maxwell_system(Ω; a0 = maxwell_dt, a2 = maxwell_dt2, ps = [maxwell_dt => 2.0, maxwell_dt2 => 3.0]), maxwell_disc(Ω, 1.0)).model
+    plain = maxwell_model(maxwell_system(Ω; a0 = 2.0, a2 = 3.0), maxwell_disc(Ω, 1.0)).model
+    @test named.materials == plain.materials
+end
+
+@testset "a coupling of the components that vanishes at the centroid is still a coupling" begin
+    # One tetrahedron with centroid (1/4, 1/4, 1/4): the coupling is zero there and nowhere else in the cell.
+    grid = Ferrite.Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0), Vec(0.0, 0.0, 1.0)]))
+    Ω = MeshDomain(grid)
+    vanishing = (x - 0.25)^2
+    @test message(() -> discretize(maxwell_system(Ω; extra = c -> c == 1 ? vanishing * Ev[2] : 0), maxwell_disc(Ω, 1.0))) ==
+        "the zeroth-order term of equation 1 couples the components of E; the coefficients of E and its time derivatives must be scalars"
+end
+
+@testset "the net reaction is formed from the exact parameter values" begin
+    # a₀ - ω² a₂ = 1 with a₂ = 2^54 and the integer a₀ = 2^54 + 1, which rounds to 2^54 as a Float64.
+    Ω = MeshDomain(unit_cube(2))
+    @parameters p
+    sys = maxwell_system(Ω; nu = 1.0, a2 = 2.0^54, a0 = p, ps = [p => 2^54 + 1], f = [1.0, 0.0, 0.0])
+    disc = maxwell_disc(Ω, 1.0)
+    (; model) = maxwell_model(sys, disc)
+    @test all(m -> m.eps_r == -1.0, model.materials)
+    prob = discretize(sys, disc)
+    E = field_values(MaxwellSolution(model, 1.0, prob.A \ prob.b), [Vec(0.31, 0.37, 0.41)]).E[1]
+    @test collect(E) ≈ [1.0, 0.0, 0.0] atol = 1.0e-10
+end
