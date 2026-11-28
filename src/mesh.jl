@@ -222,7 +222,8 @@ unnamed or share a name (FerriteGmsh keys facet sets by name, so they would over
 files next to `path` (`path.opt`) are not applied.
 
 Gmsh has one session per process. Calls of `gmsh_domain` from several tasks take turns; your own calls into Gmsh
-from other tasks must not run at the same time.
+from other tasks must not run at the same time. In a session of yours the current model stays current; since Gmsh
+selects models by name, an `ArgumentError` is thrown if another model has the name of the current one.
 """
 function gmsh_domain(path)
     throw(ArgumentError("gmsh_domain needs FerriteGmsh.jl; run `using FerriteGmsh` first"))

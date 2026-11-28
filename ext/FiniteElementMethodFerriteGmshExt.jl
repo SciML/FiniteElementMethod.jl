@@ -14,12 +14,16 @@ const GMSH_LOCK = ReentrantLock() # Gmsh has one process-wide session and curren
 function _read_grid(copied, file)
     should_finalize = FerriteGmsh.Gmsh.initialize(; finalize_atexit = false)
     previous = gmsh.model.getCurrent()
+    count(==(previous), gmsh.model.list()) > 1 && throw(
+        ArgumentError("gmsh_domain: the name $(repr(previous)) of the current Gmsh model is not unique, and Gmsh selects models by name, so it might not be made current again; make a uniquely named model current first, e.g. with `gmsh.model.add`")
+    )
     save_all = gmsh.option.getNumber("Mesh.SaveAll") # togrid sets it and does not restore it when it throws
     views = gmsh.view.getTags()
     view_names = [gmsh.view.option.getString(view, "Name") for view in views]
     try
-        # Gmsh appends a data section of the file to the view of the same name, so the caller's are renamed meanwhile
-        foreach(view -> gmsh.view.option.setString(view, "Name", "FiniteElementMethod gmsh_domain $view"), views)
+        # Gmsh appends a data section of the file to the view of the same name, so the caller's are renamed meanwhile,
+        # with the random path of the copy so that the file cannot hold that name
+        foreach(view -> gmsh.view.option.setString(view, "Name", "$copied view $view"), views)
         gmsh.model.add("FiniteElementMethod gmsh_domain") # Gmsh.open loads into an empty current model, so the caller's is never reused
         gmsh.open(copied)
         facedim = Int(gmsh.model.getDimension()) - 1

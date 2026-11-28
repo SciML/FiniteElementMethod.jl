@@ -119,13 +119,41 @@ end
     end
 end
 
+# Shows: Gmsh selects a model by name only, so a current model whose name another model has could not be restored:
+#        `gmsh_domain` throws before it imports, and the caller's current model is the same one.
+@testset "gmsh_domain rejects a current model whose name is not unique" begin
+    mktempdir() do dir
+        path = write_lshape(joinpath(dir, "part.msh"))
+        Gmsh.initialize()
+        try
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.model.add("first")
+            gmsh.model.add("part")
+            gmsh.model.setCurrent("first")
+            gmsh.open(path) # reuses the empty current model and names it "part", so the earlier "part" is current
+            models, entities = gmsh.model.list(), gmsh.model.getEntities()
+            @test gmsh.model.getCurrent() == "part"
+            @test count(==("part"), models) == 2
+            @test_throws "is not unique" gmsh_domain(path)
+            @test gmsh.model.list() == models
+            @test gmsh.model.getEntities() == entities
+            gmsh.model.setCurrent("")
+            @test gmsh_domain(path) isa MeshDomain # a duplicate that is not current is no obstacle
+        finally
+            Gmsh.finalize()
+        end
+    end
+end
+
 # Shows: the data sections of a file leave the caller's views as they were: none is added, and a view with the
-#        name of a data section does not receive its values.
+#        name of a data section does not receive its values, whatever that name is.
 @testset "gmsh_domain leaves the caller's views as they were" begin
     mktempdir() do dir
         path = write_lshape(joinpath(dir, "data.msh"))
-        open(path, "a") do io # one value at node 1, time step 1
-            print(io, "\$NodeData\n1\n\"temperature\"\n1\n1.0\n3\n1\n1\n1\n1 2.0\n\$EndNodeData\n")
+        open(path, "a") do io # one value at node 1, time step 1; the second name is a guess at a name used meanwhile
+            for name in ("temperature", "FiniteElementMethod gmsh_domain 7")
+                print(io, "\$NodeData\n1\n\"$name\"\n1\n1.0\n3\n1\n1\n1\n1 2.0\n\$EndNodeData\n")
+            end
         end
         Gmsh.initialize()
         try
@@ -134,7 +162,7 @@ end
             gmsh.model.geo.addPoint(0, 0, 0, 1)
             gmsh.model.geo.synchronize()
             gmsh.model.mesh.generate(0)
-            own = gmsh.view.add("temperature")
+            own = gmsh.view.add("temperature", 7)
             gmsh.view.addModelData(own, 0, "caller", "NodeData", [1], [[5.0]], 0.0, 1)
             views = gmsh.view.getTags()
             @test gmsh_domain(path) isa MeshDomain
