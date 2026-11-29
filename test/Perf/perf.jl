@@ -313,7 +313,9 @@ end
 # Total time of a session's first linear and first nonlinear `DFBDF` solve, for heat problems the OrdinaryDiffEqBDF
 # extension's workload does not build (another grid and source). `discretize` is not timed. The preference is the
 # extension's own, so the package's workloads stay on in both modes. The child turns coverage off, which it would
-# otherwise inherit, so that this gate also holds in CI's coverage run.
+# otherwise inherit, so that this gate also holds in CI's coverage run. It turns package images on as well: on Julia
+# 1.10 coverage turns them off in the parent and `Base.julia_cmd()` passes `--pkgimages=no` on, which discards the
+# native code the workload caches.
 function time_to_first_solves(; workload::Bool)
     script = """
     using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF
@@ -338,7 +340,7 @@ function time_to_first_solves(; workload::Bool)
     print(sum(seconds))
     """
     extension = Base.get_extension(FiniteElementMethod, :FiniteElementMethodOrdinaryDiffEqBDFExt)
-    return time_in_fresh_process(script; workload, package = Base.PkgId(extension), flags = `--code-coverage=none`)
+    return time_in_fresh_process(script; workload, package = Base.PkgId(extension), flags = `--code-coverage=none --pkgimages=yes`)
 end
 
 @testset "cold latency: first DFBDF solves with and without the extension's precompile workload" begin
