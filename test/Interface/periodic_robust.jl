@@ -158,12 +158,20 @@ end
         )
     end
     ties(grid, order) = FEMSpace(grid, [:u => Lagrange{RefQuadrilateral, order}()]; periodic = [(:u, "bottom", "top")]).ties
+    control = ties(disconnected(32.0), 2)
+    @test control == [3 => 2, 4 => 1, 7 => 5, 12 => 11, 13 => 10, 16 => 14]
     for x0 in (-2.0^54, 2.0^54)
         @test ties(disconnected(x0), 1) == [3 => 2, 4 => 1, 7 => 6, 8 => 5]
-        @test ties(disconnected(x0), 2) == ties(disconnected(32.0), 2)
-        @test length(ties(disconnected(32.0), 2)) == 6
+        @test ties(disconnected(x0), 2) == control
         @test_throws "periodic pieces Γ_bottom and Γ_top of u do not match under a translation" ties(disconnected(x0; far_height = 1.25), 1)
     end
+end
+
+@testset "periodic hash keys leave room for neighbouring cells" begin
+    @test FiniteElementMethod._cell_key([-0.25, 1.25]) == (-1, 1)
+    lower, upper = FiniteElementMethod._cell_key([-Inf, Inf])
+    @test typemin(Int) < lower < -1
+    @test 1 < upper < typemax(Int)
 end
 
 @testset "periodic matching accepts integer mesh coordinates" begin

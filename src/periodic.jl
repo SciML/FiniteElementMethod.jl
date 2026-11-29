@@ -15,7 +15,10 @@ end
 # cells of side 1 looking in the neighbouring cells too. The scaled coordinates are relative to the corner of the pair's cells,
 # from whose extent the tolerance comes, so they are at most about 1e6 in size; the clamp keeps any other point
 # (a facet point of a degenerate mesh) from overflowing the integer keys, and such a point matches nothing.
-_cell_key(point) = Tuple(floor.(Int, clamp.(point, -10^15, 10^15)))
+function _cell_key(point)
+    limit = min(Int64(10)^15, typemax(Int) ÷ 2)
+    return Tuple(floor.(Int, clamp.(point, -limit, limit)))
+end
 
 # Nearest points of `to` to `from[d] + shift` (in scaled coordinates), as `from_dof => to_dof`, and the `from` dofs with no
 # point of `to` within distance 1.
