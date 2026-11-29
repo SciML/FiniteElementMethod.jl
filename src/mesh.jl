@@ -211,7 +211,7 @@ function ferrite_grid(mesh)
 end
 
 """
-    gmsh_domain(path)
+    gmsh_domain(path; allow_scripts = false)
 
 The `MeshDomain` of the Gmsh mesh file `path` (a `.msh` file), read with FerriteGmsh.jl, which must be loaded
 (`using FerriteGmsh`); no `using Ferrite` is needed. It is `MeshDomain(FerriteGmsh.togrid(path))`: physical
@@ -223,14 +223,22 @@ is in the first `dim` coordinates, so the other coordinates of the nodes of a 1D
 (a 2D mesh in a plane `z = c`). A missing file, a mesh without physical groups of dimension `dim - 1`, such
 groups that are unnamed or share a name (FerriteGmsh keys facet sets by name, so they would overwrite each
 other), a boundary element that is not a cell facet, two cell groups with the same key, or varying trailing
-coordinates is an `ArgumentError`, as is a file that does not start with `\$MeshFormat`. Gmsh reads a
-temporary copy, so option files next to `path` (`path.opt`) are not applied.
+coordinates is an `ArgumentError`.
+
+Gmsh runs a file that it does not recognise as a mesh as a script, whatever its name, and a `.geo` script can
+run shell commands (`SystemCall`); after opening a file it also runs the option file `path.opt` next to it. So
+by default only a file that starts with `\$MeshFormat` is read, from a temporary copy with no option file
+next to it; anything else is an `ArgumentError`. With `allow_scripts = true` Gmsh opens `path` itself: a
+`.geo` file is run and meshed and `path.opt` is applied, with the rights of the Julia process, so pass it only
+for files you trust. A Gmsh session started by `gmsh_domain` does not read your Gmsh option files
+(`~/.gmshrc`, `~/.gmsh-options`), which Gmsh also runs as scripts; a session you started has read them as
+you started it. An MSH file is still parsed by Gmsh's C++ reader, so read untrusted input with that in mind.
 
 Gmsh has one session per process. Calls of `gmsh_domain` from several tasks take turns; your own calls into Gmsh
 from other tasks must not run at the same time. In a session of yours the current model stays current; since Gmsh
 selects models by name, an `ArgumentError` is thrown if another model has the name of the current one.
 """
-function gmsh_domain(path)
+function gmsh_domain(path; allow_scripts = false)
     throw(ArgumentError("gmsh_domain needs FerriteGmsh.jl; run `using FerriteGmsh` first"))
 end
 

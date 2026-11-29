@@ -161,6 +161,8 @@ end
     mktempdir() do dir
         path = write_lshape(joinpath(dir, "lshape.msh"))
         cubic = write_lshape(joinpath(dir, "cubic.msh"); order = 3)
+        corrupt = joinpath(dir, "corrupt.msh")
+        write(corrupt, "\$MeshFormat\nnot a mesh\n") # Gmsh fails to load it
         Gmsh.initialize()
         try
             gmsh.option.setNumber("General.Terminal", 0)
@@ -181,11 +183,18 @@ end
             @test gmsh.option.getNumber("Mesh.SaveAll") == 0
             @test gmsh.model.list() == models
             @test gmsh.model.getCurrent() == "caller"
+            @test_throws "Error loading" gmsh_domain(corrupt)
+            @test gmsh.model.list() == models
+            @test gmsh.model.getCurrent() == "caller"
         finally
             Gmsh.finalize()
         end
         @test iszero(gmsh.isInitialized())
         @test_throws Exception gmsh_domain(cubic)
+        @test iszero(gmsh.isInitialized())
+        @test_throws "Error loading" gmsh_domain(corrupt)
+        @test iszero(gmsh.isInitialized())
+        @test gmsh_domain(path) isa MeshDomain
         @test iszero(gmsh.isInitialized())
         hooks = length(Base.atexit_hooks)
         for _ in 1:2
@@ -271,6 +280,40 @@ end
             @test gmsh_domain(path) isa MeshDomain
             @test !any(contains(".opt"), gmsh.logger.get())
             gmsh.logger.stop()
+        finally
+            Gmsh.finalize()
+        end
+    end
+end
+
+# Shows: with `allow_scripts = true` Gmsh opens the file itself: a .geo script is run and meshed, and the option
+#        file `<file>.opt` next to a mesh is applied. Without it the script is refused, naming the keyword, and the
+#        option file is not applied.
+@testset "gmsh_domain runs scripts only when allowed" begin
+    mktempdir() do dir
+        geo = joinpath(dir, "triangle.geo")
+        write(
+            geo, """
+            Point(1) = {0, 0, 0, 0.5}; Point(2) = {1, 0, 0, 0.5}; Point(3) = {0, 1, 0, 0.5};
+            Line(1) = {1, 2}; Line(2) = {2, 3}; Line(3) = {3, 1};
+            Curve Loop(1) = {1, 2, 3}; Plane Surface(1) = {1};
+            Physical Curve("edge") = {1, 2, 3}; Physical Surface("domain") = {1};
+            """
+        )
+        @test_throws "allow_scripts = true" gmsh_domain(geo)
+        Ω = gmsh_domain(geo; allow_scripts = true)
+        @test string.(boundarypieces(Ω)) == ["Γ_edge"]
+        @test length(Ω.mesh.cells) > 1
+        path = write_lshape(joinpath(dir, "sidecar.msh"))
+        write(path * ".opt", "Print.Width = 1234;\n")
+        Gmsh.initialize()
+        try
+            gmsh.option.setNumber("General.Terminal", 0)
+            width = gmsh.option.getNumber("Print.Width")
+            @test gmsh_domain(path) isa MeshDomain
+            @test gmsh.option.getNumber("Print.Width") == width
+            @test gmsh_domain(path; allow_scripts = true) isa MeshDomain
+            @test gmsh.option.getNumber("Print.Width") == 1234
         finally
             Gmsh.finalize()
         end

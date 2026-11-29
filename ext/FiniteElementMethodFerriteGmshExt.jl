@@ -63,11 +63,13 @@ function _check_boundary_groups(file, grid, facedim)
 end
 
 # Opens `opened` as a new model, checks its physical groups and converts that model; the errors name `file`.
-# FerriteGmsh.togrid(opened) would open it a second time. A Gmsh session that the caller started stays as it was,
-# with its current model, views and `Mesh.SaveAll`; a session started here is finalized, also when the conversion
-# throws.
+# FerriteGmsh.togrid(opened) would open it a second time. A model without cells, from a script, is meshed first,
+# as `togrid` does. A Gmsh session that the caller started stays as it was, with its current model, views and
+# `Mesh.SaveAll`; a session started here, without the user's Gmsh option files, is finalized, also when the
+# conversion throws.
 function _read_grid(opened, file)
-    should_finalize = FerriteGmsh.Gmsh.initialize(; finalize_atexit = false)
+    should_finalize = iszero(gmsh.isInitialized())
+    should_finalize && gmsh.initialize(String[], false)
     previous = gmsh.model.getCurrent()
     count(==(previous), gmsh.model.list()) > 1 && throw(
         ArgumentError("gmsh_domain: the name $(repr(previous)) of the current Gmsh model is not unique, and Gmsh selects models by name, so it might not be made current again; make a uniquely named model current first, e.g. with `gmsh.model.add`")
@@ -77,11 +79,12 @@ function _read_grid(opened, file)
     view_names = [gmsh.view.option.getString(view, "Name") for view in views]
     try
         # Gmsh appends a data section of the file to the view of the same name, so the caller's are renamed meanwhile,
-        # with the random path of the copy so that the file cannot hold that name 
+        # with the random path of the copy so that the file cannot hold that name (an allowed script is trusted anyway)
         foreach(view -> gmsh.view.option.setString(view, "Name", "$opened view $view"), views)
         gmsh.model.add("FiniteElementMethod gmsh_domain") # Gmsh.open loads into an empty current model, so the caller's is never reused
         gmsh.open(opened)
         dim = Int(gmsh.model.getDimension())
+        isempty(first(gmsh.model.mesh.getElements(dim))) && gmsh.model.mesh.generate(dim)
         facedim = dim - 1
         names = [gmsh.model.getPhysicalName(d, tag) for (d, tag) in gmsh.model.getPhysicalGroups(facedim)]
         isempty(names) && throw(
@@ -98,7 +101,7 @@ function _read_grid(opened, file)
     finally
         gmsh.option.setNumber("Mesh.SaveAll", save_all)
         if should_finalize
-            FerriteGmsh.Gmsh.finalize()
+            gmsh.finalize()
         else
             foreach(gmsh.view.remove, setdiff(gmsh.view.getTags(), views))
             foreach((view, name) -> gmsh.view.option.setString(view, "Name", name), views, view_names)
@@ -108,15 +111,16 @@ function _read_grid(opened, file)
     end
 end
 
-function FiniteElementMethod.gmsh_domain(path::AbstractString)
+function FiniteElementMethod.gmsh_domain(path::AbstractString; allow_scripts::Bool = false)
     file = String(path)
     isfile(file) || throw(ArgumentError("gmsh_domain: no such file $(repr(file))"))
-    # Gmsh runs a file that it does not recognise as a mesh as a script, and after opening a file it does the same
-    # with `<file>.opt`. So it gets a copy with no neighbours, and only if the content is MSH.
+    allow_scripts && return MeshDomain(lock(() -> _read_grid(file, file), GMSH_LOCK))
+    # Gmsh runs a file that it does not recognise as a mesh as a script, whatever its name, and after opening a file
+    # it does the same with `<file>.opt`. So it gets a copy with no neighbours, and only if the content is MSH.
     return mktempdir() do dir
         copied = cp(file, joinpath(dir, "mesh.msh"); follow_symlinks = true)
         read(copied, ncodeunits("\$MeshFormat")) == codeunits("\$MeshFormat") || throw(
-            ArgumentError("gmsh_domain: $(repr(file)) is not a Gmsh MSH file, which starts with `\$MeshFormat`")
+            ArgumentError("gmsh_domain: $(repr(file)) is not a Gmsh MSH file, which starts with `\$MeshFormat`, and Gmsh would run it as a script; pass `allow_scripts = true` to run a trusted .geo file")
         )
         MeshDomain(lock(() -> _read_grid(copied, file), GMSH_LOCK))
     end
