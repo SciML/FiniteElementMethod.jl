@@ -106,7 +106,7 @@ function _pair_frame(grid, dh, field, ip, cells)
     hi = Ferrite.Vec(ntuple(k -> maximum(p -> p[k], x), length(first(x))))
     extent = Vector(hi - lo)
     tolerance = max.(1.0e-6 .* extent, floatmin(Float64))
-    resolution = eps.(extent)
+    resolution = eps.(float.(extent))
     needs_cell_frames = any(cells) do c
         xc = Ferrite.getcoordinates(grid, c)
         any(eachindex(extent)) do k

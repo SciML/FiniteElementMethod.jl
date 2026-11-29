@@ -166,6 +166,12 @@ end
     end
 end
 
+@testset "periodic matching accepts integer mesh coordinates" begin
+    grid = Grid([Quadrilateral((1, 2, 3, 4))], Node.([Vec(0, 0), Vec(1, 0), Vec(1, 1), Vec(0, 1)]); facetsets = SIDES)
+    space = FEMSpace(grid, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "left", "right")])
+    @test space.ties == [2 => 1, 4 => 3]
+end
+
 # Facets of a piece outside the field's region carry none of its dofs, so their geometry is not compared.
 @testset "periodic facets are compared only inside the field's region" begin
     grid = Grid(
