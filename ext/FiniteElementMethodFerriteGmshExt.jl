@@ -7,11 +7,66 @@ const gmsh = FerriteGmsh.gmsh
 
 const GMSH_LOCK = ReentrantLock() # Gmsh has one process-wide session and current model
 
-# Opens `copied` as a new model, checks the names of its boundary physical groups and converts that model; the
-# errors name `file`. FerriteGmsh.togrid(copied) would open it a second time. A Gmsh session that the caller
-# started stays as it was, with its current model, views and `Mesh.SaveAll`; a session started here is finalized,
-# also when the conversion throws.
-function _read_grid(copied, file)
+# A cell set is keyed by the name of its physical group, or by the tag of an unnamed one (`FerriteGmsh.tocellsets`),
+# so two groups with one key would be merged into one region.
+function _check_cell_groups(file, dim)
+    groups = [tag for (_, tag) in gmsh.model.getPhysicalGroups(dim)]
+    keys = [(name = gmsh.model.getPhysicalName(dim, tag); isempty(name) ? string(tag) : name) for tag in groups]
+    for key in unique(keys)
+        tags = groups[keys .== key]
+        length(tags) > 1 && throw(
+            ArgumentError("gmsh_domain: the physical groups $(join(tags, " and ")) of dimension $dim in $(repr(file)) have the same cell set key $(repr(key)) (the name of a group, or the tag of an unnamed group), so their cells would be merged into one region; rename one")
+        )
+    end
+    return nothing
+end
+
+# Each node is read in its first `dim` coordinates (`FerriteGmsh.tonodes`), which projects a mesh whose other
+# coordinates vary. After `togrid`, node `i` of `grid` is the `i`-th node that Gmsh lists.
+function _check_coordinates(file, grid, dim)
+    _, coords = gmsh.model.mesh.getNodes()
+    xyz = reshape(coords, 3, :)
+    used = unique(n for cell in grid.cells for n in cell.nodes)
+    scale = maximum(abs, view(xyz, :, used))
+    for d in (dim + 1):3
+        lo, hi = extrema(view(xyz, d, used))
+        hi - lo <= sqrt(eps()) * scale || throw(
+            ArgumentError("gmsh_domain: the $(dim)D mesh in $(repr(file)) has nodes with $("xyz"[d]) coordinate from $lo to $hi, but its domain is read in the first $dim coordinates, which would distort it; a $(dim)D mesh must have constant $(join(collect("xyz")[(dim + 1):3], " and ")) coordinates")
+        )
+    end
+    return nothing
+end
+
+# FerriteGmsh makes a facet set of the cell facets that a boundary element covers and drops a boundary element that
+# covers none, so a group could become a part of what it marks. After `togrid`, the node tags are the node ids of
+# `grid`, so an element matches a facet with its corner nodes.
+function _check_boundary_groups(file, grid, facedim)
+    owners = FiniteElementMethod._facet_owners(grid)
+    for (_, tag) in gmsh.model.getPhysicalGroups(facedim)
+        total, unmatched = 0, Vector{Int}[]
+        for entity in gmsh.model.getEntitiesForPhysicalGroup(facedim, tag)
+            types, _, nodetags = gmsh.model.mesh.getElements(facedim, entity)
+            for (type, tags) in zip(types, nodetags)
+                _, _, _, numnodes, _, numcorners = gmsh.model.mesh.getElementProperties(type)
+                for i in 1:numnodes:length(tags)
+                    total += 1
+                    corners = sort!(Int.(tags[i:(i + numcorners - 1)]))
+                    haskey(owners, corners) || push!(unmatched, corners)
+                end
+            end
+        end
+        isempty(unmatched) || throw(
+            ArgumentError("gmsh_domain: $(length(unmatched)) of the $total elements of the physical group $(repr(gmsh.model.getPhysicalName(facedim, tag))) in $(repr(file)) are not facets of a cell (first: nodes $(join(first(unmatched), ", "))); a boundary element must have the corner nodes of a cell facet, not other nodes at the same place")
+        )
+    end
+    return nothing
+end
+
+# Opens `opened` as a new model, checks its physical groups and converts that model; the errors name `file`.
+# FerriteGmsh.togrid(opened) would open it a second time. A Gmsh session that the caller started stays as it was,
+# with its current model, views and `Mesh.SaveAll`; a session started here is finalized, also when the conversion
+# throws.
+function _read_grid(opened, file)
     should_finalize = FerriteGmsh.Gmsh.initialize(; finalize_atexit = false)
     previous = gmsh.model.getCurrent()
     count(==(previous), gmsh.model.list()) > 1 && throw(
@@ -22,11 +77,12 @@ function _read_grid(copied, file)
     view_names = [gmsh.view.option.getString(view, "Name") for view in views]
     try
         # Gmsh appends a data section of the file to the view of the same name, so the caller's are renamed meanwhile,
-        # with the random path of the copy so that the file cannot hold that name
-        foreach(view -> gmsh.view.option.setString(view, "Name", "$copied view $view"), views)
+        # with the random path of the copy so that the file cannot hold that name 
+        foreach(view -> gmsh.view.option.setString(view, "Name", "$opened view $view"), views)
         gmsh.model.add("FiniteElementMethod gmsh_domain") # Gmsh.open loads into an empty current model, so the caller's is never reused
-        gmsh.open(copied)
-        facedim = Int(gmsh.model.getDimension()) - 1
+        gmsh.open(opened)
+        dim = Int(gmsh.model.getDimension())
+        facedim = dim - 1
         names = [gmsh.model.getPhysicalName(d, tag) for (d, tag) in gmsh.model.getPhysicalGroups(facedim)]
         isempty(names) && throw(
             ArgumentError("gmsh_domain: $(repr(file)) has no physical groups of boundary dimension to become boundary pieces; name them with `gmsh.model.addPhysicalGroup`")
@@ -34,7 +90,11 @@ function _read_grid(copied, file)
         (any(isempty, names) || !allunique(names)) && throw(
             ArgumentError("gmsh_domain: $(repr(file)) has boundary physical groups that are unnamed or share a name, and FerriteGmsh keys boundary pieces by name; every physical group must be named, in a .geo file `Physical Curve(\"name\") = {...}`")
         )
-        return FerriteGmsh.togrid()
+        _check_cell_groups(file, dim)
+        grid = FerriteGmsh.togrid()
+        _check_coordinates(file, grid, dim)
+        _check_boundary_groups(file, grid, facedim)
+        return grid
     finally
         gmsh.option.setNumber("Mesh.SaveAll", save_all)
         if should_finalize
@@ -55,8 +115,9 @@ function FiniteElementMethod.gmsh_domain(path::AbstractString)
     # with `<file>.opt`. So it gets a copy with no neighbours, and only if the content is MSH.
     return mktempdir() do dir
         copied = cp(file, joinpath(dir, "mesh.msh"); follow_symlinks = true)
-        read(copied, ncodeunits("\$MeshFormat")) == codeunits("\$MeshFormat") ||
-            throw(ArgumentError("gmsh_domain: $(repr(file)) is not a Gmsh MSH file, which starts with `\$MeshFormat`"))
+        read(copied, ncodeunits("\$MeshFormat")) == codeunits("\$MeshFormat") || throw(
+            ArgumentError("gmsh_domain: $(repr(file)) is not a Gmsh MSH file, which starts with `\$MeshFormat`")
+        )
         MeshDomain(lock(() -> _read_grid(copied, file), GMSH_LOCK))
     end
 end

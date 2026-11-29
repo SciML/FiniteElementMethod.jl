@@ -34,6 +34,25 @@ function write_lshape(path; h = 0.5, groups = true, unnamed = false, order = 1, 
     return path
 end
 
+const POINT, LINE, TRIANGLE = 15, 1, 2 # Gmsh element types
+
+# An MSH 2.2 file: `elements` are (Gmsh element type, physical tag, node ids), each in the elementary entity of its
+# physical tag; `names` are (dimension, physical tag, name), and a physical tag without one is unnamed.
+function write_msh(path, nodes, elements, names = ())
+    open(path, "w") do io
+        println(io, "\$MeshFormat\n2.2 0 8\n\$EndMeshFormat\n\$PhysicalNames\n", length(names))
+        foreach(((d, tag, name),) -> println(io, d, " ", tag, " \"", name, "\""), names)
+        println(io, "\$EndPhysicalNames\n\$Nodes\n", length(nodes))
+        foreach(((i, x),) -> println(io, i, " ", join(x, " ")), enumerate(nodes))
+        println(io, "\$EndNodes\n\$Elements\n", length(elements))
+        foreach(((i, (type, tag, ns)),) -> println(io, i, " ", type, " 2 ", tag, " ", tag, " ", join(ns, " ")), enumerate(elements))
+        println(io, "\$EndElements")
+    end
+    return path
+end
+
+const SQUARE = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+
 function lshape_solution(Ω)
     inlet, wall, outlet = boundarypiece.(Ω, (:inlet, :wall, :outlet))
     exact = x^2 + y^2 + 4k * t
@@ -75,6 +94,64 @@ end
 
         padded = " " * path * " "
         @test boundarypieces(gmsh_domain(strip(padded))) |> length == 3
+    end
+end
+
+# Shows: each element of a boundary physical group must be a facet of a cell, so that a group is never imported as
+#        a part of what it marks: a detached line, or a line on nodes that duplicate those of a cell edge, is an
+#        error naming the group, also when the other lines of the group are facets.
+@testset "gmsh_domain rejects boundary elements that are not cell facets" begin
+    mktempdir() do dir
+        names = ((1, 1, "inlet"), (2, 10, "domain"))
+        cell = (TRIANGLE, 10, (1, 2, 3))
+        detached = write_msh(joinpath(dir, "detached.msh"), [SQUARE[[1, 2, 4]]; [(2, 0, 0), (3, 0, 0)]], [cell, (LINE, 1, (4, 5))], names)
+        @test_throws "1 of the 1 elements of the physical group \"inlet\"" gmsh_domain(detached)
+        duplicate = write_msh(joinpath(dir, "duplicate.msh"), SQUARE[[1, 2, 4, 1, 2]], [cell, (LINE, 1, (1, 3)), (LINE, 1, (4, 5))], names)
+        @test_throws "1 of the 2 elements of the physical group \"inlet\"" gmsh_domain(duplicate)
+        whole = write_msh(joinpath(dir, "whole.msh"), SQUARE[[1, 2, 4]], [cell, (LINE, 1, (1, 3)), (LINE, 1, (1, 2))], names)
+        @test length(gmsh_domain(whole).mesh.facetsets["inlet"]) == 2
+    end
+end
+
+# Shows: the domain of a 2D (1D) mesh is in the first two coordinates (the first), so a mesh whose remaining
+#        coordinates vary would be projected and distorted: an error. A mesh in the plane z = 2 is read as it is.
+@testset "gmsh_domain rejects a mesh that dropping coordinates would distort" begin
+    mktempdir() do dir
+        elements, names = [(TRIANGLE, 10, (1, 2, 3)), (LINE, 1, (1, 2))], ((1, 1, "edge"),)
+        tilted = write_msh(joinpath(dir, "tilted.msh"), [(0, 0, 0), (1, 0, 1), (0, 1, 0)], elements, names)
+        @test_throws "z coordinate" gmsh_domain(tilted)
+        lifted = write_msh(joinpath(dir, "lifted.msh"), [(0, 0, 2), (1, 0, 2), (0, 1, 2)], elements, names)
+        a, b, c = (n.x for n in gmsh_domain(lifted).mesh.nodes)
+        @test ((b - a)[1] * (c - a)[2] - (b - a)[2] * (c - a)[1]) / 2 == 0.5
+        bent = write_msh(joinpath(dir, "bent.msh"), [(0, 0, 0), (1, 0, 0), (2, 1, 0)], [(LINE, 10, (1, 2)), (LINE, 10, (2, 3)), (POINT, 1, (1,))], ((0, 1, "left"),))
+        @test_throws "y coordinate" gmsh_domain(bent)
+    end
+end
+
+# Shows: a cell set is keyed by the name of its physical group, or by its tag if unnamed, so a group named "3" and
+#        the unnamed group 3 would be merged into one region: an error naming both tags. Distinct keys keep the
+#        cells of each group.
+@testset "gmsh_domain rejects two cell physical groups with one key" begin
+    mktempdir() do dir
+        elements = [(TRIANGLE, 1, (1, 2, 3)), (TRIANGLE, 3, (1, 3, 4)), (LINE, 5, (1, 2))]
+        collide = write_msh(joinpath(dir, "collide.msh"), SQUARE, elements, ((1, 5, "bottom"), (2, 1, "3")))
+        @test_throws "physical groups 1 and 3" gmsh_domain(collide)
+        distinct = write_msh(joinpath(dir, "distinct.msh"), SQUARE, elements, ((1, 5, "bottom"), (2, 1, "lower")))
+        Ω = gmsh_domain(distinct)
+        corners(set) = Set(Tuple(Ω.mesh.nodes[n].x) for c in Ω.mesh.cellsets[set] for n in Ω.mesh.cells[c].nodes)
+        @test corners("lower") == Set([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)])
+        @test corners("3") == Set([(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+    end
+end
+
+# Shows: a boundary physical group on interior edges is still a facet set, with the facets of both cells, and
+#        using it as an exterior boundary is the interior-facet error.
+@testset "gmsh_domain keeps an interior physical group as a facet set" begin
+    mktempdir() do dir
+        elements = [(TRIANGLE, 10, (1, 2, 3)), (TRIANGLE, 10, (1, 3, 4)), (LINE, 5, (1, 2)), (LINE, 6, (1, 3))]
+        Ω = gmsh_domain(write_msh(joinpath(dir, "diagonal.msh"), SQUARE, elements, ((1, 5, "bottom"), (1, 6, "diagonal"))))
+        @test length(Ω.mesh.facetsets["diagonal"]) == 2
+        @test_throws "is not on the boundary" FEMDiscretization(Ω; natural = [boundarypiece(Ω, :diagonal)])
     end
 end
 

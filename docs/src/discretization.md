@@ -30,7 +30,10 @@ ferrite_grid
 ## Gmsh meshes
 
 With FerriteGmsh.jl loaded, `gmsh_domain` reads a `.msh` file into a `MeshDomain` in one line, without
-`using Ferrite`. Each physical group of dimension `dim - 1` is a boundary piece:
+`using Ferrite`. Physical groups of dimension `dim - 1` become named facet sets. A group used for an exterior
+boundary condition must contain only exterior facets, and each of its elements must be a facet of a cell, on
+the cell's own nodes. A 1D or 2D mesh must have constant trailing coordinates (a 2D mesh in a plane `z = c`),
+since its domain is in the first `dim` coordinates:
 
 ```julia
 using FiniteElementMethod, FerriteGmsh
