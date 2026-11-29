@@ -149,6 +149,23 @@ end
     end
 end
 
+@testset "disconnected periodic pieces preserve the node bijection" begin
+    function disconnected(x0; far_height = 1.0)
+        return Grid(
+            [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))],
+            Node.([Vec(0.0, 0.0), Vec(0.5, 0.0), Vec(0.5, 1.0), Vec(0.0, 1.0), Vec(x0, 0.0), Vec(x0 + 16, 0.0), Vec(x0 + 16, far_height), Vec(x0, far_height)]);
+            facetsets = Dict("bottom" => [Ferrite.FacetIndex(1, 1), Ferrite.FacetIndex(2, 1)], "top" => [Ferrite.FacetIndex(1, 3), Ferrite.FacetIndex(2, 3)])
+        )
+    end
+    ties(grid, order) = FEMSpace(grid, [:u => Lagrange{RefQuadrilateral, order}()]; periodic = [(:u, "bottom", "top")]).ties
+    for x0 in (-2.0^54, 2.0^54)
+        @test ties(disconnected(x0), 1) == [3 => 2, 4 => 1, 7 => 6, 8 => 5]
+        @test ties(disconnected(x0), 2) == ties(disconnected(32.0), 2)
+        @test length(ties(disconnected(32.0), 2)) == 6
+        @test_throws "periodic pieces Γ_bottom and Γ_top of u do not match under a translation" ties(disconnected(x0; far_height = 1.25), 1)
+    end
+end
+
 # Facets of a piece outside the field's region carry none of its dofs, so their geometry is not compared.
 @testset "periodic facets are compared only inside the field's region" begin
     grid = Grid(
