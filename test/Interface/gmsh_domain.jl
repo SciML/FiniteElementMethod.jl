@@ -34,7 +34,7 @@ function write_lshape(path; h = 0.5, groups = true, unnamed = false, order = 1, 
     return path
 end
 
-const POINT, LINE, TRIANGLE, LINE3 = 15, 1, 2, 8 # Gmsh element types
+const POINT, LINE, TRIANGLE, LINE3, TRIANGLE6 = 15, 1, 2, 8, 9 # Gmsh element types
 
 # An MSH 2.2 file: `elements` are (Gmsh element type, physical tag, node ids), each in the elementary entity of its
 # physical tag; `names` are (dimension, physical tag, name), and a physical tag without one is unnamed.
@@ -97,9 +97,9 @@ end
     end
 end
 
-# Shows: each element of a boundary physical group must be a facet of a cell, so that a group is never imported as
-#        a part of what it marks: a detached line, or a line on nodes that duplicate those of a cell edge, is an
-#        error naming the group, also when the other lines of the group are facets.
+# Shows: each element of a boundary physical group must have exactly the nodes of a cell facet, so that a group is
+#        never imported as a part or another shape of what it marks: a detached line, a line on duplicates of the
+#        nodes of a cell edge, or one with its own midside node is an error naming the group.
 @testset "gmsh_domain rejects boundary elements that are not cell facets" begin
     mktempdir() do dir
         names = ((1, 1, "inlet"), (2, 10, "domain"))
@@ -112,28 +112,41 @@ end
         @test length(gmsh_domain(whole).mesh.facetsets["inlet"]) == 2
         # a quadratic line on the edge 2-3 with node 1 as its midside node: FerriteGmsh would select the edge 1-2
         misread = write_msh(joinpath(dir, "misread.msh"), SQUARE[[1, 2, 4]], [cell, (LINE3, 1, (2, 3, 1))], names)
-        @test_throws "other cell facets" gmsh_domain(misread)
+        @test_throws "1 of the 1 elements of the physical group \"inlet\"" gmsh_domain(misread)
+        # a curved line with the end nodes of the straight edge of a quadratic cell, but its own midside node
+        six = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.5, 0, 0), (0.5, 0.5, 0), (0, 0.5, 0)]
+        quadratic = (TRIANGLE6, 10, (1, 2, 3, 4, 5, 6))
+        curved = write_msh(joinpath(dir, "curved.msh"), [six; (0.5, -0.25, 0)], [quadratic, (LINE3, 1, (1, 2, 7))], names)
+        @test_throws "1 of the 1 elements of the physical group \"inlet\"" gmsh_domain(curved)
+        # the line is the edge of the quadratic cell, and FerriteGmsh would also select that of the linear cell below
+        mixed = write_msh(joinpath(dir, "mixed.msh"), [six; (0, -1, 0)], [quadratic, (TRIANGLE, 11, (1, 7, 2)), (LINE3, 1, (1, 2, 4))], names)
+        @test_throws "other cell facets" gmsh_domain(mixed)
     end
 end
 
-# Shows: the domain of a 2D (1D) mesh is in the first two coordinates (the first), so a mesh whose remaining
-#        coordinates vary would be projected and distorted: an error. A mesh in the plane z = 2 is read as it is.
+# Shows: the domain of a 2D (1D) mesh is in the first two coordinates (the first), so the others must be equal at all
+#        cell nodes, or within a `flatten_tol` that the caller states. A mesh in the plane z = 2 is read as it is.
 @testset "gmsh_domain rejects a mesh that dropping coordinates would distort" begin
     mktempdir() do dir
-        elements, names = [(TRIANGLE, 10, (1, 2, 3)), (LINE, 1, (1, 2))], ((1, 1, "edge"),)
-        tilted = write_msh(joinpath(dir, "tilted.msh"), [(0, 0, 0), (1, 0, 1), (0, 1, 0)], elements, names)
-        @test_throws "z coordinate" gmsh_domain(tilted)
-        far = write_msh(joinpath(dir, "far.msh"), [(0, 0, 1.0e9), (1, 0, 1.0e9 + 1), (0, 1, 1.0e9)], elements, names)
-        @test_throws "z coordinate" gmsh_domain(far) # the same tilt, translated
-        rounded = write_msh(joinpath(dir, "rounded.msh"), [(0, 0, 2), (1, 0, nextfloat(2.0)), (0, 1, 2)], elements, names)
-        @test gmsh_domain(rounded) isa MeshDomain # one ulp of z is rounding, not a tilt
-        lifted = write_msh(joinpath(dir, "lifted.msh"), [(0, 0, 2), (1, 0, 2), (0, 1, 2)], elements, names)
+        elements, names = [(TRIANGLE, 10, (1, 2, 3)), (LINE, 1, (1, 2))], ((1, 1, "edge"), (2, 10, "domain"))
+        mesh(file, nodes, cells = elements) = write_msh(joinpath(dir, file), nodes, cells, names)
+        @test_throws "z coordinate" gmsh_domain(mesh("tilted.msh", [(0, 0, 0), (1, 0, 1), (0, 1, 0)]))
+        # each triangle is flat, but they would be projected onto each other
+        stacked = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1)]
+        @test_throws "z coordinate" gmsh_domain(mesh("stacked.msh", stacked, [elements; (TRIANGLE, 10, (4, 5, 6))]))
+        # a spread of one ulp of 1 that is the whole width of the triangle in z: dropping it loses 29% of the area
+        @test_throws "z coordinate" gmsh_domain(mesh("thin.msh", [(0, 0, 0), (1, 0, 0), (0, 2.0^-52, 2.0^-52)]))
+        # one ulp of z was accepted as rounding; no tolerance tells it from a shape, so only the caller can state one
+        rounded = mesh("rounded.msh", [(0, 0, 2), (1, 0, nextfloat(2.0)), (0, 1, 2)])
+        @test_throws "flatten_tol" gmsh_domain(rounded)
+        @test_throws "flatten_tol" gmsh_domain(rounded; flatten_tol = eps(2.0) / 2)
+        @test gmsh_domain(rounded; flatten_tol = eps(2.0)) isa MeshDomain
+        for bad in (-1.0, Inf, NaN)
+            @test_throws "must be finite and nonnegative" gmsh_domain(rounded; flatten_tol = bad)
+        end
+        lifted = mesh("lifted.msh", [(0, 0, 2), (1, 0, 2), (0, 1, 2), (7, 7, 7)]) # node 4 is in no cell
         a, b, c = (n.x for n in gmsh_domain(lifted).mesh.nodes)
         @test ((b - a)[1] * (c - a)[2] - (b - a)[2] * (c - a)[1]) / 2 == 0.5
-        # a short line one ulp of y = 2^40 off the x axis, and a long line far away: each cell is judged on its own
-        small = [(0, 2.0^40, 0), (2.0^-12, 2.0^40 + 2.0^-12, 0), (2.0^20, 2.0^40, 0), (2.0^20 + 1, 2.0^40, 0)]
-        distant = write_msh(joinpath(dir, "distant.msh"), small, [(LINE, 10, (1, 2)), (LINE, 10, (3, 4)), (POINT, 1, (1,))], ((0, 1, "left"),))
-        @test_throws "y coordinate" gmsh_domain(distant)
         bent = write_msh(joinpath(dir, "bent.msh"), [(0, 0, 0), (1, 0, 0), (2, 1, 0)], [(LINE, 10, (1, 2)), (LINE, 10, (2, 3)), (POINT, 1, (1,))], ((0, 1, "left"),))
         @test_throws "y coordinate" gmsh_domain(bent)
     end

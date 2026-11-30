@@ -211,20 +211,22 @@ function ferrite_grid(mesh)
 end
 
 """
-    gmsh_domain(path; allow_scripts = false)
+    gmsh_domain(path; allow_scripts = false, flatten_tol = 0.0)
 
 The `MeshDomain` of the Gmsh mesh file `path` (a `.msh` file), read with FerriteGmsh.jl, which must be loaded
 (`using FerriteGmsh`); no `using Ferrite` is needed. It is `MeshDomain(FerriteGmsh.togrid(path))`: physical
 groups of dimension `dim - 1` become named facet sets, so `boundarypiece(Ω, :inlet)` is the physical group
-`"inlet"`. A group used for an exterior boundary condition must contain only exterior facets. Each element of
-such a group must be a facet of a cell, sharing its corner nodes (not duplicates at the same place), and the
-facets that FerriteGmsh gives the group must be those facets. A cell set is keyed by the name of its physical
-group of dimension `dim`, or by the tag of an unnamed one. The domain is in the first `dim` coordinates, so the other coordinates of the nodes of a 1D or 2D mesh must be constant
-(a 2D mesh in a plane `z = c`), up to a few ulps of rounding that is negligible against the size of each cell,
-wherever the mesh is. A missing file, a mesh without physical groups of dimension `dim - 1`, such
-groups that are unnamed or share a name (FerriteGmsh keys facet sets by name, so they would overwrite each
-other), a boundary element that is not a cell facet, two cell groups with the same key, or varying trailing
-coordinates is an `ArgumentError`.
+`"inlet"`. A group used for an exterior boundary condition must contain only exterior facets. A cell set is keyed
+by the name of its physical group of dimension `dim`, or by the tag of an unnamed one. Two rules keep the geometry:
+
+  - The domain is in the first `dim` coordinates, so each other one (`z` in 2D, `y` and `z` in 1D) must be `==` at
+    all cell nodes of the whole mesh. `flatten_tol` (finite, nonnegative) instead accepts `max - min <= flatten_tol`
+    of each over those nodes and drops it, whatever that does to the shape.
+  - The node tags of each boundary element, midside nodes included, must be those of one cell facet, and
+    FerriteGmsh must give the group only the facets with those nodes.
+
+A broken rule, a missing file, no physical groups of dimension `dim - 1`, such groups that are unnamed or share
+a name, or two cell groups with the same key is an `ArgumentError`.
 
 Gmsh runs a file that it does not recognise as a mesh as a script, whatever its name, and a `.geo` script can
 run shell commands (`SystemCall`); after opening a file it also runs the option file `path.opt` next to it. So
@@ -239,7 +241,7 @@ Gmsh has one session per process. Calls of `gmsh_domain` from several tasks take
 from other tasks must not run at the same time. In a session of yours the current model stays current; since Gmsh
 selects models by name, an `ArgumentError` is thrown if another model has the name of the current one.
 """
-function gmsh_domain(path; allow_scripts = false)
+function gmsh_domain(path; allow_scripts = false, flatten_tol = 0.0)
     throw(ArgumentError("gmsh_domain needs FerriteGmsh.jl; run `using FerriteGmsh` first"))
 end
 

@@ -21,52 +21,51 @@ function _check_cell_groups(file, dim)
     return nothing
 end
 
-# Each node is read in its first `dim` coordinates (`FerriteGmsh.tonodes`), which projects a mesh whose other
-# coordinates vary. Each cell is judged on its own, so that neither moving the mesh nor a distant cell can hide a
-# tilt: a spread of a few ulps of its values is rounding (an MSH file has 16 digits), allowed only where it is
-# negligible against the cell's extent in its first `dim` coordinates. After `togrid`, node `i` of `grid` is the
+# Each node is read in its first `dim` coordinates (`FerriteGmsh.tonodes`), which drops the others, so they must be
+# equal at the nodes of all cells, or within the caller's `flatten_tol`. After `togrid`, node `i` of `grid` is the
 # `i`-th node that Gmsh lists.
-function _check_coordinates(file, grid, dim)
+function _check_coordinates(file, grid, dim, flatten_tol)
     _, coords = gmsh.model.mesh.getNodes()
-    xyz = reshape(coords, 3, :)
-    for (c, cell) in enumerate(grid.cells)
-        x = xyz[:, collect(cell.nodes)]
-        extent = maximum(d -> ((lo, hi) = extrema(view(x, d, :)); hi - lo), 1:dim)
-        for d in (dim + 1):3
-            lo, hi = extrema(view(x, d, :))
-            rounding = 4 * eps(max(abs(lo), abs(hi), extent))
-            (hi == lo || (hi - lo <= rounding && rounding <= sqrt(eps()) * extent)) || throw(
-                ArgumentError("gmsh_domain: cell $c of the $(dim)D mesh in $(repr(file)) has nodes with $("xyz"[d]) coordinate from $lo to $hi, but its domain is read in the first $dim coordinates, which would distort it; a $(dim)D mesh must have constant $(join(collect("xyz")[(dim + 1):3], " and ")) coordinates")
-            )
-        end
+    for d in (dim + 1):3
+        lo, hi = extrema(coords[3 * (n - 1) + d] for cell in grid.cells for n in cell.nodes)
+        hi - lo <= flatten_tol || throw(
+            ArgumentError("gmsh_domain: the $("xyz"[d]) coordinate of the cell nodes of the $(dim)D mesh in $(repr(file)) ranges from $lo to $hi, which reading its domain in the first $dim coordinates would drop; flatten the coordinates first (the same $("xyz"[d]) at every node), or pass a `flatten_tol` of at least that range to accept the distortion")
+        )
     end
     return nothing
 end
 
-# FerriteGmsh gives a boundary element the first cell facet whose corners are among all of its nodes, and drops one
-# that has none, so a group could lose or move facets. After `togrid`, the node tags are the node ids of `grid`, so
-# each element must be a facet by its corner nodes, and the facet set must be exactly those facets.
+# FerriteGmsh gives a boundary element every cell facet whose corners are among its nodes (the first one of a cell),
+# and drops an element that has none, so a group could lose, move or straighten facets. After `togrid`, the node tags
+# are the node ids of `grid`, so each element must have exactly the nodes of a facet, and the facet set must be
+# exactly those facets: a neighbouring cell of another order or shape can have a facet on some of the same nodes.
 function _check_boundary_groups(file, grid, facedim)
-    owners = FiniteElementMethod._facet_owners(grid)
+    Ferrite = FiniteElementMethod.Ferrite
+    owners = Dict{Vector{Int}, Vector{Ferrite.FacetIndex}}()
+    for (c, cell) in enumerate(grid.cells)
+        for (f, local_nodes) in enumerate(Ferrite.dirichlet_facetdof_indices(Ferrite.geometric_interpolation(typeof(cell))))
+            push!(get!(owners, sort!([cell.nodes[i] for i in local_nodes]), Ferrite.FacetIndex[]), Ferrite.FacetIndex(c, f))
+        end
+    end
     for (_, tag) in gmsh.model.getPhysicalGroups(facedim)
         name = gmsh.model.getPhysicalName(facedim, tag)
-        total, unmatched, facets = 0, Vector{Int}[], Set{FiniteElementMethod.Ferrite.FacetIndex}()
+        total, unmatched, facets = 0, Vector{Int}[], Set{Ferrite.FacetIndex}()
         for entity in gmsh.model.getEntitiesForPhysicalGroup(facedim, tag)
             types, _, nodetags = gmsh.model.mesh.getElements(facedim, entity)
             for (type, tags) in zip(types, nodetags)
-                _, _, _, numnodes, _, numcorners = gmsh.model.mesh.getElementProperties(type)
+                numnodes = gmsh.model.mesh.getElementProperties(type)[4]
                 for i in 1:numnodes:length(tags)
                     total += 1
-                    corners = sort!(Int.(tags[i:(i + numcorners - 1)]))
-                    haskey(owners, corners) ? union!(facets, owners[corners]) : push!(unmatched, corners)
+                    nodes = sort!(Int.(tags[i:(i + numnodes - 1)]))
+                    haskey(owners, nodes) ? union!(facets, owners[nodes]) : push!(unmatched, nodes)
                 end
             end
         end
         isempty(unmatched) || throw(
-            ArgumentError("gmsh_domain: $(length(unmatched)) of the $total elements of the physical group $(repr(name)) in $(repr(file)) are not facets of a cell (first: nodes $(join(first(unmatched), ", "))); a boundary element must have the corner nodes of a cell facet, not other nodes at the same place")
+            ArgumentError("gmsh_domain: $(length(unmatched)) of the $total elements of the physical group $(repr(name)) in $(repr(file)) are not facets of a cell (first: nodes $(join(first(unmatched), ", "))); a boundary element must have exactly the nodes of a cell facet, midside nodes included, not other nodes at the same place")
         )
         issetequal(facets, grid.facetsets[name]) || throw(
-            ArgumentError("gmsh_domain: FerriteGmsh gave the physical group $(repr(name)) in $(repr(file)) other cell facets than those with the corner nodes of its elements; a boundary element must have the order of the cells, with its nodes in Gmsh's order")
+            ArgumentError("gmsh_domain: FerriteGmsh gave the physical group $(repr(name)) in $(repr(file)) other cell facets than those with the nodes of its elements; neighbouring cells must have the same nodes on their common facet")
         )
     end
     return nothing
@@ -77,7 +76,7 @@ end
 # as `togrid` does. A Gmsh session that the caller started stays as it was, with its current model, views and
 # `Mesh.SaveAll`; a session started here, without the user's Gmsh option files, is finalized, also when the
 # conversion throws.
-function _read_grid(opened, file)
+function _read_grid(opened, file, flatten_tol)
     should_finalize = iszero(gmsh.isInitialized())
     should_finalize && gmsh.initialize(String[], false)
     previous = gmsh.model.getCurrent()
@@ -106,7 +105,7 @@ function _read_grid(opened, file)
         )
         _check_cell_groups(file, dim)
         grid = FerriteGmsh.togrid()
-        _check_coordinates(file, grid, dim)
+        _check_coordinates(file, grid, dim, flatten_tol)
         _check_boundary_groups(file, grid, facedim)
         return grid
     finally
@@ -127,10 +126,11 @@ function _read_grid(opened, file)
     end
 end
 
-function FiniteElementMethod.gmsh_domain(path::AbstractString; allow_scripts::Bool = false)
+function FiniteElementMethod.gmsh_domain(path::AbstractString; allow_scripts::Bool = false, flatten_tol::Real = 0.0)
+    0 <= flatten_tol < Inf || throw(ArgumentError("gmsh_domain: flatten_tol = $flatten_tol must be finite and nonnegative"))
     file = String(path)
     isfile(file) || throw(ArgumentError("gmsh_domain: no such file $(repr(file))"))
-    allow_scripts && return MeshDomain(lock(() -> _read_grid(file, file), GMSH_LOCK))
+    allow_scripts && return MeshDomain(lock(() -> _read_grid(file, file, flatten_tol), GMSH_LOCK))
     # Gmsh runs a file that it does not recognise as a mesh as a script, whatever its name, and after opening a file
     # it does the same with `<file>.opt`. So it gets a copy with no neighbours, and only if the content is MSH.
     return mktempdir() do dir
@@ -138,7 +138,7 @@ function FiniteElementMethod.gmsh_domain(path::AbstractString; allow_scripts::Bo
         read(copied, ncodeunits("\$MeshFormat")) == codeunits("\$MeshFormat") || throw(
             ArgumentError("gmsh_domain: $(repr(file)) is not a Gmsh MSH file, which starts with `\$MeshFormat`, and Gmsh would run it as a script; pass `allow_scripts = true` to run a trusted .geo file")
         )
-        MeshDomain(lock(() -> _read_grid(copied, file), GMSH_LOCK))
+        MeshDomain(lock(() -> _read_grid(copied, file, flatten_tol), GMSH_LOCK))
     end
 end
 
