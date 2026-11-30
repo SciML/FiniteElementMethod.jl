@@ -77,6 +77,7 @@ function _read_grid(opened, file)
     count(==(previous), gmsh.model.list()) > 1 && throw(
         ArgumentError("gmsh_domain: the name $(repr(previous)) of the current Gmsh model is not unique, and Gmsh selects models by name, so it might not be made current again; make a uniquely named model current first, e.g. with `gmsh.model.add`")
     )
+    models = gmsh.model.list()
     save_all = gmsh.option.getNumber("Mesh.SaveAll") # togrid sets it and does not restore it when it throws
     views = gmsh.view.getTags()
     view_names = [gmsh.view.option.getString(view, "Name") for view in views]
@@ -108,7 +109,12 @@ function _read_grid(opened, file)
         else
             foreach(gmsh.view.remove, setdiff(gmsh.view.getTags(), views))
             foreach((view, name) -> gmsh.view.option.setString(view, "Name", name), views, view_names)
-            gmsh.model.remove()
+            # Gmsh adds a model at the end of the list and selects the last model of a name, so the models made here,
+            # also by a script and with the name of one of the caller's, are removed from the end
+            for name in reverse(gmsh.model.list()[(length(models) + 1):end])
+                gmsh.model.setCurrent(name)
+                gmsh.model.remove()
+            end
             gmsh.model.setCurrent(previous) # also "", the name of the default model
         end
     end

@@ -290,20 +290,20 @@ end
     end
 end
 
+const TRIANGLE_GEO = """
+Point(1) = {0, 0, 0, 0.5}; Point(2) = {1, 0, 0, 0.5}; Point(3) = {0, 1, 0, 0.5};
+Line(1) = {1, 2}; Line(2) = {2, 3}; Line(3) = {3, 1};
+Curve Loop(1) = {1, 2, 3}; Plane Surface(1) = {1};
+Physical Curve("edge") = {1, 2, 3}; Physical Surface("domain") = {1};
+"""
+
 # Shows: with `allow_scripts = true` Gmsh opens the file itself: a .geo script is run and meshed, and the option
 #        file `<file>.opt` next to a mesh is applied. Without it the script is refused, naming the keyword, and the
 #        option file is not applied.
 @testset "gmsh_domain runs scripts only when allowed" begin
     mktempdir() do dir
         geo = joinpath(dir, "triangle.geo")
-        write(
-            geo, """
-            Point(1) = {0, 0, 0, 0.5}; Point(2) = {1, 0, 0, 0.5}; Point(3) = {0, 1, 0, 0.5};
-            Line(1) = {1, 2}; Line(2) = {2, 3}; Line(3) = {3, 1};
-            Curve Loop(1) = {1, 2, 3}; Plane Surface(1) = {1};
-            Physical Curve("edge") = {1, 2, 3}; Physical Surface("domain") = {1};
-            """
-        )
+        write(geo, TRIANGLE_GEO)
         @test_throws "allow_scripts = true" gmsh_domain(geo)
         Ω = gmsh_domain(geo; allow_scripts = true)
         @test string.(boundarypieces(Ω)) == ["Γ_edge"]
@@ -318,6 +318,35 @@ end
             @test gmsh.option.getNumber("Print.Width") == width
             @test gmsh_domain(path; allow_scripts = true) isa MeshDomain
             @test gmsh.option.getNumber("Print.Width") == 1234
+        finally
+            Gmsh.finalize()
+        end
+    end
+end
+
+# Shows: in a session of the caller, an import removes every model that it creates, also those that a trusted script
+#        adds with `NewModel` and one with the name of a model of the caller ("mesh", the name Gmsh gives the model
+#        of the copy `mesh.msh`), and the caller's models keep their entities.
+@testset "gmsh_domain removes every model that it creates" begin
+    mktempdir() do dir
+        geo = joinpath(dir, "models.geo")
+        write(geo, "NewModel;\nNewModel;\n" * TRIANGLE_GEO)
+        path = write_lshape(joinpath(dir, "lshape.msh"))
+        Gmsh.initialize()
+        try
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.model.add("mesh")
+            gmsh.model.geo.addPoint(0, 0, 0, 1)
+            gmsh.model.geo.synchronize()
+            gmsh.model.add("caller")
+            models = gmsh.model.list()
+            for (file, allow_scripts) in ((geo, true), (path, false), (path, true))
+                @test gmsh_domain(file; allow_scripts) isa MeshDomain
+                @test gmsh.model.list() == models
+                @test gmsh.model.getCurrent() == "caller"
+            end
+            gmsh.model.setCurrent("mesh")
+            @test length(gmsh.model.getEntities(0)) == 1
         finally
             Gmsh.finalize()
         end
