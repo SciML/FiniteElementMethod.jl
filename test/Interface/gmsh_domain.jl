@@ -375,6 +375,12 @@ Curve Loop(1) = {1, 2, 3}; Plane Surface(1) = {1};
 Physical Curve("edge") = {1, 2, 3}; Physical Surface("domain") = {1};
 """
 
+const SECOND_TRIANGLE_GEO = """
+Point(4) = {2, 0, 0, 0.5}; Point(5) = {3, 0, 0, 0.5}; Point(6) = {2, 1, 0, 0.5};
+Line(4) = {4, 5}; Line(5) = {5, 6}; Line(6) = {6, 4};
+Curve Loop(2) = {4, 5, 6}; Plane Surface(2) = {2};
+"""
+
 # Shows: with `allow_scripts = true` Gmsh opens the file itself: a .geo script is run and meshed, and the option
 #        file `<file>.opt` next to a mesh is applied. Without it the script is refused, naming the keyword, and the
 #        option file is not applied.
@@ -386,6 +392,10 @@ Physical Curve("edge") = {1, 2, 3}; Physical Surface("domain") = {1};
         Ω = gmsh_domain(geo; allow_scripts = true)
         @test string.(boundarypieces(Ω)) == ["Γ_edge"]
         @test length(Ω.mesh.cells) > 1
+        write(geo, TRIANGLE_GEO * "Mesh 2;\n")
+        @test gmsh_domain(geo; allow_scripts = true).mesh.cells == Ω.mesh.cells
+        write(geo, TRIANGLE_GEO * "Mesh 2;\n" * SECOND_TRIANGLE_GEO) # the second surface is left unmeshed
+        @test_throws "dimension 2 and tag 2" gmsh_domain(geo; allow_scripts = true)
         path = write_lshape(joinpath(dir, "sidecar.msh"))
         write(path * ".opt", "Print.Width = 1234;\n")
         Gmsh.initialize()

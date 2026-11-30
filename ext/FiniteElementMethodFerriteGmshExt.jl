@@ -118,6 +118,11 @@ function _read_grid(opened, file, flatten_tol)
         gmsh.open(opened)
         dim = Int(gmsh.model.getDimension())
         isempty(first(gmsh.model.mesh.getElements(dim))) && gmsh.model.mesh.generate(dim)
+        for (_, entity) in gmsh.model.getEntities(dim)
+            isempty(first(gmsh.model.mesh.getElements(dim, entity))) && throw(
+                ArgumentError("gmsh_domain: the entity of dimension $dim and tag $entity of $(repr(file)) has no mesh elements, so the domain would lack it; mesh the whole geometry (in a .geo script, `Mesh $dim;` after all of it is defined), and save all of it in a .msh file (every such entity in a physical group, or `Mesh.SaveAll`)")
+            )
+        end
         facedim = dim - 1
         names = [gmsh.model.getPhysicalName(d, tag) for (d, tag) in gmsh.model.getPhysicalGroups(facedim)]
         isempty(names) && throw(

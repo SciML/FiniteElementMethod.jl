@@ -226,7 +226,7 @@ by the name of its physical group of dimension `dim`, or by the tag of an unname
     way round, edge midside nodes, centre node), and FerriteGmsh must give its group only such facets.
 
 A broken rule, a missing file, no physical groups of dimension `dim - 1`, such groups unnamed or sharing a name,
-two cell groups with one key, or two element orders in one Gmsh entity is an `ArgumentError`.
+two cell groups with one key, an unmeshed cell entity, or two element orders in one entity is an `ArgumentError`.
 
 Gmsh runs a file that it does not recognise as a mesh as a script, whatever its name, and a `.geo` script can
 run shell commands (`SystemCall`); after opening a file it also runs the option file `path.opt` next to it. So
