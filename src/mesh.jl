@@ -222,11 +222,12 @@ by the name of its physical group of dimension `dim`, or by the tag of an unname
   - The domain is in the first `dim` coordinates, so each other one (`z` in 2D, `y` and `z` in 1D) must be `==` at
     all cell nodes of the whole mesh. `flatten_tol` (finite, nonnegative) instead accepts `max - min <= flatten_tol`
     of each over those nodes and drops it, whatever that does to the shape.
-  - The node tags of each boundary element, midside nodes included, must be those of one cell facet, and
-    FerriteGmsh must give the group only the facets with those nodes.
+  - Each boundary element must have the nodes of one cell facet in the same roles (its corners in cyclic order,
+    either way round, the midside node of each edge, the centre node), and FerriteGmsh must give the group only
+    such facets.
 
 A broken rule, a missing file, no physical groups of dimension `dim - 1`, such groups that are unnamed or share
-a name, or two cell groups with the same key is an `ArgumentError`.
+a name, two cell groups with the same key, or two element orders in one Gmsh entity is an `ArgumentError`.
 
 Gmsh runs a file that it does not recognise as a mesh as a script, whatever its name, and a `.geo` script can
 run shell commands (`SystemCall`); after opening a file it also runs the option file `path.opt` next to it. So

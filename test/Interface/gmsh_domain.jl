@@ -35,6 +35,7 @@ function write_lshape(path; h = 0.5, groups = true, unnamed = false, order = 1, 
 end
 
 const POINT, LINE, TRIANGLE, LINE3, TRIANGLE6 = 15, 1, 2, 8, 9 # Gmsh element types
+const QUAD, HEX, QUAD9, TET10, HEX27 = 3, 5, 10, 11, 12
 
 # An MSH 2.2 file: `elements` are (Gmsh element type, physical tag, node ids), each in the elementary entity of its
 # physical tag; `names` are (dimension, physical tag, name), and a physical tag without one is unnamed.
@@ -121,6 +122,63 @@ end
         # the line is the edge of the quadratic cell, and FerriteGmsh would also select that of the linear cell below
         mixed = write_msh(joinpath(dir, "mixed.msh"), [six; (0, -1, 0)], [quadratic, (TRIANGLE, 11, (1, 7, 2)), (LINE3, 1, (1, 2, 4))], names)
         @test_throws "other cell facets" gmsh_domain(mixed)
+    end
+end
+
+# The rotations and reflections of a facet element: its `n` corners, the midside node after each one, then the rest
+function symmetries(element, n)
+    midside = Dict(minmax(element[i], element[mod1(i + 1, n)]) => element[n + i] for i in 1:n)
+    corners = [[element[mod1(k + s * i, n)] for i in 0:(n - 1)] for k in 1:n for s in (1, -1)]
+    return [[c; [midside[minmax(c[i], c[mod1(i + 1, n)])] for i in 1:n]; element[(2n + 1):end]] for c in corners]
+end
+
+# Shows: each node of a boundary element must have its role in the cell facet (corner, midside of the same two
+#        corners, centre), not only be one of its nodes; every rotation and reflection of the facet is the facet.
+@testset "gmsh_domain matches the nodes of a boundary element by their roles" begin
+    mktempdir() do dir
+        six = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.5, -0.1, 0), (0.5, 0.5, 0), (0, 0.5, 0)]
+        line(element) = gmsh_domain(write_msh(joinpath(dir, "line.msh"), six, [(TRIANGLE6, 10, 1:6), (LINE3, 1, element)], ((1, 1, "edge"), (2, 10, "domain"))))
+        @test line((2, 1, 4)).mesh.facetsets == line((1, 2, 4)).mesh.facetsets
+        @test_throws "same roles" line((1, 4, 2)) # the midside node as an end: another curve on the same nodes
+        # a 2-node line is not the curved edge between its ends
+        @test_throws "same roles" gmsh_domain(write_msh(joinpath(dir, "chord.msh"), six, [(TRIANGLE6, 10, 1:6), (LINE, 1, (1, 2))], ((1, 1, "edge"),)))
+
+        face_import(nodes, cell, face) = gmsh_domain(write_msh(joinpath(dir, "face.msh"), nodes, [cell, face], ((2, 1, "face"), (3, 10, "domain"))))
+        Gmsh.initialize()
+        hex27 = try
+            collect(Iterators.partition(gmsh.model.mesh.getElementProperties(HEX27)[5], 3)) # of the reference cube
+        finally
+            Gmsh.finalize()
+        end
+        tet10 = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (0.5, 0, 0), (0.5, 0.5, 0), (0, 0.5, 0), (0, 0, 0.5), (0, 0.5, 0.5), (0.5, 0, 0.5)]
+        for (nodes, celltype, facetype, face, n) in (
+                (tet10, TET10, TRIANGLE6, [1, 2, 3, 5, 6, 7], 3), (hex27, HEX27, QUAD9, [1, 2, 3, 4, 9, 12, 14, 10, 21], 4),
+            )
+            facets(element) = face_import(nodes, (celltype, 10, eachindex(nodes)), (facetype, 1, element)).mesh.facetsets["face"]
+            imported = facets.(symmetries(face, n))
+            @test length(imported) == 2n && allequal(imported) && length(first(imported)) == 1
+            swapped = copy(face)
+            swapped[[n + 1, n + 2]] = face[[n + 2, n + 1]] # two midside nodes exchanged
+            @test_throws "same roles" facets(swapped)
+        end
+        cube = hex27[1:8]
+        @test_throws "same roles" face_import(cube, (HEX, 10, 1:8), (QUAD, 1, (1, 3, 2, 4))) # a bowtie on the corners
+    end
+end
+
+# Shows: Gmsh holds elements of two orders in one entity but lists those of one order only, so the others would be
+#        left out of the grid or of the boundary group: an error. Two shapes in one entity are listed and imported.
+@testset "gmsh_domain rejects two element orders in one entity" begin
+    mktempdir() do dir
+        nodes = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.5, 0, 0), (0.5, 0.5, 0), (0, 0.5, 0), (0, -1, 0), (1, 1, 0)]
+        import_elements(elements) = gmsh_domain(write_msh(joinpath(dir, "orders.msh"), nodes, elements, ((1, 1, "edge"),)))
+        quadratic, linear = (TRIANGLE6, 10, 1:6), (TRIANGLE, 10, (1, 7, 2))
+        edge, chord = (LINE3, 1, (1, 2, 4)), (LINE, 1, (2, 3))
+        for elements in ([quadratic, linear, edge], [linear, quadratic, edge], [quadratic, edge, chord], [quadratic, chord, edge])
+            @test_throws "lists only 1 of the 2" import_elements(elements)
+        end
+        hybrid = import_elements([(TRIANGLE, 10, (1, 7, 2)), (QUAD, 10, (1, 2, 8, 3)), (LINE, 1, (1, 7))])
+        @test length(hybrid.mesh.cells) == 2
     end
 end
 

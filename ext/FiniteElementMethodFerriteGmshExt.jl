@@ -35,16 +35,38 @@ function _check_coordinates(file, grid, dim, flatten_tol)
     return nothing
 end
 
+# Gmsh holds the elements of two orders in one entity, but `getElements`, which FerriteGmsh reads, lists those of one
+# order only. `getBarycenters` has one for each element of a shape that Gmsh holds. Not `getElementsByType`: it
+# overruns its buffer on such an entity.
+function _check_listed_elements(file)
+    for (dim, entity) in gmsh.model.getEntities()
+        types, tags, _ = gmsh.model.mesh.getElements(dim, entity)
+        for (type, listed) in zip(types, tags)
+            held = length(gmsh.model.mesh.getBarycenters(type, entity, false, true)) ÷ 3
+            held == length(listed) || throw(
+                ArgumentError("gmsh_domain: Gmsh lists only $(length(listed)) of the $held elements of one shape in the entity of dimension $dim and tag $entity of $(repr(file)), as it does when their orders differ; give all elements of an entity the same order")
+            )
+        end
+    end
+    return nothing
+end
+
+# A facet or a boundary element with `n` corners by the role of each node, the same for every rotation and reflection:
+# `nodes` are the corners in cyclic order, then the midside node after each corner, then the centre node (the order of
+# Gmsh's elements and of Ferrite's facets).
+_node_roles(nodes, n) = (length(nodes), get(nodes, 2n + 1, 0), Set((minmax(nodes[i], nodes[mod1(i + 1, n)]), get(nodes, n + i, 0)) for i in 1:n))
+
 # FerriteGmsh gives a boundary element every cell facet whose corners are among its nodes (the first one of a cell),
 # and drops an element that has none, so a group could lose, move or straighten facets. After `togrid`, the node tags
-# are the node ids of `grid`, so each element must have exactly the nodes of a facet, and the facet set must be
+# are the node ids of `grid`, so each element must have the nodes of a facet in their roles, and the facet set must be
 # exactly those facets: a neighbouring cell of another order or shape can have a facet on some of the same nodes.
 function _check_boundary_groups(file, grid, facedim)
     Ferrite = FiniteElementMethod.Ferrite
-    owners = Dict{Vector{Int}, Vector{Ferrite.FacetIndex}}()
+    owners = Dict{Any, Vector{Ferrite.FacetIndex}}() # keyed by `_node_roles`
     for (c, cell) in enumerate(grid.cells)
         for (f, local_nodes) in enumerate(Ferrite.dirichlet_facetdof_indices(Ferrite.geometric_interpolation(typeof(cell))))
-            push!(get!(owners, sort!([cell.nodes[i] for i in local_nodes]), Ferrite.FacetIndex[]), Ferrite.FacetIndex(c, f))
+            roles = _node_roles([cell.nodes[i] for i in local_nodes], length(FiniteElementMethod._facet_corners(cell, f)))
+            push!(get!(owners, roles, Ferrite.FacetIndex[]), Ferrite.FacetIndex(c, f))
         end
     end
     for (_, tag) in gmsh.model.getPhysicalGroups(facedim)
@@ -53,16 +75,17 @@ function _check_boundary_groups(file, grid, facedim)
         for entity in gmsh.model.getEntitiesForPhysicalGroup(facedim, tag)
             types, _, nodetags = gmsh.model.mesh.getElements(facedim, entity)
             for (type, tags) in zip(types, nodetags)
-                numnodes = gmsh.model.mesh.getElementProperties(type)[4]
+                _, _, _, numnodes, _, numcorners = gmsh.model.mesh.getElementProperties(type)
                 for i in 1:numnodes:length(tags)
                     total += 1
-                    nodes = sort!(Int.(tags[i:(i + numnodes - 1)]))
-                    haskey(owners, nodes) ? union!(facets, owners[nodes]) : push!(unmatched, nodes)
+                    nodes = Int.(tags[i:(i + numnodes - 1)])
+                    roles = _node_roles(nodes, numcorners)
+                    haskey(owners, roles) ? union!(facets, owners[roles]) : push!(unmatched, nodes)
                 end
             end
         end
         isempty(unmatched) || throw(
-            ArgumentError("gmsh_domain: $(length(unmatched)) of the $total elements of the physical group $(repr(name)) in $(repr(file)) are not facets of a cell (first: nodes $(join(first(unmatched), ", "))); a boundary element must have exactly the nodes of a cell facet, midside nodes included, not other nodes at the same place")
+            ArgumentError("gmsh_domain: $(length(unmatched)) of the $total elements of the physical group $(repr(name)) in $(repr(file)) are not facets of a cell (first: nodes $(join(first(unmatched), ", "))); a boundary element must have the nodes of a cell facet in the same roles (corners, the midside node of each edge, the centre), not other nodes at the same place")
         )
         issetequal(facets, grid.facetsets[name]) || throw(
             ArgumentError("gmsh_domain: FerriteGmsh gave the physical group $(repr(name)) in $(repr(file)) other cell facets than those with the nodes of its elements; neighbouring cells must have the same nodes on their common facet")
@@ -104,6 +127,7 @@ function _read_grid(opened, file, flatten_tol)
             ArgumentError("gmsh_domain: $(repr(file)) has boundary physical groups that are unnamed or share a name, and FerriteGmsh keys boundary pieces by name; every physical group must be named, in a .geo file `Physical Curve(\"name\") = {...}`")
         )
         _check_cell_groups(file, dim)
+        _check_listed_elements(file)
         grid = FerriteGmsh.togrid()
         _check_coordinates(file, grid, dim, flatten_tol)
         _check_boundary_groups(file, grid, facedim)
