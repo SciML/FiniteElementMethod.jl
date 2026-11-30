@@ -2,30 +2,30 @@ benchmark = "(b) assembly and residual cost against hand-written Ferrite"
 description = "100×100 P1 triangles, in place, minimum of 10 runs after warm-up"
 
 [environment]
-cpu = "AMD EPYC 7763 64-Core Processor"
+cpu = "AMD EPYC 9354 32-Core Processor"
 cpu_threads = 4
-date = "2026-11-23T04:28:11.778Z"
-git_sha = "42bbb1cd404c0cdb303d92258c4b7b6480ec687e"
+date = "2026-11-30T04:23:04.778Z"
+git_sha = "38e6ab117dc77df7f53347283efa26fe0964016c"
 julia = "1.13.4"
 julia_threads = 1
-origin = "GitHub Actions run 45109978779 (Linux, shared runner)"
+origin = "GitHub Actions run 46351345096 (Linux, shared runner)"
 os = "Linux x86_64-linux-gnu"
 
     [environment.packages]
     Dates = "1.11.0"
     DomainSets = "0.8.3"
     Ferrite = "1.7.0"
-    FiniteElementMethod = "0.1.0 (path, see git_sha)"
+    FiniteElementMethod = "0.1.3 (path, see git_sha)"
     LinearAlgebra = "1.13.0"
-    MethodOfLines = "1.6.0"
-    ModelingToolkit = "11.46.1"
+    MethodOfLines = "1.7.1"
+    ModelingToolkit = "11.47.0"
     OrdinaryDiffEqBDF = "2.4.14"
-    PDEBase = "0.1.42"
-    PDESystemLibrary = "0.1.11"
+    PDEBase = "0.1.44"
+    PDESystemLibrary = "0.1.12"
     Pkg = "1.13.0"
     Printf = "1.11.0"
     SciMLBase = "3.58.0"
-    Symbolics = "7.49.0"
+    Symbolics = "7.50.1"
     TOML = "1.0.3"
 
 [features]
@@ -36,19 +36,19 @@ StructuralZero = true
 
 [[rows]]
 case = "case (i), M, K, F, volume terms"
-generated_ms = 9.878839000000001
-hand_ms = 6.565657
+generated_ms = 7.271916
+hand_ms = 4.888794
 max_relerr = 0.0
-ratio = 1.5046230712326276
+ratio = 1.4874662340037235
 [[rows]]
 case = "case (i), M, K, F with Neumann and Robin facets"
-generated_ms = 10.300823000000001
-hand_ms = 7.062902
+generated_ms = 7.371619
+hand_ms = 4.930756
 max_relerr = 4.771935113921784e-17
-ratio = 1.4584405956645017
+ratio = 1.4950281457853523
 [[rows]]
 case = "case (iii), residual and Jacobian"
-generated_ms = 6.436085
-hand_ms = 5.3394829999999995
-max_relerr = 1.611273862560172e-16
-ratio = 1.2053760635627082
+generated_ms = 4.835763
+hand_ms = 3.813103
+max_relerr = 1.6372351879317875e-16
+ratio = 1.2681962695474
