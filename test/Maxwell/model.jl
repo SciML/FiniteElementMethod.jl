@@ -259,6 +259,39 @@ end
     end
 end
 
+@testset "a Float32 point in the batch does not widen the tolerance of a Float64 point" begin
+    grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0), Vec(0.0, 0.0, 1.0)]))
+    model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
+    u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* [1.0, 0.0, 0.0])
+    sol = MaxwellSolution(model, 1.0, u)
+    outside = Vec(0.25, 0.25, 0.500001)    # least barycentric coordinate -1e-6
+    for vals in (field_values(sol, [outside]), field_values(sol, Vec{3}[outside, Vec{3, Float32}((0.25, 0.25, 0.25))]))
+        @test all(isnan, vals.E[1]) && all(isnan, vals.curlE[1])
+    end
+    @test collect(field_values(sol, Vec{3}[outside, Vec{3, Float32}((0.25, 0.25, 0.25))]).E[2]) ≈ [1, 0, 0] atol = 1.0e-10
+end
+
+@testset "point evaluation on a Float32 mesh finds a Float64 point within its rounding of a facet" begin
+    # Two Float32 tetrahedra sharing the face x + 1 = (1 + δ)(y + z), whose edges round to a different plane in Float32.
+    δ = 2.0^-25
+    vertices = [(0, 0, 0), (-1, 0, 0), (δ, 1, 0), (δ, 0, 1), (-2, 0, 0)]
+    nodes = Node.(Vec{3, Float32}.(vertices))
+    @test all(Vec{3, Float64}.(Ferrite.get_node_coordinate.(nodes)) .== Vec{3, Float64}.(vertices))
+    model = MaxwellModel(Grid(Tetrahedron.([(2, 3, 4, 1), (2, 4, 3, 5)]), nodes); eps0 = 1.0, mu0 = 1.0)
+    side(x) = x[1] + 1 - (1 + δ) * (x[2] + x[3])
+    normal = [1, -(1 + δ), -(1 + δ)]
+    # Constant per cell along the face normal: the edge space holds the jump exactly.
+    E(x) = side(x) < 0 ? normal : -2 .* normal
+    u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E(x))
+    sol = MaxwellSolution(model, 1.0, u)
+    near_face = Vec(-0.5 + δ / 4, 0.25, 0.25)
+    @test side(near_face) == -δ / 4 && side(Vec(0.0, 0.0, 0.0)) > 0 && side(Vec(-2.0, 0.0, 0.0)) < 0
+    vals = field_values(sol, [near_face, Vec(-0.75, 0.25, 0.25), Vec(-0.25, 0.25, 0.25)])
+    @test collect(vals.E[1]) ≈ normal rtol = 1.0e-8
+    @test collect(vals.E[2]) ≈ normal rtol = 1.0e-8
+    @test collect(vals.E[3]) ≈ -2 .* normal rtol = 1.0e-8
+end
+
 @testset "PEC elimination keeps a nonzero diagonal when every diagonal entry of A(ω) is zero" begin
     model = MaxwellModel(generate_grid(Tetrahedron, (1, 1, 1)); pec = ["left"], eps0 = 1.0, mu0 = 1.0)
     A0 = maxwell_operator(model, 2.0)
@@ -270,8 +303,11 @@ end
     @test all(iszero, diag(A))
     J(x) = [1.0, x[1], x[2]]
     prob = driven_problem(model, 2.0, J)
-    pec = model.ch.prescribed_dofs
-    free = setdiff(axes(A, 1), pec)
+    free = free_dofs(model.ch)
+    pec = setdiff(axes(A, 1), free)
+    @test !isempty(pec)
+    @test all(isone, diag(prob.A)[pec])
+    @test prob.A[free, free] == A[free, free]
     @test rank(Matrix(A[free, free])) == length(free)
     u = prob.A \ prob.b
     @test all(iszero, u[pec])

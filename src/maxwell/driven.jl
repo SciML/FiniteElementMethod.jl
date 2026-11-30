@@ -62,7 +62,7 @@ function driven_problem(model::MaxwellModel, ω::Real, J)
     A = maxwell_operator(model, ω)
     b = maxwell_rhs(model, ω, J)
     Ferrite.apply!(A, b, model.ch)
-    for d in model.ch.prescribed_dofs
+    for d in setdiff(axes(A, 1), Ferrite.free_dofs(model.ch))
         iszero(A[d, d]) && (A[d, d] = 1)
     end
     return SciMLBase.LinearProblem(A, b)
@@ -96,23 +96,24 @@ end
 
 `(; E, curlE)` at the mesh-coordinate `points` (`Vec{3}`s): vectors of `Vec{3, ComplexF64}`, with `curlE` in
 SI units (per metre, not per mesh unit). Each point is evaluated in the tetrahedron that contains it most deeply,
-which may miss it by a barycentric roundoff of `max(1e-12, 64 eps(T))` with `T` the coarsest of the point and mesh
-coordinate types; points outside the mesh get `NaN`s. A point on a facet shared by two cells takes the trace of one of them, so a
-normal component that jumps there has either one-sided value.
+which may miss it by a barycentric roundoff of `max(1e-12, 64 eps(T))` with `T` the coarsest of that point's and the
+mesh coordinate types, independently for each point; points outside the mesh get `NaN`s. A point on a facet shared by
+two cells takes the trace of one of them, so a normal component that jumps there has either one-sided value.
 """
 function field_values(sol::MaxwellSolution, points::AbstractVector{<:Ferrite.Vec{3}})
     (; model, u) = sol
     grid = model.grid
     roundoff(x) = 64 * eps(float(eltype(x)))
-    tol = max(1.0e-12, roundoff(Ferrite.get_node_coordinate(grid, 1)), maximum(roundoff, points; init = 0.0))
+    mesh_tol = max(1.0e-12, roundoff(Ferrite.get_node_coordinate(grid, 1)))
     pts = Ferrite.Vec{3, Float64}.(points)
     ph = _locate(grid, pts)
-    box = _grid_box(grid, tol)
+    box = _grid_box(grid)
     for (k, p) in pairs(pts)
+        tol = max(mesh_tol, roundoff(points[k]))
         cell = ph.cells[k]
         ξ = cell === nothing ? nothing : _tet_coords(grid, cell, p)
         if ξ === nothing || _barycentric_min(ξ) < 0
-            cell, ξ = _in_box(box, p) ? _containing_tet(grid, p, tol) : (nothing, zero(p))
+            cell, ξ = _in_box(box, p, tol) ? _containing_tet(grid, p, tol) : (nothing, zero(p))
         end
         ph.cells[k], ph.local_coords[k] = cell, ξ
     end
@@ -137,27 +138,30 @@ end
 # The least barycentric coordinate of the reference point `ξ` of a tetrahedron: negative outside.
 _barycentric_min(ξ) = min(1 - sum(ξ), minimum(ξ))
 
-# The reference coordinates of `p` in the linear tetrahedron `cell`: the inverse of its affine map, by Cramer's rule.
+# The reference coordinates of `p` in the linear tetrahedron `cell`: the inverse of its affine map, by Cramer's rule,
+# in at least Float64 so that the edges of a coarser mesh are not rounded before the point is compared with them.
 function _tet_coords(grid, cell, p)
-    n1, n2, n3, n4 = Ferrite.getcells(grid, cell).nodes
-    x1 = Ferrite.get_node_coordinate(grid, n1)
-    a, b, c = map(n -> Ferrite.get_node_coordinate(grid, n) - x1, (n2, n3, n4))
+    T = promote_type(Float64, eltype(p), eltype(Ferrite.get_node_coordinate(grid, 1)))
+    x1, x2, x3, x4 = map(n -> Ferrite.Vec{3, T}(Ferrite.get_node_coordinate(grid, n)), Ferrite.getcells(grid, cell).nodes)
+    a, b, c = x2 - x1, x3 - x1, x4 - x1
     r = p - x1
     return Ferrite.Vec(_det3(r, b, c), _det3(a, r, c), _det3(a, b, r)) / _det3(a, b, c)
 end
 _det3(a, b, c) = a[1] * (b[2] * c[3] - b[3] * c[2]) - a[2] * (b[1] * c[3] - b[3] * c[1]) + a[3] * (b[1] * c[2] - b[2] * c[1])
 
-# The bounding box of the grid nodes, widened by roundoff, and whether `p` is in it.
-function _grid_box(grid, tol)
+# The bounding box of the grid nodes, and whether `p` is in it widened by the relative roundoff `tol`.
+function _grid_box(grid)
     lo = hi = Tuple(Ferrite.get_node_coordinate(first(Ferrite.getnodes(grid))))
     for node in Ferrite.getnodes(grid)
         x = Tuple(Ferrite.get_node_coordinate(node))
         lo, hi = min.(lo, x), max.(hi, x)
     end
-    slack = tol * maximum(hi .- lo)
-    return lo .- slack, hi .+ slack
+    return lo, hi
 end
-_in_box((lo, hi), p) = all(lo .<= Tuple(p) .<= hi)
+function _in_box((lo, hi), p, tol)
+    slack = tol * maximum(hi .- lo)
+    return all(lo .- slack .<= Tuple(p) .<= hi .+ slack)
+end
 
 # The cell of the tetrahedral `grid` that contains `p` most deeply (largest least barycentric coordinate) and the
 # reference coordinates of `p` in it; `nothing` if every cell misses `p` by more than `tol`.
