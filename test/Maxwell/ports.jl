@@ -389,3 +389,11 @@ end
         @test_throws "finite positive frequencies" FiniteElementMethod.s_parameters(model, ω, U)
     end
 end
+
+@testset "a wave port's common scale factors cancel before they overflow or underflow" begin
+    S11(model, ω) = only(FiniteElementMethod.s_parameters(model, ω, zeros(ComplexF64, ndofs(model.dh), 1)))
+    # Below cutoff, de-embedding 6 m outwards underflows the shift to zero.
+    @test S11(wr90(5.0, 10.0; top = :pec, deembed = -6000.0), 2π * 1.0e9) == 0
+    # 1 / (ωμ0) overflows at a subnormal ω.
+    @test S11(wr90(5.0, 10.0; top = :pec), 1.0e-310) ≈ -1
+end

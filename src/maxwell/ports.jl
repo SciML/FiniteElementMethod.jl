@@ -290,8 +290,9 @@ end
 # normalisation is not, and the sweeps reject it).
 _nonnegative_frequency(ω) = ω >= 0 ? ω : throw(ArgumentError("wave ports are not defined for negative frequencies (ω = $ω): their propagation constant depends on ω² and is the outgoing condition for ω ≥ 0 only"))
 
-_excitation(model, data::WavePortData, ω) =
-    (2im * _propagation_constant(data, model.mu0 * model.eps0, ω) * model.length_scale / data.mu_r) .* data.profile
+# The load of a port is this factor times its profile.
+_excitation_scale(model, data::WavePortData, ω) =
+    2im * _propagation_constant(data, model.mu0 * model.eps0, ω) * model.length_scale / data.mu_r
 # The S-parameter normalisation scales a wave port by sqrt(β/(ωμ)). At exact cutoff β = 0 the wave impedance ωμ/β is
 # infinite and the scale is 0/0; at ω = 0, β = -i kc and Z = ωμ/β is 0, and the scale diverges. Both are an error
 # rather than a NaN matrix.
@@ -314,7 +315,7 @@ function _check_not_at_cutoff(model, ω)
     return nothing
 end
 # A 1 A Norton source, -(1/w) l̂ sheet current, gives +iωμ0 L² g / (w L) after division by L.
-_excitation(model, data::LumpedPortData, ω) = (im * ω * model.mu0 / data.width) .* data.profile
+_excitation_scale(model, data::LumpedPortData, ω) = im * ω * model.mu0 / data.width
 
 """
     port_excitations(model::MaxwellModel, ω)
@@ -327,27 +328,29 @@ function port_excitations(model, ω::Real)
     B = zeros(ComplexF64, Ferrite.ndofs(model.dh), length(model.ports))
     _check_not_at_cutoff(model, ω)
     for (j, data) in pairs(model.ports)
-        B[:, j] .= _excitation(model, data, float(ω))
+        B[:, j] .= _excitation_scale(model, data, float(ω)) .* data.profile
     end
     return B
 end
 
 # Wave coefficients of a port for the excitation of `port_excitations`, power waves (peak phasors, |a|²/2 watts) for a
-# lumped port and a propagating wave port, generalized traveling-wave coefficients below cutoff: the incident
-# wave `a` when the port is driven and the outgoing wave `b` in the solution `u`, `driven` or not.
-function _power_waves(model, data::WavePortData, ω, u, driven::Bool)
+# lumped port and a propagating wave port, generalized traveling-wave coefficients below cutoff. With port j driven, the
+# incident wave is aⱼ = kⱼ wⱼ / shiftⱼ and the outgoing wave of port i is bᵢ = (cᵢ - δᵢⱼ) kᵢ wᵢ shiftᵢ, where
+# `_port_wave` gives (c, w, shift) and `_common_scale` gives k. k is the same for all wave ports and is large or small
+# with ω, so it is kept apart and cancelled between ports of one kind rather than divided out.
+function _port_wave(model, data::WavePortData, ω, u)
     β = _propagation_constant(data, model.mu0 * model.eps0, ω)
-    # sqrt(∮ e⋅e dS / Z) with the TE10 wave impedance Z = ωμ0μr / β.
-    w = sqrt(data.norm * model.length_scale^2 * β / (ω * model.mu0 * data.mu_r))
+    # k w = sqrt(∮ e⋅e dS / Z) with the TE10 wave impedance Z = ωμ0μr / β.
     shift = exp(im * β * data.port.deembed * model.length_scale)
-    return w / shift, (dot(data.profile, u) / data.norm - driven) * w * shift
+    return dot(data.profile, u) / data.norm, sqrt(data.norm * β / data.mu_r), shift
 end
-function _power_waves(model, data::LumpedPortData, ω, u, driven::Bool)
+function _port_wave(model, data::LumpedPortData, ω, u)
     # a = (V + Z0 I)/(2 sqrt Z0) with I = driven - V/Z0 delivered into the structure.
-    Z0 = data.port.Z0
     V = model.length_scale * dot(data.profile, u) / data.width
-    return sqrt(Z0) / 2, (2V - Z0 * driven) / (2 * sqrt(Z0))
+    return 2V / data.port.Z0, sqrt(data.port.Z0) / 2, 1.0
 end
+_common_scale(model, ::WavePortData, ω) = model.length_scale / sqrt(ω * model.mu0)
+_common_scale(model, ::LumpedPortData, ω) = 1.0
 
 """
     s_parameters(model::MaxwellModel, ω, U)
@@ -369,9 +372,12 @@ function s_parameters(model, ω::Real, U::AbstractMatrix)
     np = length(ports)
     S = zeros(ComplexF64, np, np)
     for j in 1:np
-        a = first(_power_waves(model, ports[j], ω, view(U, :, j), true))
+        _, wj, shiftj = _port_wave(model, ports[j], ω, view(U, :, j))
         for i in 1:np
-            S[i, j] = last(_power_waves(model, ports[i], ω, view(U, :, j), i == j)) / a
+            c, wi, shifti = _port_wave(model, ports[i], ω, view(U, :, j))
+            S[i, j] = (c - (i == j)) * wi / wj * shifti * shiftj
+            typeof(ports[i]) === typeof(ports[j]) ||
+                (S[i, j] *= _common_scale(model, ports[i], ω) / _common_scale(model, ports[j], ω))
         end
     end
     return S
