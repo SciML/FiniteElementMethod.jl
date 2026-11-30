@@ -296,6 +296,7 @@ _excitation(model, data::WavePortData, ω) =
 # infinite and the scale is 0/0; at ω = 0, β = -i kc and Z = ωμ/β is 0, and the scale diverges. Both are an error
 # rather than a NaN matrix.
 function _check_not_at_cutoff(model, ω)
+    isfinite(ω) || throw(ArgumentError("ports need finite positive frequencies, got ω = $ω"))
     for (j, data) in pairs(model.ports)
         data isa LumpedPortData && iszero(ω) && throw(
             ArgumentError("ω = 0 is not supported for lumped port $j: its excitation and loading vanish there and there is no static formulation; use a positive frequency")
@@ -303,8 +304,8 @@ function _check_not_at_cutoff(model, ω)
         data isa WavePortData && iszero(ω) && throw(
             ArgumentError("ω = 0 is not supported for wave port $j: the amplitude factor sqrt(β/(ωμ)) of its S-parameter normalisation diverges there; use a positive frequency")
         )
-        data isa WavePortData && ω < 0 && throw(
-            ArgumentError("ω = $ω is negative: wave port $j needs a positive frequency, since its propagation constant takes the positive-frequency branch and a real system has S(-ω) = conj(S(ω))")
+        ω < 0 && throw(
+            ArgumentError("ω = $ω is negative: port $j needs a positive frequency, since the port and material laws are those of ω > 0 and a real system has S(-ω) = conj(S(ω))")
         )
         data isa WavePortData && iszero(_propagation_constant(data, model.mu0 * model.eps0, float(ω))) && throw(
             ArgumentError("ω = $ω is exactly the TE10 cutoff of wave port $j, where its wave impedance is infinite and its S-parameters are undefined; use a nearby frequency")
@@ -320,7 +321,7 @@ _excitation(model, data::LumpedPortData, ω) = (im * ω * model.mu0 / data.width
 
 The load vectors of the ports of `model` at `ω`, one column per port, without the PEC constraints: for a
 wave port the TE10 mode of unit amplitude (1 V/m) incident on it, for a lumped port a 1 A current source in
-parallel with its `Z0`.
+parallel with its `Z0`. `ω` must be finite and positive (an `ArgumentError` otherwise).
 """
 function port_excitations(model, ω::Real)
     B = zeros(ComplexF64, Ferrite.ndofs(model.dh), length(model.ports))
@@ -359,7 +360,7 @@ The scattering matrix `Sᵢⱼ = bᵢ / aⱼ` from the solutions `U[:, j]` with 
 infinite and the S-parameters are undefined, so this throws an `ArgumentError`; so does `ω = 0` with a wave port, where the
 normalisation factor `sqrt(βᵢ / (ωμ0μr))` diverges (`βᵢ = -iπ/(aL)` and `Zᵢ = 0` there).
 The wave coefficients are power waves for propagating ports only; below cutoff they are generalized traveling-wave
-coefficients (see [`WavePort`](@ref)).
+coefficients (see [`WavePort`](@ref)). A zero, negative or nonfinite `ω` is an `ArgumentError` for either kind of port.
 """
 function s_parameters(model, ω::Real, U::AbstractMatrix)
     ω = float(ω)

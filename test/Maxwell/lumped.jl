@@ -125,7 +125,7 @@ end
     below = [f for f in plane if sum(getcoordinates(grid, f[1]))[3] / 4 < len]
     addfacetset!(grid, "gap_below", below)
     addfacetset!(grid, "gap_above", setdiff(plane, below))
-    @test_throws "share facets" MaxwellModel(
+    @test_throws "a facet can carry at most one absorbing or port condition" MaxwellModel(
         grid; pec = ["front", "back"], length_scale = 1.0e-3,
         ports = [LumpedPort("gap_below"; direction = (0, 1, 0)), LumpedPort("gap_above"; direction = (0, 1, 0))]
     )
@@ -175,7 +175,13 @@ end
 
 @testset "lumped port arguments" begin
     grid = generate_grid(Tetrahedron, (2, 2, 2))
-    @test_throws "must be positive" LumpedPort("bottom"; direction = (0, 1, 0), Z0 = 0)
+    # The reference impedance of a power wave is finite and positive, through either constructor.
+    for Z0 in (0, -50.0, Inf, -Inf, NaN)
+        @test_throws ArgumentError LumpedPort("bottom"; direction = (0, 1, 0), Z0)
+        @test_throws ArgumentError LumpedPort("bottom", Vec(0.0, 1.0, 0.0), Z0)
+    end
+    @test LumpedPort("bottom", Vec(0.0, 1.0, 0.0), 75).Z0 === 75.0
+    @test all(isfinite, lumped_S(plates(4.0), F3))
     @test_throws "not in the port plane" MaxwellModel(grid; ports = [LumpedPort("bottom"; direction = (0, 0, 1))])
     @test_throws "not a rectangle" MaxwellModel(grid; ports = [LumpedPort("bottom"; direction = (1, 1, 0))])
     # Parallel normals and a matching projected area, but two halves at different heights.
@@ -218,4 +224,23 @@ end
     @test_throws "no static" solve_sweep(model, [F3, 0.0])
     @test_throws "ω = 0 is not supported for lumped port" FiniteElementMethod.port_excitations(model, 0.0)
     @test_throws "ω = 0 is not supported for lumped port" FiniteElementMethod.s_parameters(model, 0.0, zeros(ComplexF64, ndofs(model.dh), 2))
+end
+
+@testset "lumped ports need finite positive frequencies" begin
+    # A passive lossy fill: its εr = ε' - iε'' holds for ω > 0, so a negative ω would give gain.
+    model = plates(4.0; materials = Dict("fill" => MaxwellMaterial(; eps_r = 2.2 - 0.3im)))
+    U = zeros(ComplexF64, ndofs(model.dh), 2)
+    calls = Ref(0)
+    counting(A, B, cache) = (calls[] += 1; FiniteElementMethod.umfpack_solver(A, B, cache))
+    for ω in (-F3, NaN, Inf, -Inf)
+        @test_throws "finite positive frequencies" solve_sweep(model, [F3, ω]; solver = counting)
+    end
+    @test calls[] == 0
+    @test_throws "is negative" FiniteElementMethod.port_excitations(model, -F3)
+    @test_throws "is negative" FiniteElementMethod.s_parameters(model, -F3, U)
+    for ω in (NaN, Inf, -Inf)
+        @test_throws "finite positive frequencies" FiniteElementMethod.port_excitations(model, ω)
+        @test_throws "finite positive frequencies" FiniteElementMethod.s_parameters(model, ω, U)
+    end
+    @test passive(lumped_S(model, F3))
 end

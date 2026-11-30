@@ -122,7 +122,7 @@ function MaxwellModel(
     node_sets = Dict(name => _facet_node_sets(grid, name) for (_, name) in conditions)
     for (i, (kind_i, name_i)) in pairs(conditions), (kind_j, name_j) in conditions[(i + 1):end]
         isdisjoint(node_sets[name_i], node_sets[name_j]) ||
-            throw(ArgumentError("facet sets $(repr(name_i)) ($kind_i) and $(repr(name_j)) ($kind_j) share facets: a facet can carry only one absorbing or wave port condition"))
+            throw(ArgumentError("facet sets $(repr(name_i)) ($kind_i) and $(repr(name_j)) ($kind_j) share facets: a facet can carry at most one absorbing or port condition"))
     end
     cell_materials = _cell_materials(grid, materials)
 

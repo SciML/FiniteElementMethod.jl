@@ -58,11 +58,12 @@ function _parameter_terms(model, (kind, name))
     name = String(name)
     _check_cellset(model.grid, name)
     cells = Ferrite.getcellset(model.grid, name)
+    # A wave port's mode depends on the material of its cells; a lumped port's source and load do not.
     for data in model.ports, (cell, _) in Ferrite.getfacetset(model.grid, data.port.facetset)
-        cell in cells && throw(
+        data isa WavePortData && cell in cells && throw(
             ArgumentError(
                 "cell set $(repr(name)) touches wave port $(repr(data.port.facetset)), whose mode depends on its material; " *
-                    "sensitivities need the ports in fixed material"
+                    "sensitivities need the wave ports in fixed material"
             )
         )
     end
@@ -113,6 +114,14 @@ end
 
 _normalise_params(params) = Tuple{Symbol, String}[(Symbol(kind), String(name)) for (kind, name) in params]
 
+function _check_wave_ports(model)
+    i = findfirst(data -> data isa LumpedPortData, model.ports)
+    i === nothing || throw(
+        ArgumentError("s_parameter_sensitivities supports wave ports only, but port $i is a lumped port; use adjoint_gradient for a functional of the field")
+    )
+    return nothing
+end
+
 """
     s_parameter_sensitivities(model::MaxwellModel, omegas, params; solver = umfpack_solver)
     s_parameter_sensitivities(model::MaxwellModel, sweep::MaxwellSweep, params)
@@ -122,7 +131,8 @@ respect to the material parameters `params`, as [`MaxwellSensitivities`](@ref). 
 `(kind, cellset)`: `kind` is `:eps_r` (the real part of `εr`), `:eps_r_imag` (its imaginary part, `-ε''`),
 `:mu_r` or `:sigma`, and the derivative is with respect to that parameter of every cell of the named cell set
 shifted by the same amount (the set need not be one of the `materials` keys). The second method reuses the
-fields of a sweep run with `fields = true`.
+fields of a sweep run with `fields = true`. All ports must be wave ports: a model with a [`LumpedPort`](@ref) is
+an `ArgumentError` (use [`adjoint_gradient`](@ref) for a functional of its field).
 
 These are the exact derivatives of the discrete S-parameters. Since `A(ω)` is complex symmetric, the adjoint
 field of port `i` is the forward field `uᵢ` with port `i` driven, so
@@ -136,6 +146,7 @@ Terms added with [`FiniteElementMethod.add_term!`](@ref) are taken as independen
 symmetric blocks (an `ArgumentError` otherwise).
 """
 function s_parameter_sensitivities(model::MaxwellModel, omegas, params; solver = umfpack_solver)
+    _check_wave_ports(model)
     params = _normalise_params(params)
     _check_symmetric(model)
     terms = [_parameter_terms(model, param) for param in params]  # validate before solving
@@ -143,6 +154,7 @@ function s_parameter_sensitivities(model::MaxwellModel, omegas, params; solver =
 end
 
 function s_parameter_sensitivities(model::MaxwellModel, sweep::MaxwellSweep, params)
+    _check_wave_ports(model)
     sweep.fields === nothing &&
         throw(ArgumentError("the sweep has no fields; run solve_sweep with fields = true"))
     all(U -> size(U) == (Ferrite.ndofs(model.dh), length(model.ports)), sweep.fields) ||
@@ -180,12 +192,14 @@ end
     adjoint_gradient(model::MaxwellModel, ω, u, dJ_du, params; solver = umfpack_solver, cache = nothing)
 
 The gradient of a real functional `J(u)` of the field `u` (edge dofs solving `A(ω) u = b`, with `b`
-independent of the parameters, as for [`driven_problem`](@ref) or [`port_excitations`](@ref) away from the
-parameter sets) with respect to the material parameters `params` (as for
-[`s_parameter_sensitivities`](@ref)), as a vector of real numbers. `dJ_du` is the complex gradient
+independent of the parameters, as for [`driven_problem`](@ref) or [`port_excitations`](@ref)) with respect to the
+material parameters `params` (as for [`s_parameter_sensitivities`](@ref)), as a vector of real numbers. `dJ_du` is the complex gradient
 `∂J/∂Re(u) + i ∂J/∂Im(u)`. One adjoint solve `A λ = conj(dJ_du)` (the transpose of `A` is `A`) gives
 
     dJ/dp = -Re(λᵀ (dA/dp) u).
+
+Lumped and mixed models are supported. A parameter set may touch a [`LumpedPort`](@ref), whose source and load do
+not depend on the cell material, but not a [`WavePort`](@ref), whose mode and excitation do (an `ArgumentError`).
 
 The solve is `solver(A, B, cache)` on the constrained `A(ω)`; to reuse an existing factorisation `F` of it, pass
 `solver = (A, B, F) -> (F \\ B, F)` and `cache = F`.

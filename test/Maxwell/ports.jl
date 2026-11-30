@@ -384,5 +384,8 @@ end
     model = wr90(5.0, 10.0)
     for ω in (NaN, Inf, -Inf)
         @test_throws "finite positive frequencies" solve_sweep(model, [2π * 10.0e9, ω])
+        @test_throws "finite positive frequencies" FiniteElementMethod.port_excitations(model, ω)
+        U = zeros(ComplexF64, ndofs(model.dh), 2)
+        @test_throws "finite positive frequencies" FiniteElementMethod.s_parameters(model, ω, U)
     end
 end

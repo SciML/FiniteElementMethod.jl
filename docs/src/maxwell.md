@@ -78,6 +78,9 @@ current `I/w` along `direction`; its voltage is the sheet average of the line in
 `iωμ0 L/(w² Z0) g gᵀ` (`gᵢ = ∮ l̂⋅Nᵢ dS`) to the operator, and the driven port adds a 1 A current source in
 parallel, so `Sᵢⱼ = 2Vᵢ/sqrt(Z0ᵢZ0ⱼ) - δᵢⱼ`. Because the load, the source and the voltage use the same `g`,
 these circuit identities hold exactly for the discrete system: a lossless structure gives a unitary `S`.
+`Z0` must be finite and positive. Sweeps, [`FiniteElementMethod.port_excitations`](@ref) and
+[`FiniteElementMethod.s_parameters`](@ref) need finite positive frequencies for every port: `εr = ε' - iε''` with
+`ε'' ≥ 0` describes a passive material for `ω > 0` only, and a real system has `S(-ω) = conj(S(ω))`.
 Wave and lumped ports can share one model and one sweep; lumped ports and propagating wave ports are
 normalised to power waves.
 
@@ -128,7 +131,8 @@ FiniteElementMethod.C0
 
 ## Material sensitivities
 
-[`s_parameter_sensitivities`](@ref) returns the derivatives of the wave-port S-parameters with respect to
+[`s_parameter_sensitivities`](@ref) returns the derivatives of the S-parameters of a model with wave ports
+only (a lumped port is an `ArgumentError`) with respect to
 material parameters of named cell sets: `:eps_r` (the real part of `εr`), `:eps_r_imag` (its imaginary
 part), `:mu_r` and `:sigma`, each shifting that parameter on every cell of the set. They are the exact
 derivatives of the discrete S-parameters, by the discrete adjoint: the system matrix is complex symmetric,
@@ -148,7 +152,8 @@ sens.dS[1, 1, 1, 1]  # dS11/dεr at 10 GHz
 ```
 
 For a real objective such as `|S11|²`, the gradient is `2 Re(conj(S11) dS11/dp)`. Other real functionals
-`J(u)` of the field take one adjoint solve with [`adjoint_gradient`](@ref).
+`J(u)` of the field take one adjoint solve with [`adjoint_gradient`](@ref), which also serves lumped and mixed
+models: a parameter set may touch a lumped port, but not a wave port.
 
 ```@docs
 s_parameter_sensitivities
