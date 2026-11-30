@@ -217,10 +217,10 @@ The `MeshDomain` of the Gmsh mesh file `path` (a `.msh` file), read with Ferrite
 (`using FerriteGmsh`); no `using Ferrite` is needed. It is `MeshDomain(FerriteGmsh.togrid(path))`: physical
 groups of dimension `dim - 1` become named facet sets, so `boundarypiece(Ω, :inlet)` is the physical group
 `"inlet"`. A group used for an exterior boundary condition must contain only exterior facets. Each element of
-such a group must be a facet of a cell, sharing its corner nodes (not duplicates at the same place). A cell
-set is keyed by the name of its physical group of dimension `dim`, or by the tag of an unnamed one. The domain
-is in the first `dim` coordinates, so the other coordinates of the nodes of a 1D or 2D mesh must be constant
-(a 2D mesh in a plane `z = c`), up to a few ulps of rounding that is negligible against the size of the mesh,
+such a group must be a facet of a cell, sharing its corner nodes (not duplicates at the same place), and the
+facets that FerriteGmsh gives the group must be those facets. A cell set is keyed by the name of its physical
+group of dimension `dim`, or by the tag of an unnamed one. The domain is in the first `dim` coordinates, so the other coordinates of the nodes of a 1D or 2D mesh must be constant
+(a 2D mesh in a plane `z = c`), up to a few ulps of rounding that is negligible against the size of each cell,
 wherever the mesh is. A missing file, a mesh without physical groups of dimension `dim - 1`, such
 groups that are unnamed or share a name (FerriteGmsh keys facet sets by name, so they would overwrite each
 other), a boundary element that is not a cell facet, two cell groups with the same key, or varying trailing
