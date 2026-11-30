@@ -149,18 +149,19 @@ function _scalar_equations(eq::Equation)
 end
 
 _flat_equations(eq::Equation) = [eq]
-_flat_equations(eqs) = reduce(vcat, map(_flat_equations, eqs); init = Equation[])
+# Appended in place: a `reduce(vcat, ...)` with an `init` copies the accumulated prefix at every equation.
+_flat_equations(eqs) = mapfoldl(_flat_equations, append!, eqs; init = Equation[])
 
 # The equations of `eqs` with the lazy vector operators rewritten to `Differential`s, vector equations split into
 # components. Anything else is returned as it is.
-lower_vector_ops(eqs) = reduce(vcat, map(_scalar_equations, _flat_equations(eqs)); init = Equation[])
+lower_vector_ops(eqs) = mapfoldl(_scalar_equations, append!, _flat_equations(eqs); init = Equation[])
 
 # The `pdesys` itself when no equation or condition uses a lazy operator, so a system in the `Differential` form
 # reaches PDEBase untouched.
 function lower_vector_ops(pdesys::ModelingToolkit.PDESystem)
     eqs = vcat(_flat_equations(pdesys.eqs), _flat_equations(pdesys.bcs))
     flat = all(e -> e isa Equation, pdesys.eqs) && all(e -> e isa Equation, pdesys.bcs)
-    ops = reduce(vcat, [_vector_ops(e.lhs) for e in eqs]; init = []) ∪ reduce(vcat, [_vector_ops(e.rhs) for e in eqs]; init = [])
+    ops = mapfoldl(e -> [_vector_ops(e.lhs); _vector_ops(e.rhs)], append!, eqs; init = [])
     isempty(ops) && flat && !any(e -> _is_array_valued(e.lhs) || _is_array_valued(e.rhs), eqs) && return pdesys
     # Symbolics differentiates by any variable without complaint, which would leave a stray `Differential` for PDEBase.
     for op in ops, x in op.vars
@@ -169,7 +170,8 @@ function lower_vector_ops(pdesys::ModelingToolkit.PDESystem)
     end
     return ModelingToolkit.PDESystem(
         lower_vector_ops(pdesys.eqs), lower_vector_ops(pdesys.bcs), pdesys.domain, pdesys.ivs, pdesys.dvs, pdesys.ps;
-        initial_conditions = pdesys.initial_conditions, name = nameof(pdesys)
+        pdesys.initial_conditions, pdesys.systems, pdesys.connector_type, pdesys.metadata, pdesys.analytic,
+        pdesys.analytic_func, pdesys.gui_metadata, pdesys.description, name = nameof(pdesys)
     )
 end
 
@@ -179,8 +181,8 @@ end
 _lowered_keys(key::Equation, spans) = lower_vector_ops([key])
 function _lowered_keys(key::Integer, spans)
     spans === nothing && return [key]
-    (key isa Bool || !(key in eachindex(spans))) && throw(ArgumentError("the integer key $key is not the index of an equation of the system, which has $(length(spans))"))
-    return collect(spans[key])
+    key in eachindex(spans) || throw(ArgumentError("the integer key $key is not the index of an equation of the system, which has $(length(spans))"))
+    return collect(spans[Int(key)])   # `true` is the key 1 of a `Dict`, but does not index
 end
 _lowered_keys(key, spans) = [key]
 

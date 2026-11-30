@@ -21,15 +21,15 @@ sides(Ω) = boundarypiece.(Ω, (:left, :right, :bottom, :top))
 field(dv) = Symbolics.operation(Symbolics.unwrap(dv))
 
 # The steady system `eqs` with Dirichlet data `g` on every side, on P2 triangles.
-function steady_system(eqs, dvs, g; n = 3)
+function steady_system(eqs, dvs, g; n = 3, options...)
     Ω = square(n)
     bcs = [field(dv)(Γ) ~ g for dv in dvs for Γ in sides(Ω)]
     @named pdesys = PDESystem(eqs, bcs, [(x, y) ∈ Ω], [x, y], dvs, [])
-    disc = FEMDiscretization(Ω; spaces = Dict(field(dv) => Lagrange{RefTriangle, 2}() for dv in dvs))
+    disc = FEMDiscretization(Ω; spaces = Dict(field(dv) => Lagrange{RefTriangle, 2}() for dv in dvs), options...)
     return pdesys, disc
 end
 
-steady_operators(args...) = operators(steady_system(args...)...)
+steady_operators(args...; options...) = operators(steady_system(args...; options...)...)
 
 function transient_operators(eq, ic)
     Ω = square()
@@ -64,6 +64,15 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
         plain = Dt(ut) ~ Dx(Dx(ut)) + Dy(Dy(ut))
         @named pdesys = PDESystem([plain], [u(0, x, y) ~ 0], [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [ut], [])
         @test lower_vector_ops(pdesys) === pdesys
+        # A rewritten system keeps what describes it.
+        @named described = PDESystem(
+            [Dt(ut) ~ Laplacian(X)(ut)], [u(0, x, y) ~ 0], [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [ut], [];
+            description = "sentinel", metadata = Dict(:source => "sentinel")
+        )
+        rewritten = lower_vector_ops(described)
+        @test isequal(only(rewritten.eqs).rhs, plain.rhs)
+        @test rewritten.description == "sentinel"
+        @test rewritten.metadata == described.metadata
     end
 
     @testset "Stokes system with ∇⋅[u, v] and ∇p matches the hand-expanded form" begin
@@ -136,7 +145,7 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
     @testset "the two-dimensional cross product grad × [u, v], where Symbolics has it" begin
         U, V, W = u(x, y), v(x, y), w(x, y)
         if pkgversion(Symbolics) < v"7.50"   # `×` takes three variables only; `Curl(X)([u, v])` is the 2D curl
-            @test_skip grad × [U, V]
+            @test_throws DimensionMismatch grad × [U, V]
         else
             eqs(c) = [0 ~ Dx(Dx(U)) + Dy(Dy(U)) + Dx(V), 0 ~ Dx(Dx(V)) + Dy(Dy(V)) - Dy(U), 0 ~ c - W]
             @test same_operators(steady_operators(eqs(grad × [U, V]), [U, V, W], 0.0), steady_operators(eqs(Dx(V) - Dy(U)), [U, V, W], 0.0))
@@ -205,16 +214,11 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
             e
         end
         @test err isa ArgumentError   # a 1×2 matrix and a 2-vector have two elements each but are not the same shape
-        err = try
-            system(lazy, Dict(true => Weighted(1 + x)))
-            nothing
-        catch e
-            e
-        end
-        @test err isa ArgumentError && occursin("integer key true", err.msg)
+        # `true` equals 1 as a dictionary key, so it names the first equation as 1 does.
+        @test same_operators(system(lazy, Dict(true => Weighted(1 + x))), system(lazy, Dict(1 => Weighted(1 + x))))
 
-        # There are two input equations, so 3 (the third lowered equation) and 0 name none.
-        for key in (3, 0, -1)
+        # There are two input equations, so 3 (the third lowered equation), 0 and `false` name none.
+        for key in (3, 0, -1, false)
             err = try
                 system(lazy, Dict(key => Weighted(1 + x)))
                 nothing
@@ -235,6 +239,14 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
         end
         rhs = [x, y, z]
         @test same_operators(system3(Curl{true}(X3)(Curl{true}(X3)(E)) + E ~ rhs), system3(Curl{true}(X3)(Curl{true}(X3)(E)) + E .~ rhs))
+    end
+
+    @testset "the ibp key true is the key 1 on a system in the Differential form" begin
+        U = u(x, y)
+        poisson(; options...) = steady_operators([0 ~ Dx(Dx(U)) + Dy(Dy(U)) + 1], [U], 0.0; options...)
+        weighted = poisson(; ibp = Dict(1 => Weighted(1 + x)))
+        @test same_operators(poisson(; ibp = Dict(true => Weighted(1 + x))), weighted)
+        @test norm(weighted.K - poisson().K) > 1
     end
 
     @testset "reductions over a lowered gradient become scalar arithmetic; matrix equations flatten" begin
