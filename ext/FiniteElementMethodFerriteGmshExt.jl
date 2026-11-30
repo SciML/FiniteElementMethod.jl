@@ -7,6 +7,61 @@ const gmsh = FerriteGmsh.gmsh
 
 const GMSH_LOCK = ReentrantLock() # Gmsh has one process-wide session and current model
 
+# What `gmsh_domain` supports is what its tests import; the rest is refused rather than read wrongly.
+const MSH_VERSIONS = ("2.2 0 8", "4.1 0 8") # ASCII
+const MSH_SECTIONS = ("\$MeshFormat", "\$PhysicalNames", "\$Entities", "\$Nodes", "\$Elements", "\$NodeData")
+# Gmsh element types: point; lines of 2 and 3 nodes; triangles of 3 and 6; quadrilaterals of 4 and 9; tetrahedra of
+# 4 and 10; hexahedra of 8 and 27
+const ELEMENT_TYPES = (15, 1, 8, 2, 9, 3, 10, 4, 11, 5, 12)
+
+_unsupported(file, feature) = throw(ArgumentError("gmsh_domain: $(repr(file)) has $feature, which gmsh_domain does not support"))
+
+# The format and sections of a file that Gmsh reads as MSH, before Gmsh does; a script has neither.
+function _check_msh_text(path, file)
+    open(path) do io
+        startswith(readline(io), "\$MeshFormat") || return nothing
+        version = readline(io)
+        version in MSH_VERSIONS || _unsupported(file, "the MSH format $(repr(version))")
+        for line in eachline(io)
+            startswith(line, '$') && !startswith(line, "\$End") && !(line in MSH_SECTIONS) && _unsupported(file, "the section $line")
+        end
+    end
+    return nothing
+end
+
+# The current model, which also a script can have made; FerriteGmsh would leave out or misread what is refused here.
+function _check_model(file, dim)
+    gmsh.model.getNumberOfPartitions() == 0 || _unsupported(file, "mesh partitions")
+    all(((d, tag),) -> gmsh.model.mesh.getPeriodic(d, [tag]) == [tag], gmsh.model.getEntities()) || _unsupported(file, "periodic links")
+    for type in gmsh.model.mesh.getElementTypes()
+        type in ELEMENT_TYPES || _unsupported(file, "elements of type $(gmsh.model.mesh.getElementProperties(type)[1])")
+    end
+    meshed(d, entity) = !isempty(first(gmsh.model.mesh.getElements(d, entity)))
+    for (_, entity) in gmsh.model.getEntities(dim)
+        meshed(dim, entity) || throw(
+            ArgumentError("gmsh_domain: the entity of dimension $dim and tag $entity of $(repr(file)) has no mesh elements, so the domain would lack it; mesh the whole geometry (in a .geo script, `Mesh $dim;` after all of it is defined), and save all of it in a .msh file (every such entity in a physical group, or `Mesh.SaveAll`)")
+        )
+    end
+    for (d, tag) in gmsh.model.getPhysicalGroups(), entity in gmsh.model.getEntitiesForPhysicalGroup(d, tag)
+        meshed(d, entity) || throw(
+            ArgumentError("gmsh_domain: the physical group $(repr(gmsh.model.getPhysicalName(d, tag))) in $(repr(file)) contains the entity of dimension $d and tag $entity, which has no mesh elements, so the group would cover less than it names; mesh and save every entity of the group")
+        )
+    end
+    return nothing
+end
+
+# Lines and faces off the cells (a mesh of mixed dimension) would be left out, and a repeated cell counted twice.
+function _check_cells(file, grid, dim)
+    allunique(sort!(collect(cell.nodes)) for cell in grid.cells) ||
+        _unsupported(file, "a cell listed twice (as an MSH 2.2 file does for an entity in two physical groups)")
+    used = Set(n for cell in grid.cells for n in cell.nodes)
+    for d in 1:(dim - 1)
+        all(in(used), Iterators.flatten(last(gmsh.model.mesh.getElements(d)))) ||
+            _unsupported(file, "elements of dimension $d off its $(dim)D cells (a mesh of mixed dimension)")
+    end
+    return nothing
+end
+
 # A cell set is keyed by the name of its physical group, or by the tag of an unnamed one (`FerriteGmsh.tocellsets`),
 # so two groups with one key would be merged into one region.
 function _check_cell_groups(file, dim)
@@ -118,11 +173,7 @@ function _read_grid(opened, file, flatten_tol)
         gmsh.open(opened)
         dim = Int(gmsh.model.getDimension())
         isempty(first(gmsh.model.mesh.getElements(dim))) && gmsh.model.mesh.generate(dim)
-        for (_, entity) in gmsh.model.getEntities(dim)
-            isempty(first(gmsh.model.mesh.getElements(dim, entity))) && throw(
-                ArgumentError("gmsh_domain: the entity of dimension $dim and tag $entity of $(repr(file)) has no mesh elements, so the domain would lack it; mesh the whole geometry (in a .geo script, `Mesh $dim;` after all of it is defined), and save all of it in a .msh file (every such entity in a physical group, or `Mesh.SaveAll`)")
-            )
-        end
+        _check_model(file, dim)
         facedim = dim - 1
         names = [gmsh.model.getPhysicalName(d, tag) for (d, tag) in gmsh.model.getPhysicalGroups(facedim)]
         isempty(names) && throw(
@@ -136,6 +187,7 @@ function _read_grid(opened, file, flatten_tol)
         grid = FerriteGmsh.togrid()
         _check_coordinates(file, grid, dim, flatten_tol)
         _check_boundary_groups(file, grid, facedim)
+        _check_cells(file, grid, dim)
         return grid
     finally
         gmsh.option.setNumber("Mesh.SaveAll", save_all)
@@ -159,7 +211,10 @@ function FiniteElementMethod.gmsh_domain(path::AbstractString; allow_scripts::Bo
     0 <= flatten_tol < Inf || throw(ArgumentError("gmsh_domain: flatten_tol = $flatten_tol must be finite and nonnegative"))
     file = String(path)
     isfile(file) || throw(ArgumentError("gmsh_domain: no such file $(repr(file))"))
-    allow_scripts && return MeshDomain(lock(() -> _read_grid(file, file, flatten_tol), GMSH_LOCK))
+    if allow_scripts
+        _check_msh_text(file, file)
+        return MeshDomain(lock(() -> _read_grid(file, file, flatten_tol), GMSH_LOCK))
+    end
     # Gmsh runs a file that it does not recognise as a mesh as a script, whatever its name, and after opening a file
     # it does the same with `<file>.opt`. So it gets a copy with no neighbours, and only if the content is MSH.
     return mktempdir() do dir
@@ -167,6 +222,7 @@ function FiniteElementMethod.gmsh_domain(path::AbstractString; allow_scripts::Bo
         read(copied, ncodeunits("\$MeshFormat")) == codeunits("\$MeshFormat") || throw(
             ArgumentError("gmsh_domain: $(repr(file)) is not a Gmsh MSH file, which starts with `\$MeshFormat`, and Gmsh would run it as a script; pass `allow_scripts = true` to run a trusted .geo file")
         )
+        _check_msh_text(copied, file)
         MeshDomain(lock(() -> _read_grid(copied, file, flatten_tol), GMSH_LOCK))
     end
 end

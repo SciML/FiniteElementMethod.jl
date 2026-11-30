@@ -214,19 +214,21 @@ end
     gmsh_domain(path; allow_scripts = false, flatten_tol = 0.0)
 
 The `MeshDomain` of the Gmsh mesh file `path` (a `.msh` file), read with FerriteGmsh.jl, which must be loaded
-(`using FerriteGmsh`); no `using Ferrite` is needed. It is `MeshDomain(FerriteGmsh.togrid(path))`: physical
-groups of dimension `dim - 1` become named facet sets, so `boundarypiece(Ω, :inlet)` is the physical group
-`"inlet"`. A group used for an exterior boundary condition must contain only exterior facets. A cell set is keyed
-by the name of its physical group of dimension `dim`, or by the tag of an unnamed one. Two rules keep the geometry:
+(`using FerriteGmsh`). It is `MeshDomain(FerriteGmsh.togrid(path))`: physical groups of dimension `dim - 1`
+become facet sets (`boundarypiece(Ω, :inlet)`), and cell sets are keyed by group name, or the tag of an unnamed
+group. A group used for an exterior boundary condition must contain only exterior facets.
 
-  - The domain is in the first `dim` coordinates, so each other one (`z` in 2D, `y` and `z` in 1D) must be `==` at
-    all cell nodes of the whole mesh. `flatten_tol` (finite, nonnegative) instead accepts `max - min <= flatten_tol`
-    of each over those nodes and drops it, whatever that does to the shape.
-  - Each boundary element has the nodes of one cell facet in the same roles (corners in cyclic order, either
-    way round, edge midside nodes, centre node), and FerriteGmsh must give its group only such facets.
+Only this is supported; anything else is an `ArgumentError`:
 
-A broken rule, a missing file, no physical groups of dimension `dim - 1`, such groups unnamed or sharing a name,
-two cell groups with one key, an unmeshed cell entity, or two element orders in one entity is an `ArgumentError`.
+  - ASCII MSH 2.2 or 4.1, sections `MeshFormat`, `PhysicalNames`, `Entities`, `Nodes`, `Elements`, `NodeData`.
+  - Points, lines (2 or 3 nodes), triangles (3, 6), quadrilaterals (4, 9), tetrahedra (4, 10), hexahedra (8, 27),
+    one order per shape in an entity. No partitions or periodic links.
+  - Every cell entity and every entity of a physical group meshed, no cell twice, lines and faces on cell nodes.
+  - Named, distinct boundary groups, at least one; distinct cell set keys.
+  - Each boundary element has the nodes of one cell facet in the same roles (corners in cyclic order, either way
+    round, edge midside nodes, centre node), and FerriteGmsh gives its group only such facets.
+  - Each dropped coordinate (`z` in 2D, `y` and `z` in 1D) is `==` at all cell nodes. `flatten_tol` (finite,
+    nonnegative) instead accepts `max - min <= flatten_tol` and drops it, whatever that does to the shape.
 
 Gmsh runs a file that it does not recognise as a mesh as a script, whatever its name, and a `.geo` script can
 run shell commands (`SystemCall`); after opening a file it also runs the option file `path.opt` next to it. So

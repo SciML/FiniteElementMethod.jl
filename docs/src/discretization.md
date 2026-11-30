@@ -31,9 +31,8 @@ ferrite_grid
 
 With FerriteGmsh.jl loaded, `gmsh_domain` reads a `.msh` file into a `MeshDomain` in one line, without
 `using Ferrite`. Physical groups of dimension `dim - 1` become named facet sets; one used for an exterior
-boundary condition must contain only exterior facets. Each boundary element needs the nodes of a cell
-facet in the same roles, and the dropped coordinates (`z` in 2D) must be equal at all cell nodes, unless `flatten_tol` allows a
-range. Only MSH files are read unless `allow_scripts = true`, which lets Gmsh run a trusted `.geo` script:
+boundary condition must contain only exterior facets. Only the mesh features listed below are supported; among
+other rules, `z` in 2D must be equal at all cell nodes, unless `flatten_tol` allows a range. Only MSH files are read unless `allow_scripts = true`, which lets Gmsh run a trusted `.geo` script:
 
 ```julia
 using FiniteElementMethod, FerriteGmsh

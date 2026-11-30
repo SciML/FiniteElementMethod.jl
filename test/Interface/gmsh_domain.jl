@@ -35,7 +35,7 @@ function write_lshape(path; h = 0.5, groups = true, unnamed = false, order = 1, 
 end
 
 const POINT, LINE, TRIANGLE, LINE3, TRIANGLE6 = 15, 1, 2, 8, 9 # Gmsh element types
-const QUAD, HEX, QUAD9, TET10, HEX27 = 3, 5, 10, 11, 12
+const QUAD, TET, HEX, QUAD9, TET10, HEX27 = 3, 4, 5, 10, 11, 12
 
 # An MSH 2.2 file: `elements` are (Gmsh element type, physical tag, node ids), each in the elementary entity of its
 # physical tag; `names` are (dimension, physical tag, name), and a physical tag without one is unnamed.
@@ -210,6 +210,50 @@ end
     end
 end
 
+# Shows: an entity of a physical group without elements (here one of the two curves of "wall") would leave the
+#        group covering a part of what it names: an error naming the group and the entity.
+@testset "gmsh_domain rejects a physical group with an unmeshed entity" begin
+    mktempdir() do dir
+        path = joinpath(dir, "wall.msh")
+        write(
+            path, """
+            \$MeshFormat
+            4.1 0 8
+            \$EndMeshFormat
+            \$PhysicalNames
+            1
+            1 1 "wall"
+            \$EndPhysicalNames
+            \$Entities
+            0 2 1 0
+            1 0 0 0 1 0 0 1 1 0
+            2 0 0 0 0 1 0 1 1 0
+            1 0 0 0 1 1 0 0 0
+            \$EndEntities
+            \$Nodes
+            1 3 1 3
+            2 1 0 3
+            1
+            2
+            3
+            0 0 0
+            1 0 0
+            0 1 0
+            \$EndNodes
+            \$Elements
+            2 2 1 2
+            1 1 1 1
+            1 1 2
+            2 1 2 1
+            2 1 2 3
+            \$EndElements
+            """
+        )
+        @test_throws "physical group \"wall\"" gmsh_domain(path)
+        @test_throws "tag 2" gmsh_domain(path)
+    end
+end
+
 # Shows: a cell set is keyed by the name of its physical group, or by its tag if unnamed, so a group named "3" and
 #        the unnamed group 3 would be merged into one region: an error naming both tags. Distinct keys keep the
 #        cells of each group.
@@ -244,7 +288,7 @@ end
         path = write_lshape(joinpath(dir, "lshape.msh"))
         cubic = write_lshape(joinpath(dir, "cubic.msh"); order = 3)
         corrupt = joinpath(dir, "corrupt.msh")
-        write(corrupt, "\$MeshFormat\nnot a mesh\n") # Gmsh fails to load it
+        write(corrupt, "\$MeshFormat\n4.1 0 8\n\$EndMeshFormat\n\$PhysicalNames\nnot a mesh\n") # Gmsh fails to load it
         Gmsh.initialize()
         try
             gmsh.option.setNumber("General.Terminal", 0)
@@ -261,7 +305,7 @@ end
             @test gmsh.model.getCurrent() == ""
             @test gmsh.model.list() == models
             gmsh.model.setCurrent("caller")
-            @test_throws "unsupported gmsh element type" gmsh_domain(cubic)
+            @test_throws "does not support" gmsh_domain(cubic)
             @test gmsh.option.getNumber("Mesh.SaveAll") == 0
             @test gmsh.model.list() == models
             @test gmsh.model.getCurrent() == "caller"
@@ -437,6 +481,64 @@ end
             @test length(gmsh.model.getEntities(0)) == 1
         finally
             Gmsh.finalize()
+        end
+    end
+end
+
+# Shows: the supported element types import, one cell with one of its facets, and what else a Gmsh mesh can hold is
+#        refused by name: another format or section, another element type, partitions, periodic links, lines off the
+#        cells, a cell listed twice.
+@testset "gmsh_domain imports only what it supports" begin
+    mktempdir() do dir
+        types = (LINE, LINE3, TRIANGLE, TRIANGLE6, QUAD, QUAD9, TET, TET10, HEX, HEX27, 16)
+        Gmsh.initialize()
+        reference = try
+            Dict(
+                map(types) do type
+                    _, d, _, _, x, _ = gmsh.model.mesh.getElementProperties(type)
+                    type => (Int(d), [(c..., zeros(3 - d)...) for c in Iterators.partition(x, d)])
+                end
+            )
+        finally
+            Gmsh.finalize()
+        end
+        function import_cell(type, facettype, facet)
+            d, nodes = reference[type]
+            elements = [(type, 10, eachindex(nodes)), (facettype, 1, facet)]
+            return gmsh_domain(write_msh(joinpath(dir, "cell.msh"), nodes, elements, ((d - 1, 1, "side"),)))
+        end
+        for (type, facettype, facet) in (
+                (LINE, POINT, 1), (LINE3, POINT, 1), (TRIANGLE, LINE, (1, 2)), (TRIANGLE6, LINE3, (1, 2, 4)),
+                (QUAD, LINE, (1, 2)), (QUAD9, LINE3, (1, 2, 5)), (TET, TRIANGLE, (1, 2, 3)), (TET10, TRIANGLE6, (1, 2, 3, 5, 6, 7)),
+                (HEX, QUAD, (1, 2, 3, 4)), (HEX27, QUAD9, (1, 2, 3, 4, 9, 12, 14, 10, 21)),
+            )
+            grid = import_cell(type, facettype, facet).mesh
+            @test length(grid.cells) == 1 && length(grid.facetsets["side"]) == 1
+        end
+        @test_throws "does not support" import_cell(16, LINE3, (1, 2, 5)) # the 8-node quadrilateral
+
+        nodes = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        elements, names = [(TRIANGLE, 10, (1, 2, 3)), (LINE, 1, (1, 2))], ((1, 1, "edge"),)
+        path = write_msh(joinpath(dir, "plain.msh"), nodes, elements, names)
+        @test gmsh_domain(path) isa MeshDomain
+        function changed(change)
+            file = joinpath(dir, "changed.msh")
+            write(file, change(read(path, String)))
+            return file
+        end
+        for version in ("4.0 0 8", "2.2 1 8")
+            @test_throws "MSH format \"$version\"" gmsh_domain(changed(msh -> replace(msh, "2.2 0 8" => version)))
+        end
+        for section in ("Periodic", "Parametrizations", "GhostElements", "Comments")
+            @test_throws "section \$$section" gmsh_domain(changed(msh -> msh * "\$$section\n0\n\$End$section\n"))
+        end
+        twice = write_msh(joinpath(dir, "twice.msh"), nodes, [elements; (TRIANGLE, 11, (1, 2, 3))], names)
+        @test_throws "a cell listed twice" gmsh_domain(twice)
+        geo = joinpath(dir, "model.geo")
+        stray = "Point(4) = {2, 0, 0, 0.5}; Point(5) = {3, 0, 0, 0.5}; Line(4) = {4, 5};\n" # a line off the surface
+        for (script, feature) in (("Mesh 2;\nPartitionMesh 2;\n", "partitions"), ("Periodic Curve {1} = {-3};\n", "periodic links"), (stray, "mixed dimension"))
+            write(geo, TRIANGLE_GEO * script)
+            @test_throws feature gmsh_domain(geo; allow_scripts = true)
         end
     end
 end
