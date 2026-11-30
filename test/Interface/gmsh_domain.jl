@@ -34,7 +34,7 @@ function write_lshape(path; h = 0.5, groups = true, unnamed = false, order = 1, 
     return path
 end
 
-const POINT, LINE, TRIANGLE = 15, 1, 2 # Gmsh element types
+const POINT, LINE, TRIANGLE, LINE3 = 15, 1, 2, 8 # Gmsh element types
 
 # An MSH 2.2 file: `elements` are (Gmsh element type, physical tag, node ids), each in the elementary entity of its
 # physical tag; `names` are (dimension, physical tag, name), and a physical tag without one is unnamed.
@@ -110,6 +110,9 @@ end
         @test_throws "1 of the 2 elements of the physical group \"inlet\"" gmsh_domain(duplicate)
         whole = write_msh(joinpath(dir, "whole.msh"), SQUARE[[1, 2, 4]], [cell, (LINE, 1, (1, 3)), (LINE, 1, (1, 2))], names)
         @test length(gmsh_domain(whole).mesh.facetsets["inlet"]) == 2
+        # a quadratic line on the edge 2-3 with node 1 as its midside node: FerriteGmsh would select the edge 1-2
+        misread = write_msh(joinpath(dir, "misread.msh"), SQUARE[[1, 2, 4]], [cell, (LINE3, 1, (2, 3, 1))], names)
+        @test_throws "other cell facets" gmsh_domain(misread)
     end
 end
 

@@ -40,13 +40,14 @@ function _check_coordinates(file, grid, dim)
     return nothing
 end
 
-# FerriteGmsh makes a facet set of the cell facets that a boundary element covers and drops a boundary element that
-# covers none, so a group could become a part of what it marks. After `togrid`, the node tags are the node ids of
-# `grid`, so an element matches a facet with its corner nodes.
+# FerriteGmsh gives a boundary element the first cell facet whose corners are among all of its nodes, and drops one
+# that has none, so a group could lose or move facets. After `togrid`, the node tags are the node ids of `grid`, so
+# each element must be a facet by its corner nodes, and the facet set must be exactly those facets.
 function _check_boundary_groups(file, grid, facedim)
     owners = FiniteElementMethod._facet_owners(grid)
     for (_, tag) in gmsh.model.getPhysicalGroups(facedim)
-        total, unmatched = 0, Vector{Int}[]
+        name = gmsh.model.getPhysicalName(facedim, tag)
+        total, unmatched, facets = 0, Vector{Int}[], Set{FiniteElementMethod.Ferrite.FacetIndex}()
         for entity in gmsh.model.getEntitiesForPhysicalGroup(facedim, tag)
             types, _, nodetags = gmsh.model.mesh.getElements(facedim, entity)
             for (type, tags) in zip(types, nodetags)
@@ -54,12 +55,15 @@ function _check_boundary_groups(file, grid, facedim)
                 for i in 1:numnodes:length(tags)
                     total += 1
                     corners = sort!(Int.(tags[i:(i + numcorners - 1)]))
-                    haskey(owners, corners) || push!(unmatched, corners)
+                    haskey(owners, corners) ? union!(facets, owners[corners]) : push!(unmatched, corners)
                 end
             end
         end
         isempty(unmatched) || throw(
-            ArgumentError("gmsh_domain: $(length(unmatched)) of the $total elements of the physical group $(repr(gmsh.model.getPhysicalName(facedim, tag))) in $(repr(file)) are not facets of a cell (first: nodes $(join(first(unmatched), ", "))); a boundary element must have the corner nodes of a cell facet, not other nodes at the same place")
+            ArgumentError("gmsh_domain: $(length(unmatched)) of the $total elements of the physical group $(repr(name)) in $(repr(file)) are not facets of a cell (first: nodes $(join(first(unmatched), ", "))); a boundary element must have the corner nodes of a cell facet, not other nodes at the same place")
+        )
+        issetequal(facets, grid.facetsets[name]) || throw(
+            ArgumentError("gmsh_domain: FerriteGmsh gave the physical group $(repr(name)) in $(repr(file)) other cell facets than those with the corner nodes of its elements; a boundary element must have the order of the cells, with its nodes in Gmsh's order")
         )
     end
     return nothing
