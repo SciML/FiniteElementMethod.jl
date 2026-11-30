@@ -311,6 +311,17 @@ count_calls(ex, name) = ex isa Expr ? (callee_name(ex) === name) + sum(a -> coun
     end
 end
 
+# `ex` with every term of every sum replaced by its absolute value: the sum of the magnitudes of its expanded addends.
+function magnitude(ex)
+    SU = Symbolics.SymbolicUtils
+    SU.iscall(ex) || return abs(Symbolics.wrap(ex))
+    op, args = SU.operation(ex), SU.arguments(ex)
+    op === (+) && return sum(magnitude, args)
+    op === (*) && return prod(magnitude, args)
+    op === (/) && return magnitude(args[1]) / abs(Symbolics.wrap(args[2]))
+    return abs(Symbolics.wrap(ex))
+end
+
 @testset "common-subexpression elimination of a source agrees with the plain code generator" begin
     @variables ξ η τ p1 p2
     slots = (ξ, η, τ, p1, p2)
@@ -319,20 +330,34 @@ end
         sin((1 + 0.3j) * ξ + τ) * cos((1 + 0.2j) * η) * exp(-0.05j * ξ * η) * (1 + ξ^2 * η)^(0.5 + 0.1j)
     end
     long = expand_derivatives(Differential(τ)(manufactured) - Differential(ξ)(Differential(ξ)(manufactured)) - Differential(η)(Differential(η)(manufactured)))
+    # CSE and the plain generator may add the same terms in different orders. To first order each result is within
+    # m * eps / 2 * M of the exact value, so they differ by at most m * eps * M, where M = magnitude(ex) and m counts the
+    # rounding errors on the deepest path to an addend: n - 1 per n-ary sum or product, 1 per quotient and 2 per function
+    # call or power. m is 89 for `long` (its widest sum has 55 terms) and 10 for `parameters and time`; m = 0 leaves the
+    # comparison relative. The fixed points are ones where the two orders have been seen to differ by more than rtol.
     zoo = (
-        "ordinary" => sin(π * ξ) * sin(π * η) * exp(-τ) + 1,
-        "long" => long,
-        "parameters and time" => p1 * (ξ * η + τ)^2 + p2 * sin(ξ * τ) / (1 + η^2) - (ξ * η + τ)^2,
-        "squares" => (1 - ξ)^2 * sin(τ)^2 + η^2 * cos(ξ * η)^2 + (1 - η)^2 * p1^2 * exp(-ξ^2),
+        ("ordinary", sin(π * ξ) * sin(π * η) * exp(-τ) + 1, 0, ()),
+        (
+            "long", long, 89, (
+                (0.5096052235707008, 0.7511360519665481, 0.6905770129647375, 0.8180964131137235, 1.492535487946642),
+                (1.485237396675961, 0.7625876058348641, 0.8829471222153857, 1.4252325060011843, 0.6393982712625904),
+            ),
+        ),
+        (
+            "parameters and time", p1 * (ξ * η + τ)^2 + p2 * sin(ξ * τ) / (1 + η^2) - (ξ * η + τ)^2, 10, (
+                (1.0990789390492477, 1.1091550991214176, 0.23628096544942423, 0.9627591031551108, 0.6834359027469843),
+                (1.457363468485147, 0.7032391501343437, 0.7227553428990448, 0.7670572487898758, 1.2230718850258746),
+            ),
+        ),
+        ("squares", (1 - ξ)^2 * sin(τ)^2 + η^2 * cos(ξ * η)^2 + (1 - η)^2 * p1^2 * exp(-ξ^2), 0, ()),
     )
-    for (name, ex) in zoo
+    for (name, ex, m, fixed) in zoo
         cse, reference = build(ex, slots, Val(false); cse = true), plain(ex)
-        # The long source cancels O(1) terms to a value of order 1e-4, so the two evaluation orders differ by up to 1e-13
-        # absolute (measured over 20 000 points), while a wrong common subexpression changes the value by 1e-3 or more.
+        scale = plain(magnitude(Symbolics.unwrap(ex)))
         rng = Xoshiro(1)
-        for _ in 1:20
-            point = (0.5 + rand(rng), 0.5 + rand(rng), rand(rng), 0.5 + rand(rng), 0.5 + rand(rng))
-            @test isapprox(cse(point...), reference(point...); rtol = 1.0e-12, atol = 1.0e-11)
+        random = [(0.5 + rand(rng), 0.5 + rand(rng), rand(rng), 0.5 + rand(rng), 0.5 + rand(rng)) for _ in 1:20]
+        for point in (random..., fixed...)
+            @test isapprox(cse(point...), reference(point...); rtol = 1.0e-12, atol = m * eps() * scale(point...))
         end
     end
     # it does share: the long source evaluates fewer sin calls
