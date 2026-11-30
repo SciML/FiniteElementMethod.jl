@@ -1,6 +1,7 @@
 using FiniteElementMethod
 using FiniteElementMethod: FEMSpace, rectangle_grid, field_range, prescribed_dofs, dirichlet_values!,
-    check_facetsets, _meshdim, _facetset_names, _cellset_names, _contains_point, _none_shared
+    check_facetsets, _meshdim, _facetset_names, _cellset_names, _contains_point, _none_shared,
+    _facet_vertices, _ONE_PASS_CELLS
 using Ferrite
 using PDEBase: PDEBase
 using Test
@@ -280,6 +281,12 @@ end
         topology = ExclusiveTopology(grid)
         boundary = filter(fi -> isempty(getneighborhood(topology, grid, fi)), allfacets(grid))
         @test onepass(grid, boundary)
+    end
+    # The facet corners found through Ferrite's exported API are those of its internal accessor.
+    for CT in Iterators.flatten(_ONE_PASS_CELLS)
+        cell = CT(ntuple(identity, getnbasefunctions(geometric_interpolation(CT))))
+        @test [filter(!iszero, collect(f)) for f in _facet_vertices(CT)] ==
+            [sort!(collect(f)) for f in Ferrite.reference_facets(cell)]
     end
     # Two quadratic tetrahedra on a common face: nodes 1 to 5 are corners, the others edge midpoints.
     corners = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 1.0)]

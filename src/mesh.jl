@@ -114,20 +114,35 @@ const _ONE_PASS_CELLS = (
     (Ferrite.Tetrahedron, Ferrite.QuadraticTetrahedron),
 )
 
-# Sorted corner-node ids of a facet with at most three corners, padded to three.
-function _corner_key(ids::Tuple)
-    a, b, c = ntuple(i -> i <= length(ids) ? ids[i] : typemax(Int), Val(3))
+# Local vertex numbers of each local facet of a `celltype`, one of `_ONE_PASS_CELLS`, padded with 0 to three. Ferrite
+# exports no accessor for them, so ask it which facets of a one-cell grid touch each vertex.
+function _facet_vertices(celltype)
+    interpolation = Ferrite.geometric_interpolation(celltype)
+    nnodes = Ferrite.getnbasefunctions(interpolation)
+    nvertices = Ferrite.getnbasefunctions(Ferrite.Lagrange{Ferrite.getrefshape(interpolation), 1}())
+    cell = celltype(ntuple(identity, nnodes))
+    grid = Ferrite.Grid([cell], [Ferrite.Node((Float64(i),)) for i in 1:nnodes])
+    touching = map(1:nvertices) do v
+        Ferrite.addfacetset!(grid, string(v), x -> x[1] == v; all = false)
+        Ferrite.getfacetset(grid, string(v))
+    end
+    return map(1:Ferrite.nfacets(cell)) do f
+        vertices = filter(v -> Ferrite.FacetIndex(1, f) in touching[v], 1:nvertices)
+        ntuple(i -> get(vertices, i, 0), Val(3))
+    end
+end
+
+# Sorted node ids of the corners `facet`, from `_facet_vertices`, of a cell with node ids `ids`, padded to three.
+function _corner_key(ids, facet)
+    a, b, c = map(i -> i == 0 ? typemax(Int) : ids[i], facet)
     a, b = minmax(a, b)
     b, c = minmax(b, c)
     a, b = minmax(a, b)
     return (a, b, c)
 end
 
-# The key of each local facet of `cell`, one of `_ONE_PASS_CELLS`.
-function _corner_keys(cell)
-    vertices = Ferrite.vertices(cell)
-    return map(facet -> _corner_key(map(i -> vertices[i], facet)), Ferrite.reference_facets(cell))
-end
+# The node ids of cell `c`.
+_node_ids!(cache, c) = Ferrite.getnodes(Ferrite.reinit!(cache, c))
 
 # Proves in one pass that no facet of the sets `names` is shared, so `ExclusiveTopology` is not needed; `false`
 # leaves the answer, and any error, to it. Neighbouring facets of these cell types have equal corner keys, so a key
@@ -136,21 +151,26 @@ function _none_shared(grid::Ferrite.Grid{dim}, names) where {dim}
     # Before anything that asks a cell type for its metadata: other types need not define it.
     Ferrite.getcelltype(grid) in get(_ONE_PASS_CELLS, dim, ()) || return false
     cells = Ferrite.getcells(grid)
+    isempty(cells) && return false
+    facets = _facet_vertices(Ferrite.getcelltype(grid))
+    cache = Ferrite.CellCache(grid, Ferrite.UpdateFlags(; coords = false))
     # `ExclusiveTopology` throws on a grid without cells or with a vertex that is not a node.
     nodes = 1:Ferrite.getnnodes(grid)
-    !isempty(cells) && all(cell -> all(in(nodes), Ferrite.vertices(cell)), cells) || return false
+    all(c -> all(in(nodes), _node_ids!(cache, c)), eachindex(cells)) || return false
     # Only the keys of the named facets are stored, not those of the whole mesh.
     count = Dict{NTuple{3, Int}, Int}()
     for name in names, fi in Ferrite.getfacetset(grid, String(name))
-        checkbounds(Bool, cells, fi[1]) || return false
-        facet_keys = _corner_keys(cells[fi[1]])
-        fi[2] in eachindex(facet_keys) || return false
-        count[facet_keys[fi[2]]] = 0
+        checkbounds(Bool, cells, fi[1]) && checkbounds(Bool, facets, fi[2]) || return false
+        count[_corner_key(_node_ids!(cache, fi[1]), facets[fi[2]])] = 0
     end
     # Skips hashing most facets: a key starts with its lowest node.
     lowest = BitSet(first(key) for key in keys(count))
-    for cell in cells, key in _corner_keys(cell)
-        first(key) in lowest && haskey(count, key) && (count[key] += 1)
+    for c in eachindex(cells)
+        ids = _node_ids!(cache, c)
+        for facet in facets
+            key = _corner_key(ids, facet)
+            first(key) in lowest && haskey(count, key) && (count[key] += 1)
+        end
     end
     return all(==(1), values(count))
 end
