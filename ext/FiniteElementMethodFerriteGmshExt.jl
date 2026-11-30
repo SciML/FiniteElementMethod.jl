@@ -22,20 +22,23 @@ function _check_cell_groups(file, dim)
 end
 
 # Each node is read in its first `dim` coordinates (`FerriteGmsh.tonodes`), which projects a mesh whose other
-# coordinates vary. A spread of a few ulps of the values is rounding (an MSH file has 16 digits), and is allowed
-# only where it is negligible against the extent of the mesh in its first `dim` coordinates, so that moving a mesh
-# cannot hide a tilt. After `togrid`, node `i` of `grid` is the `i`-th node that Gmsh lists.
+# coordinates vary. Each cell is judged on its own, so that neither moving the mesh nor a distant cell can hide a
+# tilt: a spread of a few ulps of its values is rounding (an MSH file has 16 digits), allowed only where it is
+# negligible against the cell's extent in its first `dim` coordinates. After `togrid`, node `i` of `grid` is the
+# `i`-th node that Gmsh lists.
 function _check_coordinates(file, grid, dim)
     _, coords = gmsh.model.mesh.getNodes()
     xyz = reshape(coords, 3, :)
-    used = unique(n for cell in grid.cells for n in cell.nodes)
-    extent = maximum(d -> ((lo, hi) = extrema(view(xyz, d, used)); hi - lo), 1:dim)
-    for d in (dim + 1):3
-        lo, hi = extrema(view(xyz, d, used))
-        rounding = 4 * eps(max(abs(lo), abs(hi), extent))
-        (hi == lo || (hi - lo <= rounding && rounding <= sqrt(eps()) * extent)) || throw(
-            ArgumentError("gmsh_domain: the $(dim)D mesh in $(repr(file)) has nodes with $("xyz"[d]) coordinate from $lo to $hi, but its domain is read in the first $dim coordinates, which would distort it; a $(dim)D mesh must have constant $(join(collect("xyz")[(dim + 1):3], " and ")) coordinates")
-        )
+    for (c, cell) in enumerate(grid.cells)
+        x = xyz[:, collect(cell.nodes)]
+        extent = maximum(d -> ((lo, hi) = extrema(view(x, d, :)); hi - lo), 1:dim)
+        for d in (dim + 1):3
+            lo, hi = extrema(view(x, d, :))
+            rounding = 4 * eps(max(abs(lo), abs(hi), extent))
+            (hi == lo || (hi - lo <= rounding && rounding <= sqrt(eps()) * extent)) || throw(
+                ArgumentError("gmsh_domain: cell $c of the $(dim)D mesh in $(repr(file)) has nodes with $("xyz"[d]) coordinate from $lo to $hi, but its domain is read in the first $dim coordinates, which would distort it; a $(dim)D mesh must have constant $(join(collect("xyz")[(dim + 1):3], " and ")) coordinates")
+            )
+        end
     end
     return nothing
 end

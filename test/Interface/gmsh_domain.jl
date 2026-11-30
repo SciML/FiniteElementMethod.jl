@@ -130,6 +130,10 @@ end
         lifted = write_msh(joinpath(dir, "lifted.msh"), [(0, 0, 2), (1, 0, 2), (0, 1, 2)], elements, names)
         a, b, c = (n.x for n in gmsh_domain(lifted).mesh.nodes)
         @test ((b - a)[1] * (c - a)[2] - (b - a)[2] * (c - a)[1]) / 2 == 0.5
+        # a short line one ulp of y = 2^40 off the x axis, and a long line far away: each cell is judged on its own
+        small = [(0, 2.0^40, 0), (2.0^-12, 2.0^40 + 2.0^-12, 0), (2.0^20, 2.0^40, 0), (2.0^20 + 1, 2.0^40, 0)]
+        distant = write_msh(joinpath(dir, "distant.msh"), small, [(LINE, 10, (1, 2)), (LINE, 10, (3, 4)), (POINT, 1, (1,))], ((0, 1, "left"),))
+        @test_throws "y coordinate" gmsh_domain(distant)
         bent = write_msh(joinpath(dir, "bent.msh"), [(0, 0, 0), (1, 0, 0), (2, 1, 0)], [(LINE, 10, (1, 2)), (LINE, 10, (2, 3)), (POINT, 1, (1,))], ((0, 1, "left"),))
         @test_throws "y coordinate" gmsh_domain(bent)
     end
