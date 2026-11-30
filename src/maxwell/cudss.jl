@@ -14,15 +14,15 @@ Assembly stays on the CPU. The first frequency uploads `A` in CSR layout and run
 new nonzero values to the device and refactorises. All port excitations (the columns of `B`) are solved at once
 on the device and returned to the host.
 
-`structure = "G"` (the default) is cuDSS's general LDU factorisation. `structure = "S"` is its symmetric LDLᵀ,
-which for complex values treats `A` as complex symmetric (`transpose(A) == A`, true of the Maxwell operator);
-it halves the factor storage but is documented for complex values only from CUDSS.jl 1.0 (cuDSS 1.0).
+`structure` names the cuDSS factorisation. Only `"G"` (the default), the general LDU, is accepted: it assumes no
+symmetry of `A`, which a `FiniteElementMethod.add_term!` block need not preserve. Any other value is an
+`ArgumentError`.
 """
 struct CuDSSSolver
     structure::String
     function CuDSSSolver(; structure::AbstractString = "G")
-        structure in ("G", "S") ||
-            throw(ArgumentError("CuDSSSolver structure must be \"G\" or \"S\", got \"$structure\""))
+        structure == "G" ||
+            throw(ArgumentError("CuDSSSolver structure must be \"G\" (general LDU), got \"$structure\""))
         return new(String(structure))
     end
 end

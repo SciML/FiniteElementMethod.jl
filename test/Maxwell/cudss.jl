@@ -50,7 +50,8 @@ end
 
 @testset "CuDSSSolver without CUDA" begin
     @test CuDSSSolver().structure == "G"
-    @test CuDSSSolver(; structure = "S").structure == "S"
-    @test_throws "must be \"G\" or \"S\"" CuDSSSolver(; structure = "H")
+    for structure in ("S", "H")
+        @test_throws "must be \"G\"" CuDSSSolver(; structure)
+    end
     @test_throws "using CUDA, CUDSS" solve_sweep(wr90(5.0, 20.0), [F10]; solver = CuDSSSolver())
 end

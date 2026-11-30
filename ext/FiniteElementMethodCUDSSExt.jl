@@ -29,7 +29,7 @@ function (s::CuDSSSolver)(A::SparseMatrixCSC{T}, B::AbstractMatrix{T}, cache) wh
         cache = CuDSSCache(perm, vals, dA, solver)
     else
         csr_values!(cache.vals, A, cache.perm)
-        copyto!(cache.dA.nzVal, cache.vals)
+        copyto!(nonzeros(cache.dA), cache.vals)
         cudss_update(cache.solver, cache.dA)
         cudss("refactorization", cache.solver, dX, dB)
     end

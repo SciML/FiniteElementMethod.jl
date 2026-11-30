@@ -82,11 +82,8 @@ using CUDA, CUDSS
 sweep = solve_sweep(model, 2π .* (8.0e9:0.5e9:12.0e9); solver = CuDSSSolver())
 ```
 
-The default is cuDSS's general LU (`structure = "G"`). `CuDSSSolver(; structure = "S")` uses its complex
-symmetric LDLᵀ instead (the Maxwell operator is complex symmetric, not Hermitian), with about half the factor
-storage; CUDSS.jl documents complex symmetric matrices only from its version 1.0. CUDSS.jl 1.0 currently cannot be
-installed next to this package (its ArrayInterface bound conflicts with the one of DiffEqBase), so use CUDSS.jl 0.8
-with the default general LU until it resolves; the extension accepts both.
+The factorisation is cuDSS's general LU (`structure = "G"`, the only value `CuDSSSolver` accepts). It assumes no
+symmetry of the operator, which a nonsymmetric block added with `add_term!` does not have.
 
 The CPU side of this solver (the CSR layout and the per-frequency value update) is tested in the Maxwell test
 group, and the `MaxwellGPU` group checks that the extension loads and infers. The comparison of the GPU sweep with
