@@ -170,13 +170,19 @@ SUPG(τ; b = nothing) = SUPG(τ, b)
 # terms are classified without it and scaled by it afterwards; it is free of the state and of the test slots.
 test_weight(::Galerkin, analysis, e, test) = nothing
 function test_weight(space::SUPG, analysis, e, test)
-    b = map(fold, space.b === nothing ? advection(analysis, e) : space.b)
-    # An equation without advection (b = 0) has no streamline weight; it stays Galerkin, whatever τ(hK, 0) is.
-    all(bd -> isequal(bd, 0), b) && return nothing
+    b = streamline_velocity(space, analysis, e)
+    b === nothing && return nothing
     τ = space.τ isa Function ? space.τ(test.hK, b) : space.τ
     depends(Num(τ), [state_slots(analysis.slots); test.V; test.W]) &&
         throw(ArgumentError("SUPG: τ = $τ depends on the state or the test function"))
     return τ, sum(b[d] * test.W[d] for d in 1:(analysis.dim))
+end
+
+# The folded advection velocity of equation `e`, or `nothing`: an equation without advection (b = 0) has no streamline
+# weight; it stays Galerkin, whatever τ(hK, 0) is.
+function streamline_velocity(space::SUPG, analysis, e)
+    b = map(fold, space.b === nothing ? advection(analysis, e) : space.b)
+    return all(bd -> isequal(bd, 0), b) ? nothing : b
 end
 
 # A constant expression as a number, so `sqrt(sum(abs2, b))` of a constant `b` folds.

@@ -226,6 +226,32 @@ end
     @test named.K ≈ plain.K atol = 1.0e-14
 end
 
+@testset "SUPG accepts coordinates and parameters named like the state and test slots" begin
+    # V, W₁ and U₁ name the test function, its gradient and the state inside the weak form; a PDESystem may use them
+    # for a coordinate in τ and b, or for a parameter that τ and b do not use.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    function ops(r, space, κ = 1, ps = [])
+        eq = Dt(u(t, r)) ~ κ * Dx_(r)(Dx_(r)(u(t, r))) - r * Dx_(r)(u(t, r))
+        @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, r) ~ 0], [r ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, r], [u(t, r)], ps)
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space))
+    end
+    names = (Symbolics.variable(:V), Symbolics.variable(:W, 1), Symbolics.variable(:U, 1))
+    @testset "coordinate $r" for r in names
+        for space in (s -> SUPG((h, b) -> b[1]), s -> SUPG(0.05 * (1 + s); b = [s]))
+            renamed, plain = ops(r, space(r)), ops(x, space(x))
+            @test renamed.M ≈ plain.M atol = 1.0e-14
+            @test renamed.K ≈ plain.K atol = 1.0e-14
+        end
+    end
+    @testset "parameter $κ" for κ in names
+        space = SUPG((h, b) -> h / 2; b = [1])
+        named, literal = ops(x, space, κ, [κ => EPS]), ops(x, space, EPS)
+        @test named.M ≈ literal.M atol = 1.0e-14
+        @test named.K ≈ literal.K atol = 1.0e-14
+    end
+end
+
 @testset "SUPG calls τ(hK, b) on the folded b of the weak form" begin
     # An explicit b = [1] reaches τ as the number 1.0, also when the front end checks τ for parameters.
     Ω = MeshDomain(rectangle_grid(Line, (4,)))

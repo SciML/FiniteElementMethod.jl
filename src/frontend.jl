@@ -193,7 +193,6 @@ function _paired(an, eqs, ctx, disc)
     )
 end
 
-# The coordinates and time of the PDESystem against the coordinate and time slots the kernels evaluate, both ways.
 function _slot_maps(ctx, slots)
     ivs = ctx.t === nothing ? ctx.sivs : [ctx.sivs; ctx.t]
     to_slots = Dict(unwrap(iv) => unwrap(s) for (iv, s) in zip(ivs, ctx.t === nothing ? slots.X : [slots.X; slots.T]))
@@ -208,8 +207,6 @@ function _user_τ(space::SUPG, h, b, names)
     return space.τ(h, map(bd -> fold(Num(bd)), user_b))
 end
 
-# A SUPG whose τ and b name the coordinates and time of the PDESystem, rewritten onto the slots; a `b` read from the
-# equation is in slots already.
 function _slotted(space::SUPG, ctx, slots)
     to_slots, from_slots = _slot_maps(ctx, slots)
     slot(ex) = substitute(ex, to_slots)
@@ -225,21 +222,22 @@ end
 
 # τ and b are compiled into the kernels as functions of the coordinates, time and hK only, so they cannot name a
 # parameter, whose value the kernels would not see. On the slots a parameter and a coordinate named like each other's
-# slot look alike, so the weight is checked in the names of the PDESystem: through `test_weight`, as the weak form
-# builds it, with an inferred `b` renamed from its slots and τ given a fresh hK.
+# slot look alike, and the PDESystem may use the name of a state or test slot, so τ and b are checked in the names of
+# the PDESystem: an inferred `b` renamed from its slots and τ given a fresh hK.
 function _check_supg(space, an, ctx)
     test = TestSlots(an.dim)
     _, from_slots = _slot_maps(ctx, an.slots)
     named = merge(from_slots, Dict(unwrap(P) => unwrap(p) for (P, p) in zip(an.slots.P, ctx.params)))
     h = Symbolics.variable(gensym(:hK))
-    user = SUPG(space.τ isa Function ? (_, b) -> _user_τ(space, h, b, named) : space.τ, space.b)
     for e in eachindex(an.flux)
-        weight = test_weight(user, an, e, test)
-        weight === nothing && continue
-        τ, bW = weight[1], space.b === nothing ? substitute(weight[2], named) : weight[2]
-        any(ex -> _depends(unwrap(Num(ex)), ctx.params), (τ, bW)) && throw(
+        b = streamline_velocity(space, an, e)
+        b === nothing && continue
+        τ = space.τ isa Function ? _user_τ(space, h, b, named) : space.τ
+        space.b === nothing && (b = map(bd -> substitute(bd, named), b))
+        any(ex -> _depends(unwrap(Num(ex)), ctx.params), (τ, b...)) && throw(
             ArgumentError(
-                "SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and b·∇v = $bW, " *
+                "SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and " *
+                    "b·∇v = $(sum(b[d] * test.W[d] for d in 1:(an.dim))), " *
                     "which reference parameters of the PDESystem; " *
                     "τ and b must be numbers or expressions in the coordinates, time and hK, so write the parameter's value"
             )
