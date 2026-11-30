@@ -120,6 +120,10 @@ end
         elements, names = [(TRIANGLE, 10, (1, 2, 3)), (LINE, 1, (1, 2))], ((1, 1, "edge"),)
         tilted = write_msh(joinpath(dir, "tilted.msh"), [(0, 0, 0), (1, 0, 1), (0, 1, 0)], elements, names)
         @test_throws "z coordinate" gmsh_domain(tilted)
+        far = write_msh(joinpath(dir, "far.msh"), [(0, 0, 1.0e9), (1, 0, 1.0e9 + 1), (0, 1, 1.0e9)], elements, names)
+        @test_throws "z coordinate" gmsh_domain(far) # the same tilt, translated
+        rounded = write_msh(joinpath(dir, "rounded.msh"), [(0, 0, 2), (1, 0, nextfloat(2.0)), (0, 1, 2)], elements, names)
+        @test gmsh_domain(rounded) isa MeshDomain # one ulp of z is rounding, not a tilt
         lifted = write_msh(joinpath(dir, "lifted.msh"), [(0, 0, 2), (1, 0, 2), (0, 1, 2)], elements, names)
         a, b, c = (n.x for n in gmsh_domain(lifted).mesh.nodes)
         @test ((b - a)[1] * (c - a)[2] - (b - a)[2] * (c - a)[1]) / 2 == 0.5

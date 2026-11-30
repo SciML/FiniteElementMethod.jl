@@ -220,7 +220,8 @@ groups of dimension `dim - 1` become named facet sets, so `boundarypiece(Ω, :in
 such a group must be a facet of a cell, sharing its corner nodes (not duplicates at the same place). A cell
 set is keyed by the name of its physical group of dimension `dim`, or by the tag of an unnamed one. The domain
 is in the first `dim` coordinates, so the other coordinates of the nodes of a 1D or 2D mesh must be constant
-(a 2D mesh in a plane `z = c`). A missing file, a mesh without physical groups of dimension `dim - 1`, such
+(a 2D mesh in a plane `z = c`), up to a few ulps of rounding that is negligible against the size of the mesh,
+wherever the mesh is. A missing file, a mesh without physical groups of dimension `dim - 1`, such
 groups that are unnamed or share a name (FerriteGmsh keys facet sets by name, so they would overwrite each
 other), a boundary element that is not a cell facet, two cell groups with the same key, or varying trailing
 coordinates is an `ArgumentError`.
