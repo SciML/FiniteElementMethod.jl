@@ -46,5 +46,10 @@ versions = ["lts", "1"]
 in_all = false
 versions = ["lts", "1"]
 
+# Pins OrdinaryDiffEqBDF to an older 2.x release in its own environment, so it runs only as its own lane.
+[BDFCompat]
+in_all = false
+versions = ["lts", "1"]
+
 [NavierStokes]
 versions = ["lts", "1", "pre"]

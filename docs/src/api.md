@@ -91,10 +91,12 @@ FiniteElementMethod.update!
 
 ## Precompilation
 
-Loading OrdinaryDiffEqBDF.jl also loads the package extension
-`FiniteElementMethodOrdinaryDiffEqBDFExt`, which solves a small linear and a small nonlinear heat
-problem with `DFBDF` while it precompiles, so that a session's first solve reuses that compiled
-code.
+The package extension `FiniteElementMethodOrdinaryDiffEqBDFExt` activates when both
+FiniteElementMethod.jl and OrdinaryDiffEqBDF.jl (any 2.x release) are loaded. While it precompiles
+it solves a linear and a nonlinear heat problem on two-dimensional P1 triangles with `DFBDF` and
+default options, so that similar CPU `DFBDF` solves can reuse that compiled code. Building this
+cache, once and again after its dependencies change, adds about 20 s of precompilation and a package
+image of about 12 MB (measured on Julia 1.12).
 
 ```@docs
 FiniteElementMethod.workload_chain

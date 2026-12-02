@@ -315,7 +315,7 @@ end
 # extension's own, so the package's workloads stay on in both modes. The child turns coverage off, which it would
 # otherwise inherit, so that this gate also holds in CI's coverage run. It turns package images on as well: on Julia
 # 1.10 coverage turns them off in the parent and `Base.julia_cmd()` passes `--pkgimages=no` on, which discards the
-# native code the workload caches.
+# native code the workload caches, and compiled modules, without which the workload is never cached.
 function time_to_first_solves(; workload::Bool)
     script = """
     using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF
@@ -340,7 +340,7 @@ function time_to_first_solves(; workload::Bool)
     print(sum(seconds))
     """
     extension = Base.get_extension(FiniteElementMethod, :FiniteElementMethodOrdinaryDiffEqBDFExt)
-    return time_in_fresh_process(script; workload, package = Base.PkgId(extension), flags = `--code-coverage=none --pkgimages=yes`)
+    return time_in_fresh_process(script; workload, package = Base.PkgId(extension), flags = `--code-coverage=none --pkgimages=yes --compiled-modules=yes`)
 end
 
 @testset "cold latency: first DFBDF solves with and without the extension's precompile workload" begin
@@ -348,8 +348,11 @@ end
     @info "first linear and nonlinear DFBDF solve in a fresh process (s)" with without ratio = with / without
     # Dropping either of the workload's two problems leaves about 3 s here, so the ratio gate fails for that as well as
     # for no workload at all.
-    @test with ≤ 0.2 * without
-    @test with ≤ 2.0
+    # A global `[PrecompileTools] precompile_workloads = false` turns the workload off in both modes: nothing to compare.
+    PT = Base.get_extension(FiniteElementMethod, :FiniteElementMethodOrdinaryDiffEqBDFExt).PrecompileTools
+    disabled = !PT.load_preference(PT, "precompile_workloads", true)
+    @test with ≤ 0.2 * without skip = disabled
+    @test with ≤ 2.0 skip = disabled
 end
 
 # Time of the first projected-gradient read of a DFBDF solution in a fresh process, for the heat solution
