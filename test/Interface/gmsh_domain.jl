@@ -526,8 +526,16 @@ end
             write(file, change(read(path, String)))
             return file
         end
-        for version in ("4.0 0 8", "2.2 1 8")
-            @test_throws "MSH format \"$version\"" gmsh_domain(changed(msh -> replace(msh, "2.2 0 8" => version)))
+        lshape = write_lshape(joinpath(dir, "lshape.msh")) # MSH 4.1
+        for (canonical, version) in ((path, "2.2"), (lshape, "4.1"))
+            padded = joinpath(dir, "padded.msh")
+            write(padded, replace(read(canonical, String), "$version 0 8" => "$version    0\t8 "))
+            grid, expected = gmsh_domain(padded).mesh, gmsh_domain(canonical).mesh
+            @test grid.cells == expected.cells
+            @test grid.facetsets == expected.facetsets
+        end
+        for version in ("4.0 0 8", "2.2 1 8", "4.1    1\t8 ", "2.2 0 4")
+            @test_throws "MSH format $(repr(version))" gmsh_domain(changed(msh -> replace(msh, "2.2 0 8" => version)))
         end
         for section in ("Periodic", "Parametrizations", "GhostElements", "Comments")
             @test_throws "section \$$section" gmsh_domain(changed(msh -> msh * "\$$section\n0\n\$End$section\n"))

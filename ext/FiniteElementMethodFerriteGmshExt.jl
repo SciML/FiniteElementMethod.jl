@@ -21,7 +21,7 @@ function _check_msh_text(path, file)
     open(path) do io
         startswith(readline(io), "\$MeshFormat") || return nothing
         version = readline(io)
-        version in MSH_VERSIONS || _unsupported(file, "the MSH format $(repr(version))")
+        split(version) in split.(MSH_VERSIONS) || _unsupported(file, "the MSH format $(repr(version))")
         for line in eachline(io)
             startswith(line, '$') && !startswith(line, "\$End") && !(line in MSH_SECTIONS) && _unsupported(file, "the section $line")
         end
