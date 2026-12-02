@@ -146,31 +146,37 @@ _node_ids!(cache, c) = Ferrite.getnodes(Ferrite.reinit!(cache, c))
 
 # Proves in one pass that no facet of the sets `names` is shared, so `ExclusiveTopology` is not needed; `false`
 # leaves the answer, and any error, to it. Neighbouring facets of these cell types have equal corner keys, so a key
-# counted once is unshared. A higher count decides nothing, e.g. for duplicated cells.
+# counted once is unshared. A higher count decides nothing, e.g. for duplicated cells. In 2D `ExclusiveTopology` is
+# cheap enough that the pass only pays off with at most one named facet for every two cells.
 function _none_shared(grid::Ferrite.Grid{dim}, names) where {dim}
     # Before anything that asks a cell type for its metadata: other types need not define it.
     Ferrite.getcelltype(grid) in get(_ONE_PASS_CELLS, dim, ()) || return false
     cells = Ferrite.getcells(grid)
+    # `ExclusiveTopology` throws on a grid without cells.
     isempty(cells) && return false
+    dim == 2 && 2 * sum(name -> length(Ferrite.getfacetset(grid, String(name))), names) > length(cells) && return false
     facets = _facet_vertices(Ferrite.getcelltype(grid))
-    cache = Ferrite.CellCache(grid, Ferrite.UpdateFlags(; coords = false))
-    # `ExclusiveTopology` throws on a grid without cells or with a vertex that is not a node.
-    nodes = 1:Ferrite.getnnodes(grid)
-    all(c -> all(in(nodes), _node_ids!(cache, c)), eachindex(cells)) || return false
+    cache = Ferrite.CellCache(grid)
     # Only the keys of the named facets are stored, not those of the whole mesh.
     count = Dict{NTuple{3, Int}, Int}()
-    for name in names, fi in Ferrite.getfacetset(grid, String(name))
-        checkbounds(Bool, cells, fi[1]) && checkbounds(Bool, facets, fi[2]) || return false
-        count[_corner_key(_node_ids!(cache, fi[1]), facets[fi[2]])] = 0
-    end
-    # Skips hashing most facets: a key starts with its lowest node.
-    lowest = BitSet(first(key) for key in keys(count))
-    for c in eachindex(cells)
-        ids = _node_ids!(cache, c)
-        for facet in facets
-            key = _corner_key(ids, facet)
-            first(key) in lowest && haskey(count, key) && (count[key] += 1)
+    try
+        for name in names, fi in Ferrite.getfacetset(grid, String(name))
+            checkbounds(Bool, cells, fi[1]) && checkbounds(Bool, facets, fi[2]) || return false
+            count[_corner_key(_node_ids!(cache, fi[1]), facets[fi[2]])] = 0
         end
+        # Skips hashing most facets: a key starts with its lowest node.
+        lowest = BitSet(first(key) for key in keys(count))
+        for c in eachindex(cells)
+            ids = _node_ids!(cache, c)
+            for facet in facets
+                key = _corner_key(ids, facet)
+                first(key) in lowest && haskey(count, key) && (count[key] += 1)
+            end
+        end
+    catch err
+        # Refilling the cache reads the coordinates of the cell's nodes, so a node id outside the mesh ends here.
+        err isa BoundsError || rethrow()
+        return false
     end
     return all(==(1), values(count))
 end

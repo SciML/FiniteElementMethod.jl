@@ -250,7 +250,7 @@ end
 end
 
 @testset "interior facets are those of ExclusiveTopology" begin
-    box(CT, dim) = generate_grid(CT, ntuple(Returns(2), dim))
+    box(CT, dim, n = 2) = generate_grid(CT, ntuple(Returns(n), dim))
     nodes = [Node(x) for x in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (2.0, 0.0), (2.0, 1.0)]]
     allfacets(grid) = [FacetIndex(c, f) for c in 1:getncells(grid) for f in 1:nfacets(getcells(grid, c))]
     # Whether `check_facetsets` accepts each facet on its own, against the neighbours that `ExclusiveTopology` finds.
@@ -275,19 +275,48 @@ end
             (Line, 1), (QuadraticLine, 1), (Triangle, 2), (QuadraticTriangle, 2), (Quadrilateral, 2),
             (QuadraticQuadrilateral, 2), (Ferrite.SerendipityQuadraticQuadrilateral, 2), (Tetrahedron, 3),
         )
+        # In 2D, enough cells for the whole boundary to be no more than one facet for every two of them.
         grid = CT === Ferrite.SerendipityQuadraticQuadrilateral ?
-            Grid([CT((1, 2, 3, 4, 5, 6, 7, 8))], [Node((0.0, 0.0)) for _ in 1:8]) : box(CT, dim)
+            Grid([CT(ntuple(i -> 8c + i, 8)) for c in 0:7], [Node((0.0, 0.0)) for _ in 1:64]) :
+            box(CT, dim, dim == 2 ? 8 : 2)
         @test agrees(grid)
         topology = ExclusiveTopology(grid)
         boundary = filter(fi -> isempty(getneighborhood(topology, grid, fi)), allfacets(grid))
-        @test onepass(grid, boundary)
+        # The serendipity cells are disjoint, so all their facets are on the boundary.
+        @test onepass(grid, CT === Ferrite.SerendipityQuadraticQuadrilateral ? boundary[1:4] : boundary)
     end
-    # The facet corners found through Ferrite's exported API are those of its internal accessor.
-    for CT in Iterators.flatten(_ONE_PASS_CELLS)
-        cell = CT(ntuple(identity, getnbasefunctions(geometric_interpolation(CT))))
-        @test [filter(!iszero, collect(f)) for f in _facet_vertices(CT)] ==
-            [sort!(collect(f)) for f in Ferrite.reference_facets(cell)]
+    # In 2D, a mesh with more than one named facet for every two cells is left to `ExclusiveTopology`.
+    for CT in (Triangle, Quadrilateral, QuadraticQuadrilateral)
+        strip = generate_grid(CT, (10, 1))
+        @test !_none_shared(strip, [:bottom, :top])
+        @test check_facetsets(strip, [:bottom, :top]) === nothing
+        square = generate_grid(CT, (10, 10))
+        @test _none_shared(square, [:left, :top])
     end
+    # The corners of each local facet, for each of the cell types counted in one pass.
+    segment = [[1], [2]]
+    triangle = [[1, 2], [2, 3], [1, 3]]
+    quadrilateral = [[1, 2], [2, 3], [3, 4], [1, 4]]
+    tetrahedron = [[1, 2, 3], [1, 2, 4], [2, 3, 4], [1, 3, 4]]
+    corner_tables = (
+        Line => segment, QuadraticLine => segment, Triangle => triangle, QuadraticTriangle => triangle,
+        Quadrilateral => quadrilateral, QuadraticQuadrilateral => quadrilateral,
+        Ferrite.SerendipityQuadraticQuadrilateral => quadrilateral,
+        Tetrahedron => tetrahedron, QuadraticTetrahedron => tetrahedron,
+    )
+    @test Set(first.(corner_tables)) == Set(Iterators.flatten(_ONE_PASS_CELLS))
+    for (CT, expected) in corner_tables
+        @test [filter(!iszero, collect(f)) for f in _facet_vertices(CT)] == expected
+    end
+    # A node id outside the mesh is left to `ExclusiveTopology`, which reads only the vertices: it accepts an unused
+    # midside id and rejects a vertex.
+    midside = Grid([QuadraticTriangle((1, 2, 3, 4, 5, 99)), QuadraticTriangle((1, 3, 4, 5, 6, 2))], nodes)
+    @test agrees(midside)
+    @test !onepass(midside, [FacetIndex(1, 1)])
+    vertex = Grid([Triangle((1, 2, 3)), Triangle((1, 3, 99))], nodes)
+    addfacetset!(vertex, "edge", [FacetIndex(1, 1)])
+    @test !_none_shared(vertex, [:edge])
+    @test_throws BoundsError check_facetsets(vertex, [:edge])
     # Two quadratic tetrahedra on a common face: nodes 1 to 5 are corners, the others edge midpoints.
     corners = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 1.0)]
     edges = [(1, 2), (2, 3), (1, 3), (1, 4), (2, 4), (3, 4), (2, 5), (3, 5), (4, 5)]
