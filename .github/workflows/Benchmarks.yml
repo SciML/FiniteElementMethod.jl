@@ -22,11 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-      - uses: julia-actions/setup-julia@v2
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
         with:
           version: "1"
-      - uses: julia-actions/cache@v2
+      - uses: julia-actions/cache@v3
       - name: "Instantiate the benchmark environment"
         run: julia --project=benchmarks -e 'using Pkg; Pkg.instantiate()'
       - name: "Run the benchmarks"
@@ -36,7 +36,7 @@ jobs:
       - name: "Check that the results render"
         run: julia benchmarks/render.jl benchmarks/results "${{ runner.temp }}/benchmarks.md"
       - name: "Propose the new results"
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8
         with:
           branch: benchmarks/results
           add-paths: benchmarks/results/*.toml
