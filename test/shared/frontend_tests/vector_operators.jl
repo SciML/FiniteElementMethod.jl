@@ -134,12 +134,20 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
 
     @testset "unknown given as an array variable" begin
         @variables A(x, y)[1:2]
-        function system(eqs)
-            @named pdesys = PDESystem(eqs, Equation[], [(x, y) ∈ square()], [x, y], [A], [])
-            return operators(pdesys, FEMDiscretization(pdesys.domain[1].domain; boundary_check = :off))
+        function array_system(eqs; options...)
+            @named pdesys = PDESystem(eqs, Equation[], [(x, y) ∈ square()], [x, y], [A], []; options...)
+            return pdesys
         end
+        system(pdesys) = operators(pdesys, FEMDiscretization(pdesys.domain[1].domain; boundary_check = :off))
         hand = [0 ~ Dx(A[1]) + Dy(A[2]) + A[1], 0 ~ Dx(Dx(A[1])) + Dy(Dy(A[2])) + A[2]]
-        @test same_operators(system([0 ~ grad ⋅ A + A[1], hand[2]]), system(hand))
+        lazy = [0 ~ grad ⋅ A + A[1], hand[2]]
+        ref = system(array_system(hand))
+        @test same_operators(system(array_system(lazy)), ref)
+        # A vector analytic solution is kept on the original system and does not enter the assembly.
+        annotated = array_system(lazy; analytic = [A ~ [x, y]], analytic_func = [A => (ps, x, y) -> [x, y]])
+        result = system(annotated)
+        @test same_operators(result, ref)
+        @test result.metadata.pdesys === annotated
     end
 
     @testset "the two-dimensional cross product grad × [u, v], where Symbolics has it" begin

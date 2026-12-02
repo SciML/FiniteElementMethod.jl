@@ -157,7 +157,8 @@ _flat_equations(eqs) = mapfoldl(_flat_equations, append!, eqs; init = Equation[]
 lower_vector_ops(eqs) = mapfoldl(_scalar_equations, append!, _flat_equations(eqs); init = Equation[])
 
 # The `pdesys` itself when no equation or condition uses a lazy operator, so a system in the `Differential` form
-# reaches PDEBase untouched.
+# reaches PDEBase untouched. A rewritten system leaves out `analytic` and `analytic_func`, which assembly does not read:
+# PDEBase splits array unknowns but not their vector analytic equations, and then rejects the count.
 function lower_vector_ops(pdesys::ModelingToolkit.PDESystem)
     eqs = vcat(_flat_equations(pdesys.eqs), _flat_equations(pdesys.bcs))
     flat = all(e -> e isa Equation, pdesys.eqs) && all(e -> e isa Equation, pdesys.bcs)
@@ -170,8 +171,8 @@ function lower_vector_ops(pdesys::ModelingToolkit.PDESystem)
     end
     return ModelingToolkit.PDESystem(
         lower_vector_ops(pdesys.eqs), lower_vector_ops(pdesys.bcs), pdesys.domain, pdesys.ivs, pdesys.dvs, pdesys.ps;
-        pdesys.initial_conditions, pdesys.systems, pdesys.connector_type, pdesys.metadata, pdesys.analytic,
-        pdesys.analytic_func, pdesys.gui_metadata, pdesys.description, name = nameof(pdesys)
+        pdesys.initial_conditions, pdesys.systems, pdesys.connector_type, pdesys.metadata, pdesys.gui_metadata,
+        pdesys.description, name = nameof(pdesys)
     )
 end
 
