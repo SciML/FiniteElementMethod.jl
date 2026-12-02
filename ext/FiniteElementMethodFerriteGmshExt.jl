@@ -4,6 +4,7 @@ using FiniteElementMethod: FiniteElementMethod, MeshDomain
 using FerriteGmsh: FerriteGmsh
 
 const gmsh = FerriteGmsh.gmsh
+const Ferrite = FiniteElementMethod.Ferrite
 
 const GMSH_LOCK = ReentrantLock() # Gmsh has one process-wide session and current model
 
@@ -111,15 +112,30 @@ end
 # Gmsh's elements and of Ferrite's facets).
 _node_roles(nodes, n) = (length(nodes), get(nodes, 2n + 1, 0), Set((minmax(nodes[i], nodes[mod1(i + 1, n)]), get(nodes, n + i, 0)) for i in 1:n))
 
+# The local nodes of each facet of a cell, in the order of Ferrite's `reference_facets`: the corners in cyclic order,
+# the midside node after each corner, then the centre node. Not `Ferrite.dirichlet_facetdof_indices`, whose generated
+# code can throw an `UndefVarError` on Julia 1.12.
+_facet_nodes(::Union{Ferrite.Line, Ferrite.QuadraticLine}) = ((1,), (2,))
+_facet_nodes(::Ferrite.Triangle) = ((1, 2), (2, 3), (3, 1))
+_facet_nodes(::Ferrite.QuadraticTriangle) = ((1, 2, 4), (2, 3, 5), (3, 1, 6))
+_facet_nodes(::Ferrite.Quadrilateral) = ((1, 2), (2, 3), (3, 4), (4, 1))
+_facet_nodes(::Ferrite.QuadraticQuadrilateral) = ((1, 2, 5), (2, 3, 6), (3, 4, 7), (4, 1, 8))
+_facet_nodes(::Ferrite.Tetrahedron) = ((1, 3, 2), (1, 2, 4), (2, 3, 4), (1, 4, 3))
+_facet_nodes(::Ferrite.QuadraticTetrahedron) = ((1, 3, 2, 7, 6, 5), (1, 2, 4, 5, 9, 8), (2, 3, 4, 6, 10, 9), (1, 4, 3, 8, 10, 7))
+_facet_nodes(::Ferrite.Hexahedron) = ((1, 4, 3, 2), (1, 2, 6, 5), (2, 3, 7, 6), (3, 4, 8, 7), (1, 5, 8, 4), (5, 6, 7, 8))
+_facet_nodes(::Ferrite.QuadraticHexahedron) = (
+    (1, 4, 3, 2, 12, 11, 10, 9, 21), (1, 2, 6, 5, 9, 18, 13, 17, 22), (2, 3, 7, 6, 10, 19, 14, 18, 23),
+    (3, 4, 8, 7, 11, 20, 15, 19, 24), (1, 5, 8, 4, 17, 16, 20, 12, 25), (5, 6, 7, 8, 13, 14, 15, 16, 26),
+)
+
 # FerriteGmsh gives a boundary element every cell facet whose corners are among its nodes (the first one of a cell),
 # and drops an element that has none, so a group could lose, move or straighten facets. After `togrid`, the node tags
 # are the node ids of `grid`, so each element must have the nodes of a facet in their roles, and the facet set must be
 # exactly those facets: a neighbouring cell of another order or shape can have a facet on some of the same nodes.
 function _check_boundary_groups(file, grid, facedim)
-    Ferrite = FiniteElementMethod.Ferrite
     owners = Dict{Any, Vector{Ferrite.FacetIndex}}() # keyed by `_node_roles`
     for (c, cell) in enumerate(grid.cells)
-        for (f, local_nodes) in enumerate(Ferrite.dirichlet_facetdof_indices(Ferrite.geometric_interpolation(typeof(cell))))
+        for (f, local_nodes) in enumerate(_facet_nodes(cell))
             roles = _node_roles([cell.nodes[i] for i in local_nodes], length(FiniteElementMethod._facet_corners(cell, f)))
             push!(get!(owners, roles, Ferrite.FacetIndex[]), Ferrite.FacetIndex(c, f))
         end

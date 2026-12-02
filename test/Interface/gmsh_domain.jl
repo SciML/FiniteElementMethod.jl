@@ -551,6 +551,53 @@ end
     end
 end
 
+# Shows: the facet set of a boundary element is the cell facet with the nodes of that element, for every local facet
+#        of every supported cell type. Mesh only, without a function space.
+@testset "gmsh_domain names the facet of each boundary element" begin
+    mktempdir() do dir
+        function import_facet(nodes, cells, facettype, facet, facedim)
+            file = write_msh(joinpath(dir, "facet.msh"), nodes, [cells; (facettype, 1, facet)], ((facedim, 1, "side"),))
+            return gmsh_domain(file).mesh
+        end
+        grid = import_facet(SQUARE, [(TRIANGLE, 10, (1, 2, 3)), (TRIANGLE, 10, (1, 3, 4))], LINE, (3, 4), 1)
+        cell, lf = only(grid.facetsets["side"])
+        @test cell == 2
+        corners = FiniteElementMethod._facet_corners(grid.cells[cell], lf)
+        @test Set(Tuple(grid.nodes[n].x) for n in corners) == Set([(1.0, 1.0), (0.0, 1.0)])
+
+        Ferrite = FiniteElementMethod.Ferrite
+        for (type, shape, facettype, order) in (
+                (LINE, Ferrite.RefLine, POINT, 1), (LINE3, Ferrite.RefLine, POINT, 2),
+                (TRIANGLE, Ferrite.RefTriangle, LINE, 1), (TRIANGLE6, Ferrite.RefTriangle, LINE3, 2),
+                (QUAD, Ferrite.RefQuadrilateral, LINE, 1), (QUAD9, Ferrite.RefQuadrilateral, LINE3, 2),
+                (TET, Ferrite.RefTetrahedron, TRIANGLE, 1), (TET10, Ferrite.RefTetrahedron, TRIANGLE6, 2),
+                (HEX, Ferrite.RefHexahedron, QUAD, 1), (HEX27, Ferrite.RefHexahedron, QUAD9, 2),
+            )
+            Gmsh.initialize()
+            dim, nodes = try
+                _, d, _, _, x, _ = gmsh.model.mesh.getElementProperties(type)
+                Int(d), [(c..., zeros(3 - d)...) for c in Iterators.partition(x, d)]
+            finally
+                Gmsh.finalize()
+            end
+            at(ids) = findfirst(==(Tuple(sum(collect.(nodes[collect(ids)])) / length(ids))), nodes)
+            # Gmsh's reference cell has its corners first, in the order of Ferrite's reference vertices
+            for (f, corners) in enumerate(Ferrite.reference_facets(shape))
+                n = length(corners)
+                facet = collect(corners)
+                if order == 2 && n > 1
+                    append!(facet, [at((corners[i], corners[mod1(i + 1, n)])) for i in 1:(n == 2 ? 1 : n)])
+                    n == 4 && push!(facet, at(corners))
+                end
+                grid = import_facet(nodes, [(type, 10, eachindex(nodes))], facettype, facet, dim - 1)
+                @test only(grid.facetsets["side"]) == Ferrite.FacetIndex(1, f)
+                imported = FiniteElementMethod._facet_corners(grid.cells[1], f) # Gmsh renumbers the nodes
+                @test Set(Tuple(grid.nodes[i].x) for i in imported) == Set(nodes[i][1:dim] for i in corners)
+            end
+        end
+    end
+end
+
 # Shows: imports from several tasks take turns, so each returns the groups of its own file and the caller's
 #        model stays. The test holds the lock of the extension, so that both imports are pending at once.
 @testset "gmsh_domain imports take turns" begin
