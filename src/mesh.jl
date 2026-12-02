@@ -238,6 +238,8 @@ next to it; anything else is an `ArgumentError`. With `allow_scripts = true` Gms
 for files you trust. A Gmsh session started by `gmsh_domain` does not read your Gmsh option files
 (`~/.gmshrc`, `~/.gmsh-options`), which Gmsh also runs as scripts; a session you started has read them as
 you started it. An MSH file is still parsed by Gmsh's C++ reader, so read untrusted input with that in mind.
+A malformed mesh may raise a Gmsh error. After a load error, a caller-owned Gmsh session may need to be restarted
+before it can open another file.
 
 Gmsh has one session per process. Calls of `gmsh_domain` from several tasks take turns; your own calls into Gmsh
 from other tasks must not run at the same time. In a session of yours the current model stays current; since Gmsh
