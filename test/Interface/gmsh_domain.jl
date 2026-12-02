@@ -485,6 +485,35 @@ end
     end
 end
 
+# Shows: FerriteGmsh takes the node tags as indices, and Gmsh renumbers them from `Mesh.FirstNodeTag`, which a
+#        session of the caller or a trusted script can set: the grid is the same, and the caller's option is as it
+#        was, also after an error that follows the conversion.
+@testset "gmsh_domain numbers the nodes from 1 whatever Mesh.FirstNodeTag is" begin
+    mktempdir() do dir
+        path = write_lshape(joinpath(dir, "lshape.msh"))
+        tilted = write_msh(joinpath(dir, "tilted.msh"), [(0, 0, 0), (1, 0, 1), (0, 1, 0)], [(TRIANGLE, 10, (1, 2, 3)), (LINE, 1, (1, 2))], ((1, 1, "edge"),))
+        geo = joinpath(dir, "triangle.geo")
+        write(geo, TRIANGLE_GEO)
+        expected = gmsh_domain(path).mesh
+        expected_geo = gmsh_domain(geo; allow_scripts = true).mesh
+        same(a, b) = a.cells == b.cells && [n.x for n in a.nodes] == [n.x for n in b.nodes] &&
+            a.facetsets == b.facetsets && a.cellsets == b.cellsets
+        Gmsh.initialize()
+        try
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.option.setNumber("Mesh.FirstNodeTag", 100)
+            @test same(gmsh_domain(path).mesh, expected)
+            @test gmsh.option.getNumber("Mesh.FirstNodeTag") == 100
+            @test_throws "z coordinate" gmsh_domain(tilted)
+            @test gmsh.option.getNumber("Mesh.FirstNodeTag") == 100
+        finally
+            Gmsh.finalize()
+        end
+        write(geo, "Mesh.FirstNodeTag = 100;\n" * TRIANGLE_GEO)
+        @test same(gmsh_domain(geo; allow_scripts = true).mesh, expected_geo)
+    end
+end
+
 # Shows: the supported element types import, one cell with one of its facets, and what else a Gmsh mesh can hold is
 #        refused by name: another format or section, another element type, partitions, periodic links, lines off the
 #        cells, a cell listed twice.

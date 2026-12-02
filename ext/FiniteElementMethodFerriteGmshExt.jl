@@ -167,9 +167,9 @@ end
 
 # Opens `opened` as a new model, checks its physical groups and converts that model; the errors name `file`.
 # FerriteGmsh.togrid(opened) would open it a second time. A model without cells, from a script, is meshed first,
-# as `togrid` does. A Gmsh session that the caller started stays as it was, with its current model, views and
-# `Mesh.SaveAll`; a session started here, without the user's Gmsh option files, is finalized, also when the
-# conversion throws.
+# as `togrid` does. A Gmsh session that the caller started stays as it was, with its current model, views,
+# `Mesh.SaveAll` and `Mesh.FirstNodeTag`; a session started here, without the user's Gmsh option files, is
+# finalized, also when the conversion throws.
 function _read_grid(opened, file, flatten_tol)
     should_finalize = iszero(gmsh.isInitialized())
     should_finalize && gmsh.initialize(String[], false)
@@ -179,6 +179,7 @@ function _read_grid(opened, file, flatten_tol)
     )
     models = gmsh.model.list()
     save_all = gmsh.option.getNumber("Mesh.SaveAll") # togrid sets it and does not restore it when it throws
+    first_node_tag = gmsh.option.getNumber("Mesh.FirstNodeTag")
     views = gmsh.view.getTags()
     view_names = [gmsh.view.option.getString(view, "Name") for view in views]
     try
@@ -200,6 +201,7 @@ function _read_grid(opened, file, flatten_tol)
         )
         _check_cell_groups(file, dim)
         _check_listed_elements(file)
+        gmsh.option.setNumber("Mesh.FirstNodeTag", 1) # `togrid` renumbers from it and takes the node tags as indices
         grid = FerriteGmsh.togrid()
         _check_coordinates(file, grid, dim, flatten_tol)
         _check_boundary_groups(file, grid, facedim)
@@ -207,6 +209,7 @@ function _read_grid(opened, file, flatten_tol)
         return grid
     finally
         gmsh.option.setNumber("Mesh.SaveAll", save_all)
+        gmsh.option.setNumber("Mesh.FirstNodeTag", first_node_tag)
         if should_finalize
             gmsh.finalize()
         else
