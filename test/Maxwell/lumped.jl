@@ -144,6 +144,7 @@ end
     grid = generate_grid(Tetrahedron, (8, 4, 15), Vec(0.0, 0.0, 0.0), Vec(a, b, len))
     ports = [WavePort("bottom"; a_direction = (1, 0, 0)), LumpedPort("top"; direction = (0, 1, 0), Z0 = 100.0)]
     model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, length_scale = 1.0e-3)
+    @test map(typeof, model.ports) == [FiniteElementMethod.WavePortData, FiniteElementMethod.LumpedPortData]
     ωs = 2π .* [9.0e9, 10.0e9, 11.0e9]
     calls = Symbol[]
     function counting(A, B, cache)

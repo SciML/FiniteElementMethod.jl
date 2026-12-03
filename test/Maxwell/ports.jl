@@ -37,6 +37,19 @@ wrap_deg(x) = mod(x + 180, 360) - 180
     @test 0.97 * WR90_A * WR90_B / 2 < port.norm < WR90_A * WR90_B / 2
 end
 
+@testset "wave-only and port-free models keep their port storage and frequency checks" begin
+    @test wr90(5.0, 10.0).ports isa Vector{FiniteElementMethod.WavePortData}
+    model = MaxwellModel(generate_grid(Tetrahedron, (2, 2, 2)))
+    @test model.ports isa Vector{FiniteElementMethod.WavePortData}
+    U = zeros(ComplexF64, ndofs(model.dh), 0)
+    for ω in (0.0, -1.0)
+        @test_throws ArgumentError FiniteElementMethod.port_excitations(model, ω)
+        @test_throws ArgumentError FiniteElementMethod.s_parameters(model, ω, U)
+    end
+    @test size(FiniteElementMethod.port_excitations(model, 1.0)) == (ndofs(model.dh), 0)
+    @test size(FiniteElementMethod.s_parameters(model, 1.0, U)) == (0, 0)
+end
+
 @testset "TE10 mode constants" begin
     model = wr90(5.0, 10.0)
     @test FiniteElementMethod.cutoff_frequency(model, 1) ≈ 6.5571e9 rtol = 1.0e-4

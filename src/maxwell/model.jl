@@ -94,7 +94,7 @@ struct MaxwellModel{G, DH, CH, CV}
     blocks::NamedTuple{(:curlcurl, :eps_real, :eps_imag, :sigma), NTuple{4, SparseMatrixCSC{Float64, Int}}}
     terms::Vector{MaxwellTerm}
     absorbing::Vector{String}
-    ports::Vector{Union{WavePortData, LumpedPortData}}
+    ports::Union{Vector{WavePortData}, Vector{Union{WavePortData, LumpedPortData}}}
 end
 
 function _facet_node_sets(grid, name)
@@ -151,7 +151,8 @@ function MaxwellModel(
     ]
     L = float(length_scale)
     isempty(absorbing) || append!(terms, _absorbing_terms(dh, blocks.curlcurl, absorbing, cell_materials, mu0, eps0, L))
-    port_data = Union{WavePortData, LumpedPortData}[
+    PortData = all(port -> port isa WavePort, ports) ? WavePortData : Union{WavePortData, LumpedPortData}
+    port_data = PortData[
         port isa LumpedPort ? _lumped_port(port, lumped[i], pattern) :
             _wave_port(port, dh, pattern, cell_materials, L, ch.prescribed_dofs) for (i, port) in pairs(ports)
     ]

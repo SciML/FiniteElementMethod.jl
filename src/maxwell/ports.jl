@@ -297,7 +297,8 @@ _excitation_scale(model, data::WavePortData, ω) =
 # infinite and the scale is 0/0; at ω = 0, β = -i kc and Z = ωμ/β is 0, and the scale diverges. Both are an error
 # rather than a NaN matrix.
 function _check_not_at_cutoff(model, ω)
-    isfinite(ω) || throw(ArgumentError("ports need finite positive frequencies, got ω = $ω"))
+    isfinite(ω) && (ω > 0 || !isempty(model.ports)) ||
+        throw(ArgumentError("ports need finite positive frequencies, got ω = $ω"))
     for (j, data) in pairs(model.ports)
         data isa LumpedPortData && iszero(ω) && throw(
             ArgumentError("ω = 0 is not supported for lumped port $j: its excitation and loading vanish there and there is no static formulation; use a positive frequency")
