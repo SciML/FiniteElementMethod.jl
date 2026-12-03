@@ -77,7 +77,8 @@ current `I/w` along `direction`; its voltage is the sheet average of the line in
 `V = (1/w) ∮ E⋅l̂ dS`. Every port is loaded by its reference impedance `Z0`, which adds
 `iωμ0 L/(w² Z0) g gᵀ` (`gᵢ = ∮ l̂⋅Nᵢ dS`) to the operator, and the driven port adds a 1 A current source in
 parallel, so `Sᵢⱼ = 2Vᵢ/sqrt(Z0ᵢZ0ⱼ) - δᵢⱼ`. Because the load, the source and the voltage use the same `g`,
-these circuit identities hold exactly for the discrete system: a lossless structure gives a unitary `S`.
+these circuit identities hold exactly for the discrete system. A lossless structure gives a unitary `S` when
+every port is a lumped port or a propagating wave port.
 `Z0` must be finite and positive. Sweeps, [`FiniteElementMethod.port_excitations`](@ref) and
 [`FiniteElementMethod.s_parameters`](@ref) need finite positive frequencies for every port: `εr = ε' - iε''` with
 `ε'' ≥ 0` describes a passive material for `ω > 0` only, and a real system has `S(-ω) = conj(S(ω))`.
