@@ -223,10 +223,12 @@ end
 # τ and b are compiled into the kernels as functions of the coordinates, time and hK only, so they cannot name a
 # parameter, whose value the kernels would not see. On the slots a parameter and a coordinate named like each other's
 # slot look alike, and the PDESystem may use the name of a state or test slot, so τ and b are checked in the names of
-# the PDESystem: an inferred `b` renamed from its slots and τ given a fresh hK.
+# the PDESystem: an inferred `b` renamed from its slots and τ given a fresh hK. A parameter slot still in τ or `b` there
+# was written by hand, and the kernels bind it to a parameter unless it is also the name of a coordinate or time.
 function _check_supg(space, an, ctx)
     test = TestSlots(an.dim)
-    _, from_slots = _slot_maps(ctx, an.slots)
+    to_slots, from_slots = _slot_maps(ctx, an.slots)
+    params = [ctx.params; filter(P -> !haskey(to_slots, unwrap(P)), an.slots.P)]
     named = merge(from_slots, Dict(unwrap(P) => unwrap(p) for (P, p) in zip(an.slots.P, ctx.params)))
     h = Symbolics.variable(gensym(:hK))
     for e in eachindex(an.flux)
@@ -234,7 +236,7 @@ function _check_supg(space, an, ctx)
         b === nothing && continue
         τ = space.τ isa Function ? _user_τ(space, h, b, named) : space.τ
         space.b === nothing && (b = map(bd -> substitute(bd, named), b))
-        any(ex -> _depends(unwrap(Num(ex)), ctx.params), (τ, b...)) && throw(
+        any(ex -> _depends(unwrap(Num(ex)), params), (τ, b...)) && throw(
             ArgumentError(
                 "SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and " *
                     "b·∇v = $(sum(b[d] * test.W[d] for d in 1:(an.dim))), " *

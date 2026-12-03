@@ -212,18 +212,20 @@ end
 end
 
 @testset "SUPG accepts a coordinate named like a parameter slot" begin
-    # The coordinate P₁ is the name of the first parameter slot, and τ = 0.05(1 + P₁) depends on position only.
+    # The coordinate P₁ is the name of the first parameter slot, and τ and b in P₁ depend on position only.
     Ω = MeshDomain(rectangle_grid(Line, (4,)))
     lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
     @parameters κ
-    function ops(r)
+    function ops(r, space)
         eq = Dt(u(t, r)) ~ κ * Dx_(r)(Dx_(r)(u(t, r))) - Dx_(r)(u(t, r))
         @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, r) ~ 0], [r ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, r], [u(t, r)], [κ => EPS])
-        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(0.05 * (1 + r))))
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space(r)))
     end
-    named, plain = ops(Symbolics.variable(:P, 1)), ops(x)
-    @test named.M ≈ plain.M atol = 1.0e-14
-    @test named.K ≈ plain.K atol = 1.0e-14
+    for space in (r -> SUPG(0.05 * (1 + r)), r -> SUPG((h, b) -> 0.05 * b[1]; b = [1 + r]))
+        named, plain = ops(Symbolics.variable(:P, 1), space), ops(x, space)
+        @test named.M ≈ plain.M atol = 1.0e-14
+        @test named.K ≈ plain.K atol = 1.0e-14
+    end
 end
 
 @testset "SUPG accepts coordinates and parameters named like the state and test slots" begin
@@ -366,6 +368,17 @@ end
             "SUPG: equation 1 has τ = k and b·∇v = $W1, which reference parameters of the PDESystem; τ and b must be " *
                 "numbers or expressions in the coordinates, time and hK, so write the parameter's value"
         ) lower(advected(1), SUPG(k); ps = [k => 0.05])
+        # The kernels bind the parameter slot P₁ to the first parameter, so writing it names that parameter too.
+        P1 = Symbolics.variable(:P, 1)
+        diffused = Dt(u(t, x)) ~ k * Dx(Dx(u(t, x))) - Dx(u(t, x))
+        @testset "parameter slot in $name" for (name, space) in (
+                ("a number τ", SUPG(P1; b = [1])), ("τ(hK, b)", SUPG((hK, b) -> P1; b = [1])),
+                ("τ(hK, b) with an inferred b", SUPG((hK, b) -> P1)), ("b", SUPG(0.05; b = [P1])),
+            )
+            msg = errmsg(() -> lower(diffused, space; ps = [k => 0.01]))
+            @test startswith(msg, "ArgumentError: SUPG: equation 1 has τ = ")
+            @test occursin("which reference parameters of the PDESystem", msg)
+        end
         # A parameter elsewhere in the equation is fine.
         sol = solve(lower(Dt(u(t, x)) ~ k * Dx(Dx(u(t, x))) - Dx(u(t, x)), SUPG(0.05); ps = [k => 0.01]), EXACT_ROWS)
         @test SciMLBase.successful_retcode(sol)
