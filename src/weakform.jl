@@ -155,7 +155,8 @@ Streamline-upwind Petrov–Galerkin testing: the Galerkin form plus `τ (b·∇v
 cell, with the mass term tested by `v + τ b·∇v` too. `b` is the advection velocity, by default read from the
 analysis as the coefficient of the equation's own gradient in its remainder, `b_d = ∂R/∂(∂_d u)`, which must be
 free of the state (otherwise pass `b`, a vector of numbers or expressions). `τ` is a number, an expression, or a
-function `τ(hK, b)` of the element size `hK` and `b`, e.g. `(hK, b) -> hK / (2 * sqrt(sum(abs2, b)))`.
+function `τ(hK, b)` of the element size `hK` and `b`, e.g. `(hK, b) -> hK / (2 * sqrt(sum(abs2, b)))`; ordinary
+numbers in an explicit `b` reach `τ` with their types (`Int`, `Float32`, `Rational`, ...).
 An equation whose `b` is zero is tested with Galerkin. Boundary terms stay Galerkin. The stabilised terms need the Hessian slots `H` and `hK`, so the driver's
 `CellValues` must be built with `update_hessians = true`.
 """

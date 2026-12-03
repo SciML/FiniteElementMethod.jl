@@ -253,16 +253,27 @@ end
 end
 
 @testset "SUPG calls τ(hK, b) on the folded b of the weak form" begin
-    # An explicit b = [1] reaches τ as the number 1.0, also when the front end checks τ for parameters.
+    # Ordinary numbers in an explicit b reach τ with their types, also when the front end checks τ for parameters.
     Ω = MeshDomain(rectangle_grid(Line, (4,)))
     lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
     eq = Dt(u(t, x)) ~ EPS * Dx(Dx(u(t, x))) - Dx(u(t, x))
     @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, x) ~ 0], [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], [])
     ops(space) = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space))
     speed_τ(h, speed::Float64) = h / (2speed)
-    typed, direct = ops(SUPG((h, b) -> speed_τ(h, b[1]); b = [1])), ops(SUPG((h, b) -> h / 2; b = [1]))
+    typed, direct = ops(SUPG((h, b) -> speed_τ(h, b[1]); b = [1.0])), ops(SUPG((h, b) -> h / 2; b = [1.0]))
     @test typed.M ≈ direct.M atol = 1.0e-14
     @test typed.K ≈ direct.K atol = 1.0e-14
+    # h = 1/4 on this grid, so each τ below is 0.125; a b converted to Float64 misses the method or takes the other branch.
+    typed_τs = (
+        ([1], (h, b::Vector{Int}) -> h / 2),
+        ([1.0f0], (h, b::Vector{Float32}) -> h / 2),
+        ([1 // 2], (h, b) -> b[1] isa Rational ? 0.125 : 0.25),
+    )
+    @testset "explicit b = $b" for (b, τ) in typed_τs
+        kept, constant = ops(SUPG(τ; b)), ops(SUPG(0.125; b))
+        @test kept.M ≈ constant.M atol = 1.0e-14
+        @test kept.K ≈ constant.K atol = 1.0e-14
+    end
     # b reaches τ in the container it was given in.
     tupled = ops(SUPG((h, b::Tuple) -> h / (2b[1]); b = (1.0,)))
     @test tupled.M ≈ direct.M atol = 1.0e-14

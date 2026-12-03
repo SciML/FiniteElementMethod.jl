@@ -199,12 +199,12 @@ function _slot_maps(ctx, slots)
     return to_slots, Dict(s => iv for (iv, s) in to_slots)
 end
 
-# τ(h, b) of a SUPG called as the user wrote it, in the names of the PDESystem: on the explicit `b`, or on `b` read
-# from the equation renamed from its slots by `names`, with a constant entry as a number. The weak form and the
-# parameter check both call τ through this, so it sees one representation of `b`.
+# τ(h, b) of a SUPG called as the user wrote it, in the names of the PDESystem: on the explicit `b`, whose ordinary
+# numbers keep their types, or on `b` read from the equation renamed from its slots by `names`, with a constant entry
+# as a number. The weak form and the parameter check both call τ through this, so it sees one representation of `b`.
 function _user_τ(space::SUPG, h, b, names)
-    user_b = space.b === nothing ? map(bd -> substitute(bd, names), b) : space.b
-    return space.τ(h, map(bd -> fold(Num(bd)), user_b))
+    user_b = space.b === nothing ? map(bd -> fold(Num(substitute(bd, names))), b) : map(fold, space.b)
+    return space.τ(h, user_b)
 end
 
 function _slotted(space::SUPG, ctx, slots)
