@@ -64,6 +64,10 @@ export MaxwellMaterial, MaxwellModel, MaxwellTerm, maxwell_operator, maxwell_ope
 export MaxwellSolution, driven_problem, solve_driven, field_values
 export WavePort, LumpedPort, MaxwellSweep, solve_sweep
 export MaxwellSensitivities, s_parameter_sensitivities, adjoint_gradient
+# `public` does not parse before Julia 1.11.
+@static if VERSION >= v"1.11.0-DEV.469"
+    eval(Expr(:public, :LumpedPortData, :port_voltage, :port_current, :z_parameters))
+end
 
 include("precompile.jl")
 

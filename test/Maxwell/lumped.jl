@@ -199,6 +199,14 @@ end
     @test lumped_S(there, ω) ≈ S atol = 1.0e-12
 end
 
+@static if VERSION >= v"1.11.0-DEV.469"
+    @testset "documented lumped-port names are public" begin
+        for name in (:LumpedPort, :LumpedPortData, :port_voltage, :port_current, :z_parameters)
+            @test Base.ispublic(FiniteElementMethod, name)
+        end
+    end
+end
+
 @testset "lumped port arguments" begin
     grid = generate_grid(Tetrahedron, (2, 2, 2))
     # The reference impedance of a power wave is finite and positive, through either constructor.
