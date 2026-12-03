@@ -193,17 +193,54 @@ function _paired(an, eqs, ctx, disc)
     )
 end
 
+function _slot_maps(ctx, slots)
+    ivs = ctx.t === nothing ? ctx.sivs : [ctx.sivs; ctx.t]
+    to_slots = Dict(unwrap(iv) => unwrap(s) for (iv, s) in zip(ivs, ctx.t === nothing ? slots.X : [slots.X; slots.T]))
+    return to_slots, Dict(s => iv for (iv, s) in to_slots)
+end
+
+# τ(h, b) of a SUPG called as the user wrote it, in the names of the PDESystem: on the explicit `b`, whose ordinary
+# numbers keep their types, or on `b` read from the equation renamed from its slots by `names`, with a constant entry
+# as a number. The weak form and the parameter check both call τ through this, so it sees one representation of `b`.
+function _user_τ(space::SUPG, h, b, names)
+    user_b = space.b === nothing ? map(bd -> fold(Num(substitute(bd, names))), b) : map(fold, space.b)
+    return space.τ(h, user_b)
+end
+
+function _slotted(space::SUPG, ctx, slots)
+    to_slots, from_slots = _slot_maps(ctx, slots)
+    slot(ex) = substitute(ex, to_slots)
+    # τ is called on a fresh symbol for hK (a coordinate may be named like a slot), and one simultaneous substitution
+    # puts the result onto the slots.
+    function τ_of(hK, b)
+        h = Symbolics.variable(gensym(:hK))
+        return substitute(_user_τ(space, h, b, from_slots), Dict(to_slots..., unwrap(h) => unwrap(hK)))
+    end
+    τ = space.τ isa Function ? τ_of : slot(space.τ)
+    return SUPG(τ, space.b === nothing ? nothing : map(slot, space.b))
+end
+
 # τ and b are compiled into the kernels as functions of the coordinates, time and hK only, so they cannot name a
-# parameter, whose value the kernels would not see.
-function _check_supg(test_space, an, ctx)
+# parameter, whose value the kernels would not see. On the slots a parameter and a coordinate named like each other's
+# slot look alike, and the PDESystem may use the name of a state or test slot, so τ and b are checked in the names of
+# the PDESystem: an inferred `b` renamed from its slots and τ given a fresh hK. A parameter slot still in τ or `b` there
+# was written by hand, and the kernels bind it to a parameter unless it is also the name of a coordinate or time.
+function _check_supg(space, an, ctx)
     test = TestSlots(an.dim)
+    to_slots, from_slots = _slot_maps(ctx, an.slots)
+    params = [ctx.params; filter(P -> !haskey(to_slots, unwrap(P)), an.slots.P)]
+    named = merge(from_slots, Dict(unwrap(P) => unwrap(p) for (P, p) in zip(an.slots.P, ctx.params)))
+    h = Symbolics.variable(gensym(:hK))
     for e in eachindex(an.flux)
-        weight = test_weight(test_space, an, e, test)
-        weight === nothing && continue
-        τ, bW = weight
-        any(ex -> _depends(unwrap(Num(ex)), [ctx.params; an.slots.P]), (τ, bW)) && throw(
+        b = streamline_velocity(space, an, e)
+        b === nothing && continue
+        τ = space.τ isa Function ? _user_τ(space, h, b, named) : space.τ
+        space.b === nothing && (b = map(bd -> substitute(bd, named), b))
+        any(ex -> _depends(unwrap(Num(ex)), params), (τ, b...)) && throw(
             ArgumentError(
-                "SUPG: equation $e has τ = $τ and b·∇v = $bW, which reference parameters of the PDESystem; " *
+                "SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and " *
+                    "b·∇v = $(sum(b[d] * test.W[d] for d in 1:(an.dim))), " *
+                    "which reference parameters of the PDESystem; " *
                     "τ and b must be numbers or expressions in the coordinates, time and hK, so write the parameter's value"
             )
         )
@@ -434,8 +471,9 @@ function _lower(pdesys, disc::FEMDiscretization)
     an = _paired(StrongForm.analyse(sys, v, boundarymap; ibp = disc.ibp), pdesys.eqs, ctx, disc)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
     _check_periodic_conflicts(periodic, an, ctx)
+    test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
     disc.test_space isa SUPG && _check_supg(disc.test_space, an, ctx)
-    wf = weak_form(an; test_space = disc.test_space)
+    wf = weak_form(an; test_space)
     steady = disc.time === nothing
     _check_terms(wf)
     disc.test_space isa SUPG && any(term -> term.kind === :nonlinear, wf.volume) && throw(
