@@ -37,6 +37,19 @@ wrap_deg(x) = mod(x + 180, 360) - 180
     @test 0.97 * WR90_A * WR90_B / 2 < port.norm < WR90_A * WR90_B / 2
 end
 
+@testset "wave-only and port-free models keep their port storage and frequency checks" begin
+    @test wr90(5.0, 10.0).ports isa Vector{FiniteElementMethod.WavePortData}
+    model = MaxwellModel(generate_grid(Tetrahedron, (2, 2, 2)))
+    @test model.ports isa Vector{FiniteElementMethod.WavePortData}
+    U = zeros(ComplexF64, ndofs(model.dh), 0)
+    for ω in (0.0, -1.0)
+        @test_throws ArgumentError FiniteElementMethod.port_excitations(model, ω)
+        @test_throws ArgumentError FiniteElementMethod.s_parameters(model, ω, U)
+    end
+    @test size(FiniteElementMethod.port_excitations(model, 1.0)) == (ndofs(model.dh), 0)
+    @test size(FiniteElementMethod.s_parameters(model, 1.0, U)) == (0, 0)
+end
+
 @testset "TE10 mode constants" begin
     model = wr90(5.0, 10.0)
     @test FiniteElementMethod.cutoff_frequency(model, 1) ≈ 6.5571e9 rtol = 1.0e-4
@@ -150,7 +163,7 @@ end
     E = field_values(sol, [Vec(WR90_A / 2, WR90_B / 2, 0.0), Vec(WR90_A / 8, WR90_B / 2, 0.0)]).E
     @test abs(E[1][2]) ≈ abs(1 + sweep.S[1, 1, 2]) rtol = 0.05  # incident plus reflected at the port face
     @test abs(E[2][2]) / abs(E[1][2]) ≈ sin(π / 8) rtol = 0.1
-    @test_throws "no wave ports" solve_sweep(MaxwellModel(generate_grid(Tetrahedron, (1, 1, 1))), [1.0])
+    @test_throws "no ports" solve_sweep(MaxwellModel(generate_grid(Tetrahedron, (1, 1, 1))), [1.0])
 end
 
 @testset "port rim must be PEC" begin
@@ -256,6 +269,13 @@ end
     @test length(model.ports) == 2
 end
 
+@testset "wave port S-parameters at zero frequency are rejected, not NaN" begin
+    model = wr90(5.0, 10.0)
+    U = zeros(ComplexF64, ndofs(model.dh), 2)
+    @test_throws "ω = 0 is not supported" FiniteElementMethod.s_parameters(model, 0.0, U)
+    @test_throws "ω = 0 is not supported" FiniteElementMethod.port_excitations(model, 0.0)
+end
+
 @testset "axial power of the incident mode: propagating ports carry it, evanescent ones do not" begin
     # Normalised guide with broad dimension a = 2, cutoff ω = π/2; the incident mode of unit amplitude is the
     # L² projection of the TE10 mode onto the discrete traces, with H = β/(ωμ) n × E.
@@ -277,7 +297,7 @@ end
     model = wr90(5.0, 10.0)
     @test_throws "positive frequencies" solve_sweep(model, [2π * 10.0e9, -2π * 10.0e9])
     @test_throws "positive frequencies" solve_sweep(model, [-2.0])
-    @test_throws "not supported for wave ports" FiniteElementMethod.port_excitations(model, -2.0)
+    @test_throws "is negative" FiniteElementMethod.port_excitations(model, -2.0)
 end
 
 @testset "the absorbing boundary of a lossless negative-permittivity material is outgoing" begin
@@ -377,5 +397,16 @@ end
     model = wr90(5.0, 10.0)
     for ω in (NaN, Inf, -Inf)
         @test_throws "finite positive frequencies" solve_sweep(model, [2π * 10.0e9, ω])
+        @test_throws "finite positive frequencies" FiniteElementMethod.port_excitations(model, ω)
+        U = zeros(ComplexF64, ndofs(model.dh), 2)
+        @test_throws "finite positive frequencies" FiniteElementMethod.s_parameters(model, ω, U)
     end
+end
+
+@testset "a wave port's common scale factors cancel before they overflow or underflow" begin
+    S11(model, ω) = only(FiniteElementMethod.s_parameters(model, ω, zeros(ComplexF64, ndofs(model.dh), 1)))
+    # Below cutoff, de-embedding 6 m outwards underflows the shift to zero.
+    @test S11(wr90(5.0, 10.0; top = :pec, deembed = -6000.0), 2π * 1.0e9) == 0
+    # 1 / (ωμ0) overflows at a subnormal ω.
+    @test S11(wr90(5.0, 10.0; top = :pec), 1.0e-310) ≈ -1
 end
