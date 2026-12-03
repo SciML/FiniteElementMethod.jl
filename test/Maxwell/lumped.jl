@@ -173,6 +173,32 @@ end
     @test_throws "not a wave port" FiniteElementMethod.propagation_constant(model, 2, ωs[1])
 end
 
+# A line with a 0.610 mm square cross-section on the integer frame (2, -1, 2), (2, 2, -1), (-1, 2, 2), in metres.
+# Node coordinates are multiples of 2⁻²⁴ below 2²⁰, so translating by integers is exact.
+function rotated_line(origin)
+    grid = generate_grid(Tetrahedron, (2, 2, 4), Vec(0.0, 0.0, 0.0), Vec(2.0, 2.0, 4.0))
+    ex, ey, ez = Vec(2.0, -1.0, 2.0), Vec(2.0, 2.0, -1.0), Vec(-1.0, 2.0, 2.0)
+    s = 1706 * 2.0^-24
+    transform_coordinates!(grid, x -> origin + s * (round(x[1]) * ex + round(x[2]) * ey + round(x[3]) * ez))
+    ports = [LumpedPort("bottom"; direction = ey), LumpedPort("top"; direction = ey)]
+    return MaxwellModel(grid; pec = ["front", "back"], ports)
+end
+
+@testset "a translated rotated sheet keeps its geometry" begin
+    here = rotated_line(Vec(0.0, 0.0, 0.0))
+    there = rotated_line(Vec(512345.0, 0.0, 723456.0))
+    for (a, b) in zip(here.ports, there.ports)
+        @test a.length ≈ 6 * 1706 * 2.0^-24 rtol = 1.0e-14
+        @test a.width ≈ 6 * 1706 * 2.0^-24 rtol = 1.0e-14
+        @test b.length ≈ a.length rtol = 1.0e-14
+        @test b.width ≈ a.width rtol = 1.0e-14
+    end
+    ω = 2π * 10.0e9
+    S = lumped_S(here, ω)
+    @test abs(S[2, 1]) > 0.1
+    @test lumped_S(there, ω) ≈ S atol = 1.0e-12
+end
+
 @testset "lumped port arguments" begin
     grid = generate_grid(Tetrahedron, (2, 2, 2))
     # The reference impedance of a power wave is finite and positive, through either constructor.

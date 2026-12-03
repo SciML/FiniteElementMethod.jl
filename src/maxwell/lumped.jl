@@ -94,6 +94,8 @@ function _lumped_port_geometry(port::LumpedPort, dh)
     end
     abs(dot(l̂, normal)) <= 1.0e-8 || throw(ArgumentError("direction of port $(repr(port.facetset)) is not in the port plane"))
     t̂ = cross(normal, l̂)
+    # Relative to a sheet node: projections of absolute coordinates far from the origin lose the sheet to roundoff.
+    nodes .-= Ref(first(nodes))
     (s0, s1), (t0, t1) = extrema(dot(x, l̂) for x in nodes), extrema(dot(x, t̂) for x in nodes)
     len, width = s1 - s0, t1 - t0
     heights = [dot(x, normal) for x in nodes]
