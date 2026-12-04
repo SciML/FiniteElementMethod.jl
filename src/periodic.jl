@@ -74,7 +74,7 @@ function _matching_problem(coords, scaled, da, db, matched, unmatched, shift, ss
 end
 
 _frame_coordinate(x) = x
-_frame_coordinate(x::Ferrite.Vec{D, Float32}) where {D} = convert(Ferrite.Vec{D, Float64}, x)
+_frame_coordinate(x::Ferrite.Vec{D, T}) where {D, T <: Union{Float16, Float32}} = convert(Ferrite.Vec{D, Float64}, x)
 
 # For cells small enough to lose separation in the pair frame, interpolate in individual cell frames.
 # Keep their offsets exact when combining them with the interpolated coordinates.

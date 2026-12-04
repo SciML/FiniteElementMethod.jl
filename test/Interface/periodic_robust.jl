@@ -178,6 +178,27 @@ end
     @test scaled[7][2] < scaled[8][2]
 end
 
+@testset "Float16 periodic pieces distinguish exact and skewed translations" begin
+    δ = Float16(2.0^-13)
+    right = [(31, 1), (31, 0), (32, δ), (32, 1)]
+    function float16_pair(left, facet)
+        return Grid(
+            [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))],
+            [Node(Vec(Float16.(p)...)) for p in [left; right]];
+            facetsets = Dict("left" => [Ferrite.FacetIndex(1, facet)], "right" => [Ferrite.FacetIndex(2, 3)])
+        )
+    end
+    exact = float16_pair([(1, 0), (1, 1), (0, 1), (0, δ)], 3)
+    skewed = float16_pair([(0, 0), (1, 0), (1, 1), (0, 1)], 4)
+    ip = Lagrange{RefQuadrilateral, 1}()
+    for (a, b) in (("left", "right"), ("right", "left"))
+        periodic = [(:u, a, b)]
+        @test FEMSpace(exact, [:u => ip]; periodic).ties == [7 => 4, 8 => 3]
+        @test_throws ArgumentError FEMSpace(skewed, [:u => ip]; periodic)
+        @test_throws "periodic pieces Γ_$a and Γ_$b of u do not match under a translation" FEMSpace(skewed, [:u => ip]; periodic)
+    end
+end
+
 @testset "disconnected periodic pieces preserve the node bijection" begin
     function disconnected(x0; far_height = 1.0)
         return Grid(
