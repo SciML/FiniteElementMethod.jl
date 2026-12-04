@@ -35,7 +35,8 @@ function _match_translate(scaled, from, to, shift)
         key = _cell_key(target)
         best, bestdist = 0, Inf
         for offset in Iterators.product(ntuple(_ -> -1:1, dim)...), e in get(index, key .+ offset, Int[])
-            dist = norm(Float64.(scaled[e] .- target))
+            delta = scaled[e] .- target
+            dist = eltype(delta) <: Rational ? sum(abs2, delta) : norm(Float64.(delta))
             dist < bestdist && ((best, bestdist) = (e, dist))
         end
         bestdist <= 1 ? push!(matched, d => best) : push!(unmatched, d)
@@ -72,6 +73,9 @@ function _matching_problem(coords, scaled, da, db, matched, unmatched, shift, ss
     return nothing
 end
 
+_frame_coordinate(x) = x
+_frame_coordinate(x::Ferrite.Vec{D, Float32}) where {D} = convert(Ferrite.Vec{D, Float64}, x)
+
 # For cells small enough to lose separation in the pair frame, interpolate in individual cell frames.
 # Keep their offsets exact when combining them with the interpolated coordinates.
 function _cell_frames(grid, cells, lo::Ferrite.Vec{D, T}) where {D, T}
@@ -80,7 +84,7 @@ function _cell_frames(grid, cells, lo::Ferrite.Vec{D, T}) where {D, T}
     offsets = Vector{Rational{BigInt}}[]
     local_cells = map(cells) do c
         cell = Ferrite.getcells(grid, c)
-        x = Ferrite.getcoordinates(grid, c)
+        x = _frame_coordinate.(Ferrite.getcoordinates(grid, c))
         origin = first(x)
         push!(offsets, Rational{BigInt}.(Vector(origin)) .- pair_origin)
         first_id = length(local_nodes)
@@ -104,14 +108,14 @@ end
 # local grid uses a separate origin for each cell. Its `offsets` give those origins relative to `lo`.
 function _pair_frame(grid, dh, field, ip, cells)
     ids = unique(n for c in cells for n in Ferrite.getcells(grid, c).nodes)
-    x = [Ferrite.get_node_coordinate(grid, n) for n in ids]
+    x = [_frame_coordinate(Ferrite.get_node_coordinate(grid, n)) for n in ids]
     lo = Ferrite.Vec(ntuple(k -> minimum(p -> p[k], x), length(first(x))))
     hi = Ferrite.Vec(ntuple(k -> maximum(p -> p[k], x), length(first(x))))
     extent = Vector(hi - lo)
     tolerance = max.(1.0e-6 .* extent, floatmin(Float64))
     resolution = eps.(float.(extent))
     needs_cell_frames = any(cells) do c
-        xc = Ferrite.getcoordinates(grid, c)
+        xc = _frame_coordinate.(Ferrite.getcoordinates(grid, c))
         any(eachindex(extent)) do k
             lower, upper = extrema(p -> p[k], xc)
             return 0 < 1.0e-6 * (upper - lower) <= resolution[k]
