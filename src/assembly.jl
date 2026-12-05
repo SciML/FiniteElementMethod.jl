@@ -362,6 +362,13 @@ end
 @inline _sum(t::Tuple{Any}) = t[1]
 @inline _sum(t::Tuple) = t[1] + _sum(Base.tail(t))
 
+# Entries F + 1, …, F + N of `t`. An index computed inside a closure into a tuple of coefficients and
+# `StructuralZero`s is type-stable only where constant propagation reaches it, and each entry is boxed where it does
+# not; dropping and taking by `Val` keeps every position in the types.
+@inline _entries(t::Tuple, ::Val{0}, ::Val{0}) = ()
+@inline _entries(t::Tuple, ::Val{0}, ::Val{N}) where {N} = (first(t), _entries(Base.tail(t), Val(0), Val(N - 1))...)
+@inline _entries(t::Tuple, ::Val{F}, n::Val) where {F} = _entries(Base.tail(t), Val(F - 1), n)
+
 # Σ_w c[offset + w] ψ[w], and per trial slot s the trial coefficient Σ_w c[(s - 1) * NW + w] ψ[w].
 @inline _test_contract(c, ψ::NTuple{NW}, offset = 0) where {NW} = _sum(ntuple(@inline(w -> c[offset + w] * ψ[w]), Val(NW)))
 @inline function _trial_coeffs(c, ψ::NTuple{NW}, ::Val{NS}) where {NW, NS}
@@ -396,7 +403,7 @@ function _state_row!(Ae, row, ranges::NTuple{NF}, tt::NTuple{NS, Any}, vals, q, 
     return _fields!(_state_block!, Val(NF), Ae, row, ranges, tt, vals, q, dΩ, Val(NS ÷ NF - 1))
 end
 @inline function _state_block!(::Val{B}, Ae, row, ranges::NTuple{NF}, tt, vals, q, dΩ, ::Val{DIM}) where {B, NF, DIM}
-    tG = ntuple(@inline(d -> tt[NF + (B - 1) * DIM + d]), Val(DIM))
+    tG = _entries(tt, Val(NF + (B - 1) * DIM), Val(DIM))
     return _state_block!(Ae, row, ranges[B], tt[B], tG, vals[B], q, dΩ)
 end
 _state_block!(Ae, row, cols, ::StructuralZero, ::Tuple{Vararg{StructuralZero}}, vb, q, dΩ) = nothing
@@ -419,8 +426,8 @@ end
 # Trial slots [U; G; H] of field B: adds Σ_{d,e} tt[H_Bde] ∂_d∂_e φ_j with field B's shape Hessians, H field-major in
 # the slot order of `H`; a field whose Hessian coefficients are all structural zeros never evaluates its Hessians.
 @inline function _hessian_state_block!(::Val{B}, Ae, row, ranges::NTuple{NF}, tt, vals, q, dΩ, ::Val{DIM}) where {B, NF, DIM}
-    tG = ntuple(@inline(d -> tt[NF + (B - 1) * DIM + d]), Val(DIM))
-    tH = ntuple(@inline(m -> tt[NF * (1 + DIM) + (B - 1) * DIM^2 + m]), Val(DIM^2))
+    tG = _entries(tt, Val(NF + (B - 1) * DIM), Val(DIM))
+    tH = _entries(tt, Val(NF * (1 + DIM) + (B - 1) * DIM^2), Val(DIM^2))
     return _hessian_block!(Ae, row, ranges[B], tt[B], tG, tH, vals[B], q, dΩ)
 end
 function _hessian_block!(Ae, row, cols, tU, tG::NTuple{DIM, Any}, ::Tuple{Vararg{StructuralZero}}, vb, q, dΩ) where {DIM}
