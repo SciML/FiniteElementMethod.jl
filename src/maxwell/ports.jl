@@ -261,7 +261,7 @@ The TE10 propagation constant `β` (rad/m) of wave port number `port` of `model`
 Below cutoff `β = -iα` with `α > 0`, so the mode `exp(-iβζ)` decays away from the port.
 """
 propagation_constant(model, port::Integer, ω::Real) =
-    _propagation_constant(model.ports[port], model.mu0 * model.eps0, float(ω))
+    _propagation_constant(model.ports[port], model.mu0 * model.eps0, _frequency(ω))
 
 """
     cutoff_frequency(model::MaxwellModel, port)
@@ -290,7 +290,7 @@ function _port_betas(model, ω)
     ω > 0 || throw(
         ArgumentError("ω = $ω is not supported for wave ports: the propagation constant and the S-parameter normalisation are defined for positive frequencies only, and a real system has S(-ω) = conj(S(ω))")
     )
-    β = [_propagation_constant(data, model.mu0 * model.eps0, float(ω)) for data in model.ports]
+    β = [_propagation_constant(data, model.mu0 * model.eps0, _frequency(ω)) for data in model.ports]
     j = findfirst(iszero, β)
     j === nothing || throw(
         ArgumentError("ω = $ω is exactly the TE10 cutoff of wave port $j, where its wave impedance is infinite and its S-parameters are undefined; use a nearby frequency")
