@@ -152,19 +152,23 @@ function _tet_coords(grid, cell, p)
     q = Ferrite.Vec{3, T}(p)
     # The rounding error bound holds only for a point that converts exactly, as binary floats and small integers do.
     exact = all(i -> q[i] == p[i], 1:3)
-    a, b, c, r = x[2] - x[1], x[3] - x[1], x[4] - x[1], q - x[1]
+    # Otherwise the offsets from the vertices are taken exactly and rounded once, so that a point distinct from its
+    # rounded copy keeps its own reference coordinates.
+    r, r2, r3, r4 = map(xi -> exact ? q - xi : _exact_offset(p, xi, T), x)
+    a, b, c = x[2] - x[1], x[3] - x[1], x[4] - x[1]
     volume = _det3(a, b, c)
-    volumes = (_det3(x[2] - q, x[3] - q, x[4] - q), _det3(r, b, c), _det3(a, r, c), _det3(a, b, r))
+    volumes = (_det3(-r2, -r3, -r4), _det3(r, b, c), _det3(a, r, c), _det3(a, b, r))
     ξ = Ferrite.Vec(volumes[2], volumes[3], volumes[4]) / volume
     λ = minimum(volumes) / volume
     # Shewchuk's bound on the rounding error of such a determinant of rounded differences is (7 + 56ϵ)ϵ times its
     # permanent, with ϵ = eps(T) / 2.
-    bounds = (_perm3(x[2] - q, x[3] - q, x[4] - q), _perm3(r, b, c), _perm3(a, r, c), _perm3(a, b, r)) .* (4 * eps(T))
+    bounds = (_perm3(r2, r3, r4), _perm3(r, b, c), _perm3(a, r, c), _perm3(a, b, r)) .* (4 * eps(T))
     s = sign(volume)
     outside = exact && any(s .* volumes .< .-bounds)
     inside = !outside && (exact && all(s .* volumes .> bounds) || _exact_contains(x, p)::Bool)
     return ξ, λ, inside
 end
+_exact_offset(p, x, T) = Ferrite.Vec{3, T}(ntuple(i -> T(Rational{BigInt}(p[i]) - Rational{BigInt}(x[i])), 3))
 _det3(a, b, c) = a[1] * (b[2] * c[3] - b[3] * c[2]) - a[2] * (b[1] * c[3] - b[3] * c[1]) + a[3] * (b[1] * c[2] - b[2] * c[1])
 _perm3(a, b, c) = abs(a[1]) * (abs(b[2] * c[3]) + abs(b[3] * c[2])) + abs(a[2]) * (abs(b[1] * c[3]) + abs(b[3] * c[1])) +
     abs(a[3]) * (abs(b[1] * c[2]) + abs(b[2] * c[1]))

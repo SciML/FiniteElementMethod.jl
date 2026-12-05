@@ -354,6 +354,22 @@ end
     @test all(k -> all(isnan, vals.E[k]) && all(isnan, vals.curlE[k]), 2:5)
 end
 
+@testset "point evaluation keeps the reference coordinates of a point Float64 rounds" begin
+    # A unit tetrahedron at x = 2^52, where Float64 rounds x to integers, and at the origin, with the same edge dofs.
+    O = 2^52
+    corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    sols = map((0, O)) do shift
+        grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec{3, Float64}((x + shift, y, z)) for (x, y, z) in corners]))
+        MaxwellSolution(MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0), 1.0, ComplexF64[1, -2, 3, 0.5, 1im, -1])
+    end
+    offsets = [Vec(1 // 4, 1 // 4, 1 // 4), Vec(3 // 8, 1 // 4, 1 // 4)]
+    near = field_values(sols[1], offsets)
+    far = field_values(sols[2], [Vec{3, Rational{Int}}((O + ξ[1], ξ[2], ξ[3])) for ξ in offsets])
+    @test !(collect(near.E[1]) ≈ collect(near.E[2]))
+    @test collect(far.E[1]) ≈ collect(near.E[1]) rtol = 1.0e-12
+    @test collect(far.E[2]) ≈ collect(near.E[2]) rtol = 1.0e-12
+end
+
 @testset "PEC elimination keeps a nonzero diagonal when every diagonal entry of A(ω) is zero" begin
     model = MaxwellModel(generate_grid(Tetrahedron, (1, 1, 1)); pec = ["left"], eps0 = 1.0, mu0 = 1.0)
     A0 = maxwell_operator(model, 2.0)
