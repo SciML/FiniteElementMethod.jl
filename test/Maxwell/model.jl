@@ -129,6 +129,14 @@ end
     prob = driven_problem(model, 2.0, J)
     @test prob isa FiniteElementMethod.SciMLBase.LinearProblem
     @test prob.A \ prob.b ≈ solve_driven(model, 2.0, J).u
+    # The solution of a problem built at any real frequency wraps with that same frequency, stored as Float64.
+    for ω in (2, 2.0f0, big"2.0")
+        prob = driven_problem(model, ω, J)
+        sol = MaxwellSolution(model, ω, prob.A \ prob.b)
+        @test sol.omega === 2.0
+        @test sol.u ≈ solve_driven(model, ω, J).u
+        @test solve_driven(model, ω, J).omega === 2.0
+    end
     # Per-cell-set constant currents equal the function form. With 4 cells per side, the cells of "src" are
     # exactly those with every quadrature point at x < 0.5.
     model2, _ = two_material_model(4; eps0 = 1.0, mu0 = 1.0)
@@ -259,6 +267,120 @@ end
     end
 end
 
+@testset "a Float32 point in the batch does not widen the tolerance of a Float64 point" begin
+    grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0), Vec(0.0, 0.0, 1.0)]))
+    model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
+    u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* [1.0, 0.0, 0.0])
+    sol = MaxwellSolution(model, 1.0, u)
+    outside = Vec(0.25, 0.25, 0.500001)    # least barycentric coordinate -1e-6
+    for vals in (field_values(sol, [outside]), field_values(sol, Vec{3}[outside, Vec{3, Float32}((0.25, 0.25, 0.25))]))
+        @test all(isnan, vals.E[1]) && all(isnan, vals.curlE[1])
+    end
+    @test collect(field_values(sol, Vec{3}[outside, Vec{3, Float32}((0.25, 0.25, 0.25))]).E[2]) ≈ [1, 0, 0] atol = 1.0e-10
+end
+
+@testset "point evaluation on a Float32 mesh finds a Float64 point within its rounding of a facet" begin
+    # Two Float32 tetrahedra sharing the face x + 1 = (1 + δ)(y + z), whose edges round to a different plane in Float32.
+    δ = 2.0^-25
+    vertices = [(0, 0, 0), (-1, 0, 0), (δ, 1, 0), (δ, 0, 1), (-2, 0, 0)]
+    nodes = Node.(Vec{3, Float32}.(vertices))
+    @test all(Vec{3, Float64}.(Ferrite.get_node_coordinate.(nodes)) .== Vec{3, Float64}.(vertices))
+    model = MaxwellModel(Grid(Tetrahedron.([(2, 3, 4, 1), (2, 4, 3, 5)]), nodes); eps0 = 1.0, mu0 = 1.0)
+    side(x) = x[1] + 1 - (1 + δ) * (x[2] + x[3])
+    normal = [1, -(1 + δ), -(1 + δ)]
+    # Constant per cell along the face normal: the edge space holds the jump exactly.
+    E(x) = side(x) < 0 ? normal : -2 .* normal
+    u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E(x))
+    sol = MaxwellSolution(model, 1.0, u)
+    near_face = Vec(-0.5 + δ / 4, 0.25, 0.25)
+    @test side(near_face) == -δ / 4 && side(Vec(0.0, 0.0, 0.0)) > 0 && side(Vec(-2.0, 0.0, 0.0)) < 0
+    vals = field_values(sol, [near_face, Vec(-0.75, 0.25, 0.25), Vec(-0.25, 0.25, 0.25)])
+    @test collect(vals.E[1]) ≈ normal rtol = 1.0e-8
+    @test collect(vals.E[2]) ≈ normal rtol = 1.0e-8
+    @test collect(vals.E[3]) ≈ -2 .* normal rtol = 1.0e-8
+end
+
+@testset "point evaluation takes the containing side of a facet within Float64 roundoff of the point" begin
+    # Two tetrahedra on either side of the facet n ⋅ x = n ⋅ facet[1], with the normal field n below it and -2n above: the edge
+    # space holds the jump exactly. Each point lies strictly on one side, closer to the facet than a Float64
+    # barycentric coordinate resolves.
+    function jump_solution(facet, below, above, n, order)
+        cells = Tetrahedron.([(1, 3, 2, 4), (1, 2, 3, 5)])
+        model = MaxwellModel(Grid(cells[order], Node.([facet..., below, above])); eps0 = 1.0, mu0 = 1.0)
+        E(x) = dot(x, n) < dot(collect(facet[1]), n) ? n : -2 .* n
+        u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E(x))
+        return MaxwellSolution(model, 1.0, u)
+    end
+    for order in ([1, 2], [2, 1])
+        n = [1.0, 1.0, 1.0]
+        sol = jump_solution(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), n, order)
+        vals = field_values(sol, [Vec(prevfloat(0.125), 0.375, 0.5), Vec(nextfloat(0.125), 0.375, 0.5)])
+        @test collect(vals.E[1]) ≈ n rtol = 1.0e-10
+        @test collect(vals.E[2]) ≈ -2 .* n rtol = 1.0e-10
+        n = [0.0, 0.0, 1.0]
+        sol = jump_solution(((0.0, 0.0, 1.0), (1.0, 0.0, 1.0), (0.0, 1.0, 1.0)), (0.0, 0.0, 0.0), (0.0, 0.0, 2.0), n, order)
+        vals = field_values(sol, [Vec{3, BigFloat}((0.25, 0.25, 1 - big"1e-18")), Vec{3, BigFloat}((0.25, 0.25, 1 + big"1e-18"))])
+        @test collect(vals.E[1]) ≈ n atol = 1.0e-10
+        @test collect(vals.E[2]) ≈ -2 .* n atol = 1.0e-10
+        # On the facet either trace; outside both cells by less than the tolerance, the cell it misses by the least.
+        Ez = real(field_values(sol, [Vec(0.25, 0.25, 1.0)]).E[1][3])
+        @test isapprox(Ez, 1; rtol = 1.0e-10) || isapprox(Ez, -2; rtol = 1.0e-10)
+        @test collect(field_values(sol, [Vec(-1.0e-14, 0.5, 0.75)]).E[1]) ≈ n atol = 1.0e-10
+        # The facet x - y = O far from the origin, at a rational point that Float64 rounds across it.
+        O = 100_000_000
+        n = [1.0, -1.0, 0.0]
+        x0 = Float64(O)
+        sol = jump_solution(((x0, 0.0, 0.0), (x0 + 1, 1.0, 0.0), (x0, 0.0, 1.0)), (x0, 1.0, 0.0), (x0 + 1, 0.0, 0.0), n, order)
+        above = Vec{3, Rational{Int}}((O + 1 // 4 + 1 // 2^29, 1 // 4 + 1 // 2^30, 1 // 4))
+        rounded = Rational{BigInt}.(Tuple(Vec{3, Float64}(above)))
+        @test above[1] - above[2] > O && rounded[1] - rounded[2] < O
+        @test collect(field_values(sol, [above]).E[1]) ≈ -2 .* n rtol = 1.0e-6
+    end
+end
+
+@testset "point evaluation within the tolerance of the grid's bounding box, and of non-finite points" begin
+    grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 0.0, 0.0), Vec(1.0, 1.0, 0.0), Vec(0.0, 0.0, 1.0)]))
+    model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
+    E0 = ComplexF64[1 + 0.2im, -2 + 0.3im, 3 - 0.4im]
+    u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E0)
+    sol = MaxwellSolution(model, 1.0, u)
+    # Barycentric coordinates (-δ, 0.5 + 2δ, 0.5, -δ), within the tolerance 1e-12, with x beyond the box by 2δ.
+    δ = 7.5e-13
+    @test collect(field_values(sol, [Vec(1 + 2δ, 0.5, -δ)]).E[1]) ≈ E0 rtol = 1.0e-10
+    # Points that are not finite, or so far away that squared distances overflow, get NaNs in a batch with an interior point.
+    far = Vec{3}[Vec(NaN, 0.0, 0.0), Vec(0.0, Inf, 0.0), Vec{3, BigFloat}((big"1e400", 0, 0)), Vec(1.0e200, 0.0, 0.0)]
+    vals = field_values(sol, Vec{3}[Vec(0.5, 0.25, 0.25), far...])
+    @test collect(vals.E[1]) ≈ E0 rtol = 1.0e-10
+    @test all(k -> all(isnan, vals.E[k]) && all(isnan, vals.curlE[k]), 2:5)
+end
+
+@testset "point evaluation applies the tolerance to the exact barycentric coordinate of a sliver" begin
+    # Float64 rounds the least barycentric coordinate of the point, about -1.91e-6, to zero.
+    grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 0.0), Vec(1.0, 1.0 + 2.0^-40, 0.0), Vec(0.0, 0.0, 1.1)]))
+    model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
+    sol = MaxwellSolution(model, 1.0, ones(ComplexF64, Ferrite.ndofs(model.dh)))
+    x = 0.0146484375
+    vals = field_values(sol, [Vec(x, prevfloat(x), 0.275), Vec(0.25, 0.25 + 2.0^-43, 0.25)])
+    @test all(isnan, vals.E[1]) && all(isnan, vals.curlE[1])
+    @test all(isfinite, vals.E[2])
+end
+
+@testset "point evaluation keeps the reference coordinates of a point Float64 rounds" begin
+    # A unit tetrahedron at x = 2^52, where Float64 rounds x to integers, and at the origin, with the same edge dofs.
+    O = 2^52
+    corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    sols = map((0, O)) do shift
+        grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec{3, Float64}((x + shift, y, z)) for (x, y, z) in corners]))
+        MaxwellSolution(MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0), 1.0, ComplexF64[1, -2, 3, 0.5, 1im, -1])
+    end
+    offsets = [Vec(1 // 4, 1 // 4, 1 // 4), Vec(3 // 8, 1 // 4, 1 // 4)]
+    near = field_values(sols[1], offsets)
+    far = field_values(sols[2], [Vec{3, Rational{Int}}((O + ξ[1], ξ[2], ξ[3])) for ξ in offsets])
+    @test !(collect(near.E[1]) ≈ collect(near.E[2]))
+    @test collect(far.E[1]) ≈ collect(near.E[1]) rtol = 1.0e-12
+    @test collect(far.E[2]) ≈ collect(near.E[2]) rtol = 1.0e-12
+end
+
 @testset "PEC elimination keeps a nonzero diagonal when every diagonal entry of A(ω) is zero" begin
     model = MaxwellModel(generate_grid(Tetrahedron, (1, 1, 1)); pec = ["left"], eps0 = 1.0, mu0 = 1.0)
     A0 = maxwell_operator(model, 2.0)
@@ -270,8 +392,11 @@ end
     @test all(iszero, diag(A))
     J(x) = [1.0, x[1], x[2]]
     prob = driven_problem(model, 2.0, J)
-    pec = model.ch.prescribed_dofs
-    free = setdiff(axes(A, 1), pec)
+    free = free_dofs(model.ch)
+    pec = setdiff(axes(A, 1), free)
+    @test !isempty(pec)
+    @test all(isone, diag(prob.A)[pec])
+    @test prob.A[free, free] == A[free, free]
     @test rank(Matrix(A[free, free])) == length(free)
     u = prob.A \ prob.b
     @test all(iszero, u[pec])
