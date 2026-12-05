@@ -129,6 +129,14 @@ end
     prob = driven_problem(model, 2.0, J)
     @test prob isa FiniteElementMethod.SciMLBase.LinearProblem
     @test prob.A \ prob.b ≈ solve_driven(model, 2.0, J).u
+    # The solution of a problem built at any real frequency wraps with that same frequency, stored as Float64.
+    for ω in (2, 2.0f0, big"2.0")
+        prob = driven_problem(model, ω, J)
+        sol = MaxwellSolution(model, ω, prob.A \ prob.b)
+        @test sol.omega === 2.0
+        @test sol.u ≈ solve_driven(model, ω, J).u
+        @test solve_driven(model, ω, J).omega === 2.0
+    end
     # Per-cell-set constant currents equal the function form. With 4 cells per side, the cells of "src" are
     # exactly those with every quadrature point at x < 0.5.
     model2, _ = two_material_model(4; eps0 = 1.0, mu0 = 1.0)

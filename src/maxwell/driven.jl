@@ -72,13 +72,16 @@ end
     MaxwellSolution(model, omega, u)
 
 The electric field of a [`MaxwellModel`](@ref) at angular frequency `omega`: `u` is the complex vector of
-`Nedelec` edge dofs in the order of `model.dh`. Evaluate it at points with [`field_values`](@ref).
+`Nedelec` edge dofs in the order of `model.dh`. `omega` may be any real number, such as the frequency given to
+[`driven_problem`](@ref); it is stored as `Float64`, and `u` as `Vector{ComplexF64}`. Evaluate the field at points
+with [`field_values`](@ref).
 """
 struct MaxwellSolution{M <: MaxwellModel}
     model::M
     omega::Float64
     u::Vector{ComplexF64}
 end
+MaxwellSolution(model::M, omega::Real, u) where {M <: MaxwellModel} = MaxwellSolution{M}(model, Float64(omega), u)
 
 """
     solve_driven(model::MaxwellModel, ω, J)
