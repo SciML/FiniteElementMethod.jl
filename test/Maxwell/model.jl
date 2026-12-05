@@ -301,13 +301,13 @@ end
 end
 
 @testset "point evaluation takes the containing side of a facet within Float64 roundoff of the point" begin
-    # Two tetrahedra on either side of the facet n ⋅ x = 1, with the normal field n below it and -2n above: the edge
+    # Two tetrahedra on either side of the facet n ⋅ x = n ⋅ facet[1], with the normal field n below it and -2n above: the edge
     # space holds the jump exactly. Each point lies strictly on one side, closer to the facet than a Float64
     # barycentric coordinate resolves.
     function jump_solution(facet, below, above, n, order)
         cells = Tetrahedron.([(1, 3, 2, 4), (1, 2, 3, 5)])
         model = MaxwellModel(Grid(cells[order], Node.([facet..., below, above])); eps0 = 1.0, mu0 = 1.0)
-        E(x) = dot(x, n) < 1 ? n : -2 .* n
+        E(x) = dot(x, n) < dot(collect(facet[1]), n) ? n : -2 .* n
         u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E(x))
         return MaxwellSolution(model, 1.0, u)
     end
@@ -326,6 +326,15 @@ end
         Ez = real(field_values(sol, [Vec(0.25, 0.25, 1.0)]).E[1][3])
         @test isapprox(Ez, 1; rtol = 1.0e-10) || isapprox(Ez, -2; rtol = 1.0e-10)
         @test collect(field_values(sol, [Vec(-1.0e-14, 0.5, 0.75)]).E[1]) ≈ n atol = 1.0e-10
+        # The facet x - y = O far from the origin, at a rational point that Float64 rounds across it.
+        O = 100_000_000
+        n = [1.0, -1.0, 0.0]
+        x0 = Float64(O)
+        sol = jump_solution(((x0, 0.0, 0.0), (x0 + 1, 1.0, 0.0), (x0, 0.0, 1.0)), (x0, 1.0, 0.0), (x0 + 1, 0.0, 0.0), n, order)
+        above = Vec{3, Rational{Int}}((O + 1 // 4 + 1 // 2^29, 1 // 4 + 1 // 2^30, 1 // 4))
+        rounded = Rational{BigInt}.(Tuple(Vec{3, Float64}(above)))
+        @test above[1] - above[2] > O && rounded[1] - rounded[2] < O
+        @test collect(field_values(sol, [above]).E[1]) ≈ -2 .* n rtol = 1.0e-6
     end
 end
 

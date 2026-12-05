@@ -149,6 +149,8 @@ function _tet_coords(grid, cell, p)
     T = promote_type(Float64, eltype(p), eltype(Ferrite.get_node_coordinate(grid, 1)))
     x = map(n -> Ferrite.Vec{3, T}(Ferrite.get_node_coordinate(grid, n)), Ferrite.getcells(grid, cell).nodes)
     q = Ferrite.Vec{3, T}(p)
+    # The rounding error bound holds only for a point that converts exactly, as binary floats and small integers do.
+    exact = all(i -> q[i] == p[i], 1:3)
     a, b, c, r = x[2] - x[1], x[3] - x[1], x[4] - x[1], q - x[1]
     volume = _det3(a, b, c)
     volumes = (_det3(x[2] - q, x[3] - q, x[4] - q), _det3(r, b, c), _det3(a, r, c), _det3(a, b, r))
@@ -158,8 +160,8 @@ function _tet_coords(grid, cell, p)
     # permanent, with ϵ = eps(T) / 2.
     bounds = (_perm3(x[2] - q, x[3] - q, x[4] - q), _perm3(r, b, c), _perm3(a, r, c), _perm3(a, b, r)) .* (4 * eps(T))
     s = sign(volume)
-    outside = any(s .* volumes .< .-bounds)
-    inside = !outside && (all(s .* volumes .> bounds) || _exact_contains(x, p)::Bool)
+    outside = exact && any(s .* volumes .< .-bounds)
+    inside = !outside && (exact && all(s .* volumes .> bounds) || _exact_contains(x, p)::Bool)
     return ξ, λ, inside
 end
 _det3(a, b, c) = a[1] * (b[2] * c[3] - b[3] * c[2]) - a[2] * (b[1] * c[3] - b[3] * c[1]) + a[3] * (b[1] * c[2] - b[2] * c[1])
