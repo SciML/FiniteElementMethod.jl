@@ -11,7 +11,8 @@ counts once.
 
 The port carries a uniform sheet current `I / w` along `direction`, so the gap voltage is the sheet average
 of the line integral of `E` along `direction`, `V = (1/w) ∮ E⋅l̂ dS` (positive when the start of `direction`
-is the + terminal). Every port is loaded by its real reference impedance `Z0` (ohm) and the driven port adds a
+is the + terminal). Every port is loaded by its real reference impedance `Z0` (ohm, finite and positive: an open
+or short circuit is not a power-wave reference) and the driven port adds a
 1 A current source in parallel (see [`FiniteElementMethod.port_excitations`](@ref)). The port couples all of
 its edge dofs to each other, so keep the sheet a few elements across.
 """
@@ -19,11 +20,15 @@ struct LumpedPort
     facetset::String
     direction::Ferrite.Vec{3, Float64}
     Z0::Float64
+    function LumpedPort(facetset, direction, Z0)
+        z = Float64(Z0)
+        isfinite(z) && z > 0 ||
+            throw(ArgumentError("the reference impedance Z0 of a lumped port must be positive and finite, got $Z0"))
+        return new(facetset, direction, z)
+    end
 end
-function LumpedPort(facetset; direction, Z0::Real = 50.0)
-    Z0 > 0 || throw(ArgumentError("the reference impedance Z0 of a lumped port must be positive, got $Z0"))
-    return LumpedPort(String(facetset), Ferrite.Vec{3, Float64}(Tuple(direction)), float(Z0))
-end
+LumpedPort(facetset; direction, Z0::Real = 50.0) =
+    LumpedPort(String(facetset), Ferrite.Vec{3, Float64}(Tuple(direction)), Z0)
 
 """
     LumpedPortData
@@ -89,6 +94,8 @@ function _lumped_port_geometry(port::LumpedPort, dh)
     end
     abs(dot(l̂, normal)) <= 1.0e-8 || throw(ArgumentError("direction of port $(repr(port.facetset)) is not in the port plane"))
     t̂ = cross(normal, l̂)
+    # Relative to a sheet node: projections of absolute coordinates far from the origin lose the sheet to roundoff.
+    nodes .-= Ref(first(nodes))
     (s0, s1), (t0, t1) = extrema(dot(x, l̂) for x in nodes), extrema(dot(x, t̂) for x in nodes)
     len, width = s1 - s0, t1 - t0
     heights = [dot(x, normal) for x in nodes]

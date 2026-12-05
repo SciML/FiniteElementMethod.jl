@@ -37,6 +37,19 @@ wrap_deg(x) = mod(x + 180, 360) - 180
     @test 0.97 * WR90_A * WR90_B / 2 < port.norm < WR90_A * WR90_B / 2
 end
 
+@testset "wave-only and port-free models keep their port storage and frequency checks" begin
+    @test wr90(5.0, 10.0).ports isa Vector{FiniteElementMethod.WavePortData}
+    model = MaxwellModel(generate_grid(Tetrahedron, (2, 2, 2)))
+    @test model.ports isa Vector{FiniteElementMethod.WavePortData}
+    U = zeros(ComplexF64, ndofs(model.dh), 0)
+    for ω in (0.0, -1.0)
+        @test_throws ArgumentError FiniteElementMethod.port_excitations(model, ω)
+        @test_throws ArgumentError FiniteElementMethod.s_parameters(model, ω, U)
+    end
+    @test size(FiniteElementMethod.port_excitations(model, 1.0)) == (ndofs(model.dh), 0)
+    @test size(FiniteElementMethod.s_parameters(model, 1.0, U)) == (0, 0)
+end
+
 @testset "TE10 mode constants" begin
     model = wr90(5.0, 10.0)
     @test FiniteElementMethod.cutoff_frequency(model, 1) ≈ 6.5571e9 rtol = 1.0e-4
@@ -384,5 +397,28 @@ end
     model = wr90(5.0, 10.0)
     for ω in (NaN, Inf, -Inf)
         @test_throws "finite positive frequencies" solve_sweep(model, [2π * 10.0e9, ω])
+        @test_throws "finite positive frequencies" FiniteElementMethod.port_excitations(model, ω)
+        U = zeros(ComplexF64, ndofs(model.dh), 2)
+        @test_throws "finite positive frequencies" FiniteElementMethod.s_parameters(model, ω, U)
     end
+end
+
+@testset "a wave port's common scale factors cancel before they overflow or underflow" begin
+    S11(model, ω) = only(FiniteElementMethod.s_parameters(model, ω, zeros(ComplexF64, ndofs(model.dh), 1)))
+    # Below cutoff, de-embedding 6 m outwards underflows the shift to zero.
+    @test S11(wr90(5.0, 10.0; top = :pec, deembed = -6000.0), 2π * 1.0e9) == 0
+    # 1 / (ωμ0) overflows at a subnormal ω.
+    @test S11(wr90(5.0, 10.0; top = :pec), 1.0e-310) ≈ -1
+end
+
+@testset "wave ports promote the frequency like the operator" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    ports = [WavePort("bottom"; a_direction = (1, 0, 0)), WavePort("top"; a_direction = (1, 0, 0))]
+    model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, eps0 = 1.0, mu0 = 1.0)
+    ω = Float16(300)  # ω^2 overflows in Float16
+    @test FiniteElementMethod.propagation_constant(model, 1, ω) == FiniteElementMethod.propagation_constant(model, 1, 300.0)
+    @test FiniteElementMethod.port_excitations(model, ω) == FiniteElementMethod.port_excitations(model, 300.0)
+    U = ones(ComplexF64, ndofs(model.dh), 2)
+    @test FiniteElementMethod.s_parameters(model, ω, U) == FiniteElementMethod.s_parameters(model, 300.0, U)
+    @test solve_sweep(model, [ω]).S == solve_sweep(model, [300.0]).S
 end

@@ -125,7 +125,7 @@ end
     below = [f for f in plane if sum(getcoordinates(grid, f[1]))[3] / 4 < len]
     addfacetset!(grid, "gap_below", below)
     addfacetset!(grid, "gap_above", setdiff(plane, below))
-    @test_throws "share facets" MaxwellModel(
+    @test_throws "a facet can carry at most one absorbing or port condition" MaxwellModel(
         grid; pec = ["front", "back"], length_scale = 1.0e-3,
         ports = [LumpedPort("gap_below"; direction = (0, 1, 0)), LumpedPort("gap_above"; direction = (0, 1, 0))]
     )
@@ -144,6 +144,7 @@ end
     grid = generate_grid(Tetrahedron, (8, 4, 15), Vec(0.0, 0.0, 0.0), Vec(a, b, len))
     ports = [WavePort("bottom"; a_direction = (1, 0, 0)), LumpedPort("top"; direction = (0, 1, 0), Z0 = 100.0)]
     model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, length_scale = 1.0e-3)
+    @test map(typeof, model.ports) == [FiniteElementMethod.WavePortData, FiniteElementMethod.LumpedPortData]
     ωs = 2π .* [9.0e9, 10.0e9, 11.0e9]
     calls = Symbol[]
     function counting(A, B, cache)
@@ -173,9 +174,49 @@ end
     @test_throws "not a wave port" FiniteElementMethod.propagation_constant(model, 2, ωs[1])
 end
 
+# A line with a 0.610 mm square cross-section on the integer frame (2, -1, 2), (2, 2, -1), (-1, 2, 2), in metres.
+# Node coordinates are multiples of 2⁻²⁴ below 2²⁰, so translating by integers is exact.
+function rotated_line(origin)
+    grid = generate_grid(Tetrahedron, (2, 2, 4), Vec(0.0, 0.0, 0.0), Vec(2.0, 2.0, 4.0))
+    ex, ey, ez = Vec(2.0, -1.0, 2.0), Vec(2.0, 2.0, -1.0), Vec(-1.0, 2.0, 2.0)
+    s = 1706 * 2.0^-24
+    transform_coordinates!(grid, x -> origin + s * (round(x[1]) * ex + round(x[2]) * ey + round(x[3]) * ez))
+    ports = [LumpedPort("bottom"; direction = ey), LumpedPort("top"; direction = ey)]
+    return MaxwellModel(grid; pec = ["front", "back"], ports)
+end
+
+@testset "a translated rotated sheet keeps its geometry" begin
+    here = rotated_line(Vec(0.0, 0.0, 0.0))
+    there = rotated_line(Vec(512345.0, 0.0, 723456.0))
+    for (a, b) in zip(here.ports, there.ports)
+        @test a.length ≈ 6 * 1706 * 2.0^-24 rtol = 1.0e-14
+        @test a.width ≈ 6 * 1706 * 2.0^-24 rtol = 1.0e-14
+        @test b.length ≈ a.length rtol = 1.0e-14
+        @test b.width ≈ a.width rtol = 1.0e-14
+    end
+    ω = 2π * 10.0e9
+    S = lumped_S(here, ω)
+    @test abs(S[2, 1]) > 0.1
+    @test lumped_S(there, ω) ≈ S atol = 1.0e-12
+end
+
+@static if VERSION >= v"1.11.0-DEV.469"
+    @testset "documented lumped-port names are public" begin
+        for name in (:LumpedPort, :LumpedPortData, :port_voltage, :port_current, :z_parameters)
+            @test Base.ispublic(FiniteElementMethod, name)
+        end
+    end
+end
+
 @testset "lumped port arguments" begin
     grid = generate_grid(Tetrahedron, (2, 2, 2))
-    @test_throws "must be positive" LumpedPort("bottom"; direction = (0, 1, 0), Z0 = 0)
+    # The reference impedance of a power wave is finite and positive, through either constructor.
+    for Z0 in (0, -50.0, Inf, -Inf, NaN)
+        @test_throws ArgumentError LumpedPort("bottom"; direction = (0, 1, 0), Z0)
+        @test_throws ArgumentError LumpedPort("bottom", Vec(0.0, 1.0, 0.0), Z0)
+    end
+    @test LumpedPort("bottom", Vec(0.0, 1.0, 0.0), 75).Z0 === 75.0
+    @test all(isfinite, lumped_S(plates(4.0), F3))
     @test_throws "not in the port plane" MaxwellModel(grid; ports = [LumpedPort("bottom"; direction = (0, 0, 1))])
     @test_throws "not a rectangle" MaxwellModel(grid; ports = [LumpedPort("bottom"; direction = (1, 1, 0))])
     # Parallel normals and a matching projected area, but two halves at different heights.
@@ -218,4 +259,34 @@ end
     @test_throws "no static" solve_sweep(model, [F3, 0.0])
     @test_throws "ω = 0 is not supported for lumped port" FiniteElementMethod.port_excitations(model, 0.0)
     @test_throws "ω = 0 is not supported for lumped port" FiniteElementMethod.s_parameters(model, 0.0, zeros(ComplexF64, ndofs(model.dh), 2))
+end
+
+@testset "lumped ports need finite positive frequencies" begin
+    # A passive lossy fill: its εr = ε' - iε'' holds for ω > 0, so a negative ω would give gain.
+    model = plates(4.0; materials = Dict("fill" => MaxwellMaterial(; eps_r = 2.2 - 0.3im)))
+    U = zeros(ComplexF64, ndofs(model.dh), 2)
+    calls = Ref(0)
+    counting(A, B, cache) = (calls[] += 1; FiniteElementMethod.umfpack_solver(A, B, cache))
+    for ω in (-F3, NaN, Inf, -Inf)
+        @test_throws "finite positive frequencies" solve_sweep(model, [F3, ω]; solver = counting)
+    end
+    @test calls[] == 0
+    @test_throws "is negative" FiniteElementMethod.port_excitations(model, -F3)
+    @test_throws "is negative" FiniteElementMethod.s_parameters(model, -F3, U)
+    for ω in (NaN, Inf, -Inf)
+        @test_throws "finite positive frequencies" FiniteElementMethod.port_excitations(model, ω)
+        @test_throws "finite positive frequencies" FiniteElementMethod.s_parameters(model, ω, U)
+    end
+    @test passive(lumped_S(model, F3))
+end
+
+@testset "mixed ports promote the frequency like the operator" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    ports = [WavePort("bottom"; a_direction = (1, 0, 0)), LumpedPort("top"; direction = (0, 1, 0))]
+    model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, eps0 = 1.0, mu0 = 1.0)
+    ω = Float16(300)  # ω^2 overflows in Float16
+    @test FiniteElementMethod.port_excitations(model, ω) == FiniteElementMethod.port_excitations(model, 300.0)
+    U = ones(ComplexF64, ndofs(model.dh), 2)
+    @test FiniteElementMethod.s_parameters(model, ω, U) == FiniteElementMethod.s_parameters(model, 300.0, U)
+    @test solve_sweep(model, [ω]).S == solve_sweep(model, [300.0]).S
 end

@@ -129,6 +129,49 @@ end
     @test adjoint_gradient(model, SLAB_F, u, 2 .* u, params; solver = (A, B, F) -> (F \ B, F), cache = F) ≈ grad
 end
 
+@testset "adjoint gradient of a lumped port voltage, set touching the sheets" begin
+    # A parallel-plate line filled with a lossy dielectric, a lumped port across the plates at each end.
+    grid = generate_grid(Tetrahedron, (2, 2, 5), Vec(0.0, 0.0, 0.0), Vec(10.0, 5.0, 20.0))
+    addcellset!(grid, "fill", x -> true)
+    ports = [LumpedPort(face; direction = (0, 1, 0)) for face in ("bottom", "top")]
+    material = MaxwellMaterial(; eps_r = 2.2 - 0.3im, mu_r = 1.3, sigma = 0.05)
+    build(m) = MaxwellModel(grid; materials = Dict("fill" => m), pec = ["front", "back"], ports, length_scale = 1.0e-3)
+    ω = 2π * 3.0e9
+    field(model) = solve_sweep(model, [ω]; fields = true).fields[1][:, 1]
+    J(model) = abs2(FiniteElementMethod.port_voltage(model, 1, field(model)))
+    model = build(material)
+    u = field(model)
+    data = model.ports[1]
+    dJ_du = 2 * FiniteElementMethod.port_voltage(model, 1, u) * model.length_scale / data.width .* data.profile
+    params = [(kind, "fill") for kind in SLAB_KINDS]
+    grad = adjoint_gradient(model, ω, u, dJ_du, params)
+    for (l, kind) in pairs(SLAB_KINDS)
+        δ = SLAB_STEPS[kind]
+        fd = (J(build(shifted(material, kind, δ))) - J(build(shifted(material, kind, -δ)))) / 2δ
+        @info "d|V1|²/d$kind" grad[l] fd
+        @test grad[l] ≈ fd rtol = 1.0e-6
+    end
+end
+
+@testset "mixed wave and lumped ports: the S-parameter sensitivities are wave-only" begin
+    grid = slab_grid(3.0)
+    ports = [WavePort("bottom"; a_direction = (1, 0, 0)), LumpedPort("top"; direction = (0, 1, 0))]
+    build(m) = MaxwellModel(grid; materials = Dict("slab" => m), pec = SLAB_WALLS, ports, length_scale = 1.0e-3)
+    material = MaxwellMaterial(; eps_r = 2.2)
+    model = build(material)
+    params = [(:eps_r, "slab")]
+    sweep = solve_sweep(model, [SLAB_F]; fields = true)
+    @test_throws "wave ports only" s_parameter_sensitivities(model, [SLAB_F], params)
+    @test_throws "wave ports only" s_parameter_sensitivities(model, sweep, params)
+    # The field functional stays available away from the wave port, and only there.
+    J(model) = sum(abs2, solve_sweep(model, [SLAB_F]; fields = true).fields[1][:, 1])
+    u = sweep.fields[1][:, 1]
+    grad = only(adjoint_gradient(model, SLAB_F, u, 2 .* u, params))
+    δ = SLAB_STEPS[:eps_r]
+    @test grad ≈ (J(build(shifted(material, :eps_r, δ))) - J(build(shifted(material, :eps_r, -δ)))) / 2δ rtol = 1.0e-6
+    @test_throws "touches wave port" adjoint_gradient(model, SLAB_F, u, 2 .* u, [(:eps_r, "lead")])
+end
+
 @testset "sensitivity inputs" begin
     grid = slab_grid(3.0)
     model = slab_model(grid, MaxwellMaterial(; eps_r = 2.2))
@@ -208,4 +251,14 @@ end
     for kind in SLAB_KINDS, term in FiniteElementMethod._parameter_terms(model, (kind, "slab"))
         @test isfinite(term.coefficient(0.0))
     end
+end
+
+@testset "the driven adjoint promotes the frequency like the operator" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 3), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 3.0))
+    addcellset!(grid, "core", x -> 1.0 - 1.0e-9 <= x[3] <= 2.0 + 1.0e-9; all = true)
+    model = MaxwellModel(grid; pec = SLAB_WALLS, eps0 = 1.0, mu0 = 1.0)
+    u = ones(ComplexF64, ndofs(model.dh))
+    params = [(kind, "core") for kind in SLAB_KINDS]
+    gradient(ω) = adjoint_gradient(model, ω, u, 2 .* u, params)
+    @test gradient(Float16(300)) == gradient(300.0)
 end
