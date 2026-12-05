@@ -80,6 +80,7 @@ end
     @test_throws "positive" CartesianPML("pml"; omega = 0.0)
     @test_throws "in (0, 1)" CartesianPML("pml"; omega = 1.0, R = 1.0)
     @test_throws "nonnegative" CartesianPML("pml"; omega = 1.0, order = -1)
+    @test_throws "finite" CartesianPML("pml"; omega = 1.0, order = Inf)
     @test_throws "at least one" CartesianPML(String[]; omega = 1.0)
     @test_throws "lo < hi" CartesianPML("pml"; omega = 1.0, box = ((0, 0, 0), (1, 0, 1)))
     grid() = (g = generate_grid(Tetrahedron, (2, 2, 4)); addcellset!(g, "pml", x -> x[3] >= 0.5 - 1.0e-9); g)
@@ -119,6 +120,10 @@ end
     )
     A, Aneg = maxwell_operator(model, 2.0), maxwell_operator(model, -2.0)
     @test norm(Aneg - conj(A)) / norm(A) < 1.0e-12
+    # A complex ω takes the branch of its real part.
+    @test maxwell_operator(model, 2.0 + 0.0im) == A
+    @test maxwell_operator(model, -2.0 + 0.0im) == Aneg
+    @test all(isfinite, nonzeros(maxwell_operator(model, 2.0 + 0.5im)))
 end
 
 @testset "equivalent descriptions of dielectric loss give the same PML operator at both signs of ω" begin

@@ -23,7 +23,7 @@ incidence in vacuum comes back from a PEC-backed layer with amplitude `R`. Edges
 multiply the stretchings of their faces.
 
 The stretching is frequency-independent (`α = σ/omega` frozen at the reference) and is conjugated for `ω < 0`, so
-that the operator satisfies `A(-ω) = conj(A(ω))`; the attenuation scales with `k`: at `ω` the round trip is `R^(k/k_ref)` (in a waveguide `R^(β/k_ref)`). Name the outer faces of the
+that the operator satisfies `A(-ω) = conj(A(ω))` (a complex `ω` takes the branch of `real(ω)`); the attenuation scales with `k`: at `ω` the round trip is `R^(k/k_ref)` (in a waveguide `R^(β/k_ref)`). Name the outer faces of the
 layer in `pec` to back it with a conductor. The layer must be filled with materials of positive real `eps_r` and positive
 `mu_r` (loss is allowed): for a negative-index filling the stretching would amplify the outgoing wave, so it is an
 `ArgumentError`. Wave ports and absorbing facet sets cannot touch layer cells.
@@ -40,7 +40,7 @@ function CartesianPML(cellsets; omega::Real, R::Real = 1.0e-6, order::Real = 2, 
     isempty(names) && throw(ArgumentError("CartesianPML needs at least one cell set"))
     omega > 0 || throw(ArgumentError("the PML reference angular frequency must be positive, got $omega"))
     0 < R < 1 || throw(ArgumentError("the PML reflection R must be in (0, 1), got $R"))
-    order >= 0 || throw(ArgumentError("the PML grading order must be nonnegative, got $order"))
+    isfinite(order) && order >= 0 || throw(ArgumentError("the PML grading order must be finite and nonnegative, got $order"))
     corners = box === nothing ? nothing : map(c -> Ferrite.Vec{3, Float64}(Tuple(c)), (box[1], box[2]))
     corners === nothing || all(corners[1] .< corners[2]) ||
         throw(ArgumentError("the PML box needs lo < hi in every coordinate, got $box"))
@@ -146,7 +146,7 @@ function _pml_terms(pml::CartesianPML, dh, cv, pattern, cell_materials, mu0, eps
     # For ω < 0 the stretching m = m_re + i m_im is conjugated (its imaginary blocks change sign) and the supplied
     # material is not, so that the layer still attenuates the outgoing wave and equivalent descriptions of loss agree:
     # -k2 ω² (er + i ei)(m_re + i s m_im) = -k2 ω² (er m_re + i s er m_im + i ei m_re - s ei m_im).
-    sgn(ω) = ω < 0 ? -1.0 : 1.0
+    sgn(ω) = real(ω) < 0 ? -1.0 : 1.0
     coefficients = (
         Returns(1.0 + 0.0im), ω -> im * sgn(ω), ω -> complex(-k2 * ω^2), ω -> -im * k2 * ω^2 * sgn(ω),
         ω -> -im * k2 * ω^2, ω -> complex(k2 * ω^2 * sgn(ω)), ω -> im * μL2 * ω, ω -> complex(-μL2 * ω * sgn(ω)),
