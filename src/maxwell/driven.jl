@@ -110,8 +110,10 @@ function field_values(sol::MaxwellSolution, points::AbstractVector{<:Ferrite.Vec
     grid = model.grid
     roundoff(x) = 64 * eps(float(eltype(x)))
     mesh_tol = max(1.0e-12, roundoff(Ferrite.get_node_coordinate(grid, 1)))
-    # The Float64 copy only seeds the search; each point is classified with its own coordinates.
-    ph = _locate(grid, Ferrite.Vec{3, Float64}.(points))
+    # The Float64 copy only seeds the search; each point is classified with its own coordinates. A copy that is not
+    # finite, which Ferrite's search rejects, is seeded at a node instead.
+    node = Ferrite.Vec{3, Float64}(Ferrite.get_node_coordinate(grid, 1))
+    ph = _locate(grid, map(p -> (q = Ferrite.Vec{3, Float64}(p); all(isfinite, q) ? q : node), points))
     box = _grid_box(grid)
     for (k, p) in pairs(points)
         tol = max(mesh_tol, roundoff(p))

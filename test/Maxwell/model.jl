@@ -338,7 +338,7 @@ end
     end
 end
 
-@testset "point evaluation within the tolerance of the grid's bounding box" begin
+@testset "point evaluation within the tolerance of the grid's bounding box, and of non-finite points" begin
     grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 0.0, 0.0), Vec(1.0, 1.0, 0.0), Vec(0.0, 0.0, 1.0)]))
     model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
     E0 = ComplexF64[1 + 0.2im, -2 + 0.3im, 3 - 0.4im]
@@ -347,6 +347,9 @@ end
     # Barycentric coordinates (-δ, 0.5 + 2δ, 0.5, -δ), within the tolerance 1e-12, with x beyond the box by 2δ.
     δ = 7.5e-13
     @test collect(field_values(sol, [Vec(1 + 2δ, 0.5, -δ)]).E[1]) ≈ E0 rtol = 1.0e-10
+    vals = field_values(sol, Vec{3}[Vec(0.5, 0.25, 0.25), Vec(NaN, 0.0, 0.0), Vec(0.0, Inf, 0.0), Vec{3, BigFloat}((big"1e400", 0, 0))])
+    @test collect(vals.E[1]) ≈ E0 rtol = 1.0e-10
+    @test all(k -> all(isnan, vals.E[k]) && all(isnan, vals.curlE[k]), 2:4)
 end
 
 @testset "PEC elimination keeps a nonzero diagonal when every diagonal entry of A(ω) is zero" begin
