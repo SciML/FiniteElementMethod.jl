@@ -410,3 +410,15 @@ end
     # 1 / (ωμ0) overflows at a subnormal ω.
     @test S11(wr90(5.0, 10.0; top = :pec), 1.0e-310) ≈ -1
 end
+
+@testset "wave ports promote the frequency like the operator" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    ports = [WavePort("bottom"; a_direction = (1, 0, 0)), WavePort("top"; a_direction = (1, 0, 0))]
+    model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, eps0 = 1.0, mu0 = 1.0)
+    ω = Float16(300)  # ω^2 overflows in Float16
+    @test FiniteElementMethod.propagation_constant(model, 1, ω) == FiniteElementMethod.propagation_constant(model, 1, 300.0)
+    @test FiniteElementMethod.port_excitations(model, ω) == FiniteElementMethod.port_excitations(model, 300.0)
+    U = ones(ComplexF64, ndofs(model.dh), 2)
+    @test FiniteElementMethod.s_parameters(model, ω, U) == FiniteElementMethod.s_parameters(model, 300.0, U)
+    @test solve_sweep(model, [ω]).S == solve_sweep(model, [300.0]).S
+end

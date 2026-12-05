@@ -252,3 +252,13 @@ end
         @test isfinite(term.coefficient(0.0))
     end
 end
+
+@testset "the driven adjoint promotes the frequency like the operator" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 3), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 3.0))
+    addcellset!(grid, "core", x -> 1.0 - 1.0e-9 <= x[3] <= 2.0 + 1.0e-9; all = true)
+    model = MaxwellModel(grid; pec = SLAB_WALLS, eps0 = 1.0, mu0 = 1.0)
+    u = ones(ComplexF64, ndofs(model.dh))
+    params = [(kind, "core") for kind in SLAB_KINDS]
+    gradient(ω) = adjoint_gradient(model, ω, u, 2 .* u, params)
+    @test gradient(Float16(300)) == gradient(300.0)
+end

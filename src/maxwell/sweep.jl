@@ -42,7 +42,7 @@ before any solve.
 """
 function solve_sweep(model::MaxwellModel, omegas; fields::Bool = false, solver = umfpack_solver)
     isempty(model.ports) && throw(ArgumentError("the model has no ports"))
-    omegas = float.(collect(omegas))
+    omegas = _frequency.(collect(omegas))
     bad = findfirst(ω -> !(isfinite(ω) && ω > 0), omegas)
     if bad !== nothing
         ω = omegas[bad]

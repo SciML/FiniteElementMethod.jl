@@ -267,7 +267,7 @@ The TE10 propagation constant `β` (rad/m) of wave port number `port` of `model`
 Below cutoff `β = -iα` with `α > 0`, so the mode `exp(-iβζ)` decays away from the port.
 """
 propagation_constant(model, port::Integer, ω::Real) =
-    _propagation_constant(_wave(model, port), model.mu0 * model.eps0, float(ω))
+    _propagation_constant(_wave(model, port), model.mu0 * model.eps0, _frequency(ω))
 
 """
     cutoff_frequency(model::MaxwellModel, port)
@@ -309,7 +309,7 @@ function _check_not_at_cutoff(model, ω)
         ω < 0 && throw(
             ArgumentError("ω = $ω is negative: port $j needs a positive frequency, since the port and material laws are those of ω > 0 and a real system has S(-ω) = conj(S(ω))")
         )
-        data isa WavePortData && iszero(_propagation_constant(data, model.mu0 * model.eps0, float(ω))) && throw(
+        data isa WavePortData && iszero(_propagation_constant(data, model.mu0 * model.eps0, _frequency(ω))) && throw(
             ArgumentError("ω = $ω is exactly the TE10 cutoff of wave port $j, where its wave impedance is infinite and its S-parameters are undefined; use a nearby frequency")
         )
     end
@@ -329,7 +329,7 @@ function port_excitations(model, ω::Real)
     B = zeros(ComplexF64, Ferrite.ndofs(model.dh), length(model.ports))
     _check_not_at_cutoff(model, ω)
     for (j, data) in pairs(model.ports)
-        B[:, j] .= _excitation_scale(model, data, float(ω)) .* data.profile
+        B[:, j] .= _excitation_scale(model, data, _frequency(ω)) .* data.profile
     end
     return B
 end
@@ -367,7 +367,7 @@ The wave coefficients are power waves for propagating ports only; below cutoff t
 coefficients (see [`WavePort`](@ref)). A zero, negative or nonfinite `ω` is an `ArgumentError` for either kind of port.
 """
 function s_parameters(model, ω::Real, U::AbstractMatrix)
-    ω = float(ω)
+    ω = _frequency(ω)
     _check_not_at_cutoff(model, ω)
     ports = model.ports
     np = length(ports)
