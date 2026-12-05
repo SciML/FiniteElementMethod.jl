@@ -193,7 +193,7 @@ The solve is `solver(A, B, cache)` on the constrained `A(ω)`; to reuse an exist
 function adjoint_gradient(model::MaxwellModel, ω::Real, u::AbstractVector, dJ_du::AbstractVector, params; solver = umfpack_solver, cache = nothing)
     _check_symmetric(model)
     terms = [_parameter_terms(model, param) for param in _normalise_params(params)]
-    ω = float(ω)
+    ω = _frequency(ω)
     A = maxwell_operator(model, ω)
     Ferrite.apply!(A, model.ch)
     rhs = conj.(ComplexF64.(dJ_du))

@@ -40,7 +40,7 @@ frequency). An empty `omegas` gives an empty sweep.
 """
 function solve_sweep(model::MaxwellModel, omegas; fields::Bool = false, solver = umfpack_solver)
     isempty(model.ports) && throw(ArgumentError("the model has no wave ports"))
-    omegas = float.(collect(omegas))
+    omegas = _frequency.(collect(omegas))
     bad = findfirst(ω -> !(isfinite(ω) && ω > 0), omegas)
     bad === nothing || throw(ArgumentError("wave ports need finite positive frequencies, got ω = $(omegas[bad])"))
     np = length(model.ports)
