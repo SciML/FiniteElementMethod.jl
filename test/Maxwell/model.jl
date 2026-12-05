@@ -354,6 +354,17 @@ end
     @test all(k -> all(isnan, vals.E[k]) && all(isnan, vals.curlE[k]), 2:5)
 end
 
+@testset "point evaluation applies the tolerance to the exact barycentric coordinate of a sliver" begin
+    # Float64 rounds the least barycentric coordinate of the point, about -1.91e-6, to zero.
+    grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 0.0), Vec(1.0, 1.0 + 2.0^-40, 0.0), Vec(0.0, 0.0, 1.1)]))
+    model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
+    sol = MaxwellSolution(model, 1.0, ones(ComplexF64, Ferrite.ndofs(model.dh)))
+    x = 0.0146484375
+    vals = field_values(sol, [Vec(x, prevfloat(x), 0.275), Vec(0.25, 0.25 + 2.0^-43, 0.25)])
+    @test all(isnan, vals.E[1]) && all(isnan, vals.curlE[1])
+    @test all(isfinite, vals.E[2])
+end
+
 @testset "point evaluation keeps the reference coordinates of a point Float64 rounds" begin
     # A unit tetrahedron at x = 2^52, where Float64 rounds x to integers, and at the origin, with the same edge dofs.
     O = 2^52

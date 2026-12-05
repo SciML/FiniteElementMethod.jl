@@ -165,7 +165,7 @@ function _tet_coords(grid, cell, p)
     bounds = (_perm3(r2, r3, r4), _perm3(r, b, c), _perm3(a, r, c), _perm3(a, b, r)) .* (4 * eps(T))
     s = sign(volume)
     outside = exact && any(s .* volumes .< .-bounds)
-    inside = !outside && (exact && all(s .* volumes .> bounds) || _exact_contains(x, p)::Bool)
+    inside = !outside && (exact && all(s .* volumes .> bounds) || (_exact_least_barycentric(x, p) >= 0)::Bool)
     return ξ, λ, inside
 end
 _exact_offset(p, x, T) = Ferrite.Vec{3, T}(ntuple(i -> T(Rational{BigInt}(p[i]) - Rational{BigInt}(x[i])), 3))
@@ -173,16 +173,17 @@ _det3(a, b, c) = a[1] * (b[2] * c[3] - b[3] * c[2]) - a[2] * (b[1] * c[3] - b[3]
 _perm3(a, b, c) = abs(a[1]) * (abs(b[2] * c[3]) + abs(b[3] * c[2])) + abs(a[2]) * (abs(b[1] * c[3]) + abs(b[3] * c[1])) +
     abs(a[3]) * (abs(b[1] * c[2]) + abs(b[2] * c[1]))
 
-# Whether the closed tetrahedron with vertices `x` contains `p`, in exact rational arithmetic on the binary
-# coordinates (which `Rational{BigInt}` represents exactly).
-function _exact_contains(x, p)
-    all(isfinite, p) || return false
+# The least barycentric coordinate of `p` in the tetrahedron with vertices `x`, in exact rational arithmetic on the
+# binary coordinates (which `Rational{BigInt}` represents exactly); -∞ for a non-finite point or a flat tetrahedron.
+function _exact_least_barycentric(x, p)
+    outside = -one(BigInt) // 0
+    all(isfinite, p) || return outside
     v = map(xi -> Rational{BigInt}.(Tuple(xi)), x)
     q = Rational{BigInt}.(Tuple(p))
     d(i, j, k, l) = _det3(j .- i, k .- i, l .- i)
-    s = sign(d(v...))
-    s == 0 && return false
-    return all(>=(0), s .* (d(q, v[2], v[3], v[4]), d(v[1], q, v[3], v[4]), d(v[1], v[2], q, v[4]), d(v[1], v[2], v[3], q)))
+    volume = d(v...)
+    volume == 0 && return outside
+    return minimum((d(q, v[2], v[3], v[4]), d(v[1], q, v[3], v[4]), d(v[1], v[2], q, v[4]), d(v[1], v[2], v[3], q))) / volume
 end
 
 # The bounding box of the grid nodes, and whether `p` is in it widened by the relative roundoff `tol`. A point whose
@@ -214,5 +215,8 @@ function _containing_tet(grid, p, tol)
         λ > best_λ && ((best, best_ξ, best_λ) = (cell, ξ, λ))
     end
     best_λ >= -tol || return nothing, zero(p)
+    # A floating-point λ can round across -tol (on a sliver, by far more than tol), so the tolerance is applied exactly.
+    nodes = map(n -> Ferrite.get_node_coordinate(grid, n), Ferrite.getcells(grid, best).nodes)
+    (_exact_least_barycentric(nodes, p) >= -tol)::Bool || return nothing, zero(p)
     return best, best_ξ
 end
