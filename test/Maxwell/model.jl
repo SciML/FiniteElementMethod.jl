@@ -401,6 +401,9 @@ end
     u = prob.A \ prob.b
     @test all(iszero, u[pec])
     @test A[free, free] * u[free] ≈ FiniteElementMethod.maxwell_rhs(model, 2.0, J)[free]
+    # The explicit-load overload keeps the same nonzero diagonal.
+    loaded = driven_problem(model, 2.0; load = FiniteElementMethod.maxwell_rhs(model, 2.0, J))
+    @test loaded.A == prob.A
 end
 
 @testset "point evaluation finds points the nearest-node search misses" begin
