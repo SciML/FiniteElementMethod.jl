@@ -69,6 +69,35 @@ or a non-positive `mu_r` at a port is rejected, because the power-wave normalisa
 impedance and the outward power of the TE10 mode is `Re(β/μr) > 0` only for positive `μr` and `εr`. Put loss behind the port, not in its face, and a
 facet cannot belong to two ports or to both a port and an `absorbing` set.
 
+## Lumped ports
+
+A [`LumpedPort`](@ref) is a rectangular facet sheet bridging a gap between two conductors, of length `l`
+along `direction` and width `w` across it, on the boundary or inside the mesh. It carries a uniform sheet
+current `I/w` along `direction`; its voltage is the sheet average of the line integral of `E` across the gap,
+`V = (1/w) ∮ E⋅l̂ dS`. Every port is loaded by its reference impedance `Z0`, which adds
+`iωμ0 L/(w² Z0) g gᵀ` (`gᵢ = ∮ l̂⋅Nᵢ dS`) to the operator, and the driven port adds a 1 A current source in
+parallel, so `Sᵢⱼ = 2Vᵢ/sqrt(Z0ᵢZ0ⱼ) - δᵢⱼ`. Because the load, the source and the voltage use the same `g`,
+these circuit identities hold exactly for the discrete system. A lossless structure gives a unitary `S` when
+every port is a lumped port or a propagating wave port.
+`Z0` must be finite and positive. Sweeps, [`FiniteElementMethod.port_excitations`](@ref) and
+[`FiniteElementMethod.s_parameters`](@ref) need finite positive frequencies for every port: `εr = ε' - iε''` with
+`ε'' ≥ 0` describes a passive material for `ω > 0` only, and a real system has `S(-ω) = conj(S(ω))`.
+Wave and lumped ports can share one model and one sweep; lumped ports and propagating wave ports are
+normalised to power waves.
+
+```julia
+using FiniteElementMethod, Ferrite
+# A parallel-plate line (PEC plates at y = 0 and y = 5 mm, open sides) with a 50 Ω port at each end.
+grid = generate_grid(Tetrahedron, (2, 2, 20), Vec(0.0, 0.0, 0.0), Vec(10.0, 5.0, 20.0))
+ports = [LumpedPort("bottom"; direction = (0, 1, 0)), LumpedPort("top"; direction = (0, 1, 0))]
+model = MaxwellModel(grid; pec = ["front", "back"], ports, length_scale = 1.0e-3)
+S = solve_sweep(model, [2π * 3.0e9]).S[:, :, 1]  # S11 ≈ 0.846 + 0.136i, S21 ≈ 0.082 - 0.508i
+Z = FiniteElementMethod.z_parameters(model, S)
+```
+
+The port couples all its edge dofs to each other, which widens the sparsity pattern, so keep the sheet a
+few elements across.
+
 ```@docs
 MaxwellModel
 MaxwellMaterial
@@ -83,6 +112,11 @@ FiniteElementMethod.maxwell_rhs
 FiniteElementMethod.add_term!
 WavePort
 FiniteElementMethod.WavePortData
+LumpedPort
+FiniteElementMethod.LumpedPortData
+FiniteElementMethod.port_voltage
+FiniteElementMethod.port_current
+FiniteElementMethod.z_parameters
 solve_sweep
 MaxwellSweep
 FiniteElementMethod.umfpack_solver
@@ -98,7 +132,8 @@ FiniteElementMethod.C0
 
 ## Material sensitivities
 
-[`s_parameter_sensitivities`](@ref) returns the derivatives of the wave-port S-parameters with respect to
+[`s_parameter_sensitivities`](@ref) returns the derivatives of the S-parameters of a model with wave ports
+only (a lumped port is an `ArgumentError`) with respect to
 material parameters of named cell sets: `:eps_r` (the real part of `εr`), `:eps_r_imag` (its imaginary
 part), `:mu_r` and `:sigma`, each shifting that parameter on every cell of the set. They are the exact
 derivatives of the discrete S-parameters, by the discrete adjoint: the system matrix is complex symmetric,
@@ -118,7 +153,8 @@ sens.dS[1, 1, 1, 1]  # dS11/dεr at 10 GHz
 ```
 
 For a real objective such as `|S11|²`, the gradient is `2 Re(conj(S11) dS11/dp)`. Other real functionals
-`J(u)` of the field take one adjoint solve with [`adjoint_gradient`](@ref).
+`J(u)` of the field take one adjoint solve with [`adjoint_gradient`](@ref), which also serves lumped and mixed
+models: a parameter set may touch a lumped port, but not a wave port.
 
 ```@docs
 s_parameter_sensitivities
