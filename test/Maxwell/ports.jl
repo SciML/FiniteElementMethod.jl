@@ -373,6 +373,48 @@ end
     @test isempty(sweep.omegas) && size(sweep.S) == (2, 2, 0) && isempty(sweep.fields)
 end
 
+@testset "sweep keeps an independent field per frequency, even from a solver that reuses its output" begin
+    model = wr90(5.0, 10.0)
+    ωs = F10 .* [0.9, 1.1]
+    reused = Matrix{ComplexF64}(undef, 0, 0)
+    function one_buffer_solver(A, B, cache)
+        U, cache = FiniteElementMethod.umfpack_solver(A, B, cache)
+        size(reused) == size(U) || (reused = similar(U))
+        copyto!(reused, U)
+        return reused, cache
+    end
+    sweep = solve_sweep(model, ωs; fields = true, solver = one_buffer_solver)
+    fresh = [solve_sweep(model, [ω]; fields = true).fields[1] for ω in ωs]
+    @test sweep.fields[1] !== sweep.fields[2]
+    @test sweep.fields[1] ≈ fresh[1] && sweep.fields[2] ≈ fresh[2]
+end
+
+@testset "lossy port materials are rejected" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    addcellset!(grid, "lossy", x -> x[3] >= 0.0)
+    walls = ["left", "right", "front", "back"]
+    @test_throws "lossy" MaxwellModel(
+        grid; pec = walls, eps0 = 1.0, mu0 = 1.0, materials = Dict("lossy" => MaxwellMaterial(; eps_r = 1 - 2im)),
+        ports = [WavePort("bottom"; a_direction = (1, 0, 0))]
+    )
+end
+
+@testset "a facet cannot carry two absorbing or wave port conditions" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    addfacetset!(grid, "bottom_alias", x -> x[3] ≈ 0.0)
+    walls = ["left", "right", "front", "back"]
+    for name in ("bottom", "bottom_alias")
+        @test_throws "share facets" MaxwellModel(
+            grid; pec = walls, eps0 = 1.0, mu0 = 1.0, absorbing = [name],
+            ports = [WavePort("bottom"; a_direction = (1, 0, 0))]
+        )
+    end
+    @test_throws "share facets" MaxwellModel(
+        grid; pec = walls, eps0 = 1.0, mu0 = 1.0,
+        ports = [WavePort("bottom"; a_direction = (1, 0, 0)), WavePort("bottom_alias"; a_direction = (1, 0, 0))]
+    )
+end
+
 @testset "wave ports promote the frequency like the operator" begin
     grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
     ports = [WavePort("bottom"; a_direction = (1, 0, 0)), WavePort("top"; a_direction = (1, 0, 0))]

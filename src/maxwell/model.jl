@@ -72,8 +72,9 @@ sparse blocks on one sparsity pattern, each with a complex coefficient that is a
 mesh (so `Im(εr) = -ε''` gives the `+iω²μ0ε0L² ε''` loss term). The absorbing boundary adds
 `+i k0 L ∮ sqrt(εc/μr) (n × Nᵢ)⋅(n × Nⱼ) dS` (`k0 = ω sqrt(μ0 ε0)`, material of the adjacent cell) and each
 wave port `+i (β(ω)/μr) L p pᵀ / norm`, the rank-one term of the TE10 projection of its face (see [`WavePort`](@ref) and
-[`FiniteElementMethod.WavePortData`](@ref)), whose dof pairs widen the cell-based sparsity pattern. The volume
-operator is complex symmetric, not Hermitian; additional terms preserve symmetry when their blocks are symmetric.
+[`FiniteElementMethod.WavePortData`](@ref)), whose dof pairs widen the cell-based sparsity pattern. These blocks are
+symmetric: `A` is complex symmetric, not Hermitian, and terms added later preserve symmetry when their blocks are
+symmetric.
 
 Fields: `grid`, `dh`, `ch` (zero `AffineConstraint`s on the PEC edge dofs), `cellvalues`, `materials` (one
 per cell), `pec`, `eps0`, `mu0`, `length_scale`, `blocks` (the volume blocks `curlcurl`, `eps_real`,
@@ -135,7 +136,6 @@ function MaxwellModel(
         MaxwellTerm(blocks.eps_imag, ω -> -im * k2 * ω^2),
         MaxwellTerm(blocks.sigma, ω -> im * mu0 * L2 * ω),
     ]
-    L = float(length_scale)
     isempty(absorbing) || append!(terms, _absorbing_terms(dh, blocks.curlcurl, absorbing, cell_materials, mu0, eps0, L))
     port_data = WavePortData[_wave_port(port, dh, blocks.curlcurl, cell_materials, L, ch.prescribed_dofs) for port in ports]
     append!(terms, [_port_term(data, mu0 * eps0, L) for data in port_data])
@@ -257,8 +257,8 @@ _same_pattern(A, B) = A.colptr == B.colptr && rowvals(A) == rowvals(B)
 
 Append the term `coefficient(ω) * block` to the system matrix of `model`. `block` must have the sparsity
 pattern of `model.blocks`, which a wave port widens beyond that of `Ferrite.allocate_matrix(model.dh)`: make it as a copy
-of `model.blocks.curlcurl` with its values zeroed, or with `tangential_mass` for a boundary term. It need not be
-symmetric, and the system matrix stays complex symmetric only if it is. `coefficient` receives `ω` promoted to
+of `model.blocks.curlcurl` with its values zeroed, or with `tangential_mass` for a boundary term. The block need not
+be symmetric, and the system matrix stays complex symmetric only if it is. `coefficient` receives `ω` promoted to
 at least `Float64`.
 """
 function add_term!(model::MaxwellModel, block::SparseMatrixCSC{Float64, Int}, coefficient)
