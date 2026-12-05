@@ -97,28 +97,31 @@ end
 """
     field_values(sol::MaxwellSolution, points)
 
-`(; E, curlE)` at the mesh-coordinate `points` (`Vec{3}`s): vectors of `Vec{3, ComplexF64}`, with `curlE` in
-SI units (per metre, not per mesh unit). Each point is evaluated in the tetrahedron that contains it most deeply,
-which may miss it by a barycentric roundoff of `max(1e-12, 64 eps(T))` with `T` the coarsest of that point's and the
-mesh coordinate types, independently for each point; points outside the mesh get `NaN`s. A point on a facet shared by
-two cells takes the trace of one of them, so a normal component that jumps there has either one-sided value.
+`(; E, curlE)` at the mesh-coordinate `points` (`Vec{3}`s of any real type): vectors of `Vec{3, ComplexF64}`, with
+`curlE` in SI units (per metre, not per mesh unit). Each point is evaluated in a tetrahedron that contains it, decided
+exactly from the point's own coordinates, so a point on either side of a facet shared by two cells takes that side's
+trace however close it is; a point on the facet takes the trace of one of them. A point that no cell contains is
+evaluated in the cell it misses by the least, if that is within a barycentric roundoff of `max(1e-12, 64 eps(T))`
+with `T` the coarsest of that point's and the mesh coordinate types, independently for each point; other points get
+`NaN`s.
 """
 function field_values(sol::MaxwellSolution, points::AbstractVector{<:Ferrite.Vec{3}})
     (; model, u) = sol
     grid = model.grid
     roundoff(x) = 64 * eps(float(eltype(x)))
     mesh_tol = max(1.0e-12, roundoff(Ferrite.get_node_coordinate(grid, 1)))
-    pts = Ferrite.Vec{3, Float64}.(points)
-    ph = _locate(grid, pts)
+    # The Float64 copy only seeds the search; each point is classified with its own coordinates.
+    ph = _locate(grid, Ferrite.Vec{3, Float64}.(points))
     box = _grid_box(grid)
-    for (k, p) in pairs(pts)
-        tol = max(mesh_tol, roundoff(points[k]))
+    for (k, p) in pairs(points)
+        tol = max(mesh_tol, roundoff(p))
         cell = ph.cells[k]
-        ξ = cell === nothing ? nothing : _tet_coords(grid, cell, p)
-        if ξ === nothing || _barycentric_min(ξ) < 0
+        ξ, _, inside = cell === nothing ? (zero(p), -Inf, false) : _tet_coords(grid, cell, p)
+        if !inside
             cell, ξ = _in_box(box, p, tol) ? _containing_tet(grid, p, tol) : (nothing, zero(p))
         end
-        ph.cells[k], ph.local_coords[k] = cell, ξ
+        # Narrowed to Float64 for Ferrite only once the cell is chosen.
+        ph.cells[k], ph.local_coords[k] = cell, Ferrite.Vec{3, Float64}(ξ)
     end
     pv = Ferrite.PointValues(_NEDELEC)
     nan = Ferrite.Vec{3, ComplexF64}((NaN, NaN, NaN))
@@ -136,21 +139,44 @@ end
 
 # Ferrite's point search accepts a cell that misses the point by up to its own tolerance (an absolute residual, so on
 # a small cell even its initial guess), which picks the wrong side of a normal jump near a facet or a cell beside the
-# point. The Maxwell point evaluation computes the reference coordinates of its linear tetrahedra exactly instead.
+# point. The Maxwell point evaluation decides exactly whether each of its linear tetrahedra contains the point instead.
 
-# The least barycentric coordinate of the reference point `ξ` of a tetrahedron: negative outside.
-_barycentric_min(ξ) = min(1 - sum(ξ), minimum(ξ))
-
-# The reference coordinates of `p` in the linear tetrahedron `cell`: the inverse of its affine map, by Cramer's rule,
-# in at least Float64 so that the edges of a coarser mesh are not rounded before the point is compared with them.
+# The reference coordinates `ξ` of `p` in the linear tetrahedron `cell`, its least barycentric coordinate `λ` (negative
+# outside) and whether the closed cell contains `p`. The barycentric coordinates are signed volumes over the cell's
+# volume, by Cramer's rule in at least Float64 so that the edges of a coarser mesh are not rounded before the point is
+# compared with them. A volume whose sign its rounding error bound leaves open is decided exactly.
 function _tet_coords(grid, cell, p)
     T = promote_type(Float64, eltype(p), eltype(Ferrite.get_node_coordinate(grid, 1)))
-    x1, x2, x3, x4 = map(n -> Ferrite.Vec{3, T}(Ferrite.get_node_coordinate(grid, n)), Ferrite.getcells(grid, cell).nodes)
-    a, b, c = x2 - x1, x3 - x1, x4 - x1
-    r = p - x1
-    return Ferrite.Vec(_det3(r, b, c), _det3(a, r, c), _det3(a, b, r)) / _det3(a, b, c)
+    x = map(n -> Ferrite.Vec{3, T}(Ferrite.get_node_coordinate(grid, n)), Ferrite.getcells(grid, cell).nodes)
+    q = Ferrite.Vec{3, T}(p)
+    a, b, c, r = x[2] - x[1], x[3] - x[1], x[4] - x[1], q - x[1]
+    volume = _det3(a, b, c)
+    volumes = (_det3(x[2] - q, x[3] - q, x[4] - q), _det3(r, b, c), _det3(a, r, c), _det3(a, b, r))
+    ξ = Ferrite.Vec(volumes[2], volumes[3], volumes[4]) / volume
+    λ = minimum(volumes) / volume
+    # Shewchuk's bound on the rounding error of such a determinant of rounded differences is (7 + 56ϵ)ϵ times its
+    # permanent, with ϵ = eps(T) / 2.
+    bounds = (_perm3(x[2] - q, x[3] - q, x[4] - q), _perm3(r, b, c), _perm3(a, r, c), _perm3(a, b, r)) .* (4 * eps(T))
+    s = sign(volume)
+    outside = any(s .* volumes .< .-bounds)
+    inside = !outside && (all(s .* volumes .> bounds) || _exact_contains(x, p)::Bool)
+    return ξ, λ, inside
 end
 _det3(a, b, c) = a[1] * (b[2] * c[3] - b[3] * c[2]) - a[2] * (b[1] * c[3] - b[3] * c[1]) + a[3] * (b[1] * c[2] - b[2] * c[1])
+_perm3(a, b, c) = abs(a[1]) * (abs(b[2] * c[3]) + abs(b[3] * c[2])) + abs(a[2]) * (abs(b[1] * c[3]) + abs(b[3] * c[1])) +
+    abs(a[3]) * (abs(b[1] * c[2]) + abs(b[2] * c[1]))
+
+# Whether the closed tetrahedron with vertices `x` contains `p`, in exact rational arithmetic on the binary
+# coordinates (which `Rational{BigInt}` represents exactly).
+function _exact_contains(x, p)
+    all(isfinite, p) || return false
+    v = map(xi -> Rational{BigInt}.(Tuple(xi)), x)
+    q = Rational{BigInt}.(Tuple(p))
+    d(i, j, k, l) = _det3(j .- i, k .- i, l .- i)
+    s = sign(d(v...))
+    s == 0 && return false
+    return all(>=(0), s .* (d(q, v[2], v[3], v[4]), d(v[1], q, v[3], v[4]), d(v[1], v[2], q, v[4]), d(v[1], v[2], v[3], q)))
+end
 
 # The bounding box of the grid nodes, and whether `p` is in it widened by the relative roundoff `tol`.
 function _grid_box(grid)
@@ -166,13 +192,13 @@ function _in_box((lo, hi), p, tol)
     return all(lo .- slack .<= Tuple(p) .<= hi .+ slack)
 end
 
-# The cell of the tetrahedral `grid` that contains `p` most deeply (largest least barycentric coordinate) and the
-# reference coordinates of `p` in it; `nothing` if every cell misses `p` by more than `tol`.
+# A cell of the tetrahedral `grid` that contains `p`, or else the cell `p` misses by the least (largest least barycentric
+# coordinate) if that is by no more than `tol`, and the reference coordinates of `p` in it; `nothing` otherwise.
 function _containing_tet(grid, p, tol)
     best, best_ξ, best_λ = nothing, zero(p), -Inf
     for cell in 1:Ferrite.getncells(grid)
-        ξ = _tet_coords(grid, cell, p)
-        λ = _barycentric_min(ξ)
+        ξ, λ, inside = _tet_coords(grid, cell, p)
+        inside && return cell, ξ
         λ > best_λ && ((best, best_ξ, best_λ) = (cell, ξ, λ))
     end
     best_λ >= -tol || return nothing, zero(p)

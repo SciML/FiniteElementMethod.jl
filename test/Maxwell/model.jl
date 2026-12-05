@@ -300,6 +300,35 @@ end
     @test collect(vals.E[3]) ≈ -2 .* normal rtol = 1.0e-8
 end
 
+@testset "point evaluation takes the containing side of a facet within Float64 roundoff of the point" begin
+    # Two tetrahedra on either side of the facet n ⋅ x = 1, with the normal field n below it and -2n above: the edge
+    # space holds the jump exactly. Each point lies strictly on one side, closer to the facet than a Float64
+    # barycentric coordinate resolves.
+    function jump_solution(facet, below, above, n, order)
+        cells = Tetrahedron.([(1, 3, 2, 4), (1, 2, 3, 5)])
+        model = MaxwellModel(Grid(cells[order], Node.([facet..., below, above])); eps0 = 1.0, mu0 = 1.0)
+        E(x) = dot(x, n) < 1 ? n : -2 .* n
+        u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E(x))
+        return MaxwellSolution(model, 1.0, u)
+    end
+    for order in ([1, 2], [2, 1])
+        n = [1.0, 1.0, 1.0]
+        sol = jump_solution(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), n, order)
+        vals = field_values(sol, [Vec(prevfloat(0.125), 0.375, 0.5), Vec(nextfloat(0.125), 0.375, 0.5)])
+        @test collect(vals.E[1]) ≈ n rtol = 1.0e-10
+        @test collect(vals.E[2]) ≈ -2 .* n rtol = 1.0e-10
+        n = [0.0, 0.0, 1.0]
+        sol = jump_solution(((0.0, 0.0, 1.0), (1.0, 0.0, 1.0), (0.0, 1.0, 1.0)), (0.0, 0.0, 0.0), (0.0, 0.0, 2.0), n, order)
+        vals = field_values(sol, [Vec{3, BigFloat}((0.25, 0.25, 1 - big"1e-18")), Vec{3, BigFloat}((0.25, 0.25, 1 + big"1e-18"))])
+        @test collect(vals.E[1]) ≈ n atol = 1.0e-10
+        @test collect(vals.E[2]) ≈ -2 .* n atol = 1.0e-10
+        # On the facet either trace; outside both cells by less than the tolerance, the cell it misses by the least.
+        Ez = real(field_values(sol, [Vec(0.25, 0.25, 1.0)]).E[1][3])
+        @test isapprox(Ez, 1; rtol = 1.0e-10) || isapprox(Ez, -2; rtol = 1.0e-10)
+        @test collect(field_values(sol, [Vec(-1.0e-14, 0.5, 0.75)]).E[1]) ≈ n atol = 1.0e-10
+    end
+end
+
 @testset "PEC elimination keeps a nonzero diagonal when every diagonal entry of A(ω) is zero" begin
     model = MaxwellModel(generate_grid(Tetrahedron, (1, 1, 1)); pec = ["left"], eps0 = 1.0, mu0 = 1.0)
     A0 = maxwell_operator(model, 2.0)
