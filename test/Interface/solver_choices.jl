@@ -28,10 +28,10 @@ parabola_problem() = heat_problem((t_, x_) -> x_^2 + 2t_, x_ -> x_^2)
 # BCs:    u(t, 0) = u(t, 1) = 1 (constant Dirichlet); IC u(0, x) = 1 + sin(pi x)
 # Exact:  u = 1 + exp(-pi^2 t) sin(pi x)
 # Shows:  every DAE solver reaches the same spatial error (set by the mesh, not the solver) from one problem.
-@testset "the DAE solver $name solves the heat equation to the spatial error of the mesh" for (name, alg) in (
-        ("DFBDF", DFBDF()), ("DABDF2", DABDF2()), ("DImplicitEuler", DImplicitEuler()),
-        ("DFBDF of order 2", DFBDF(max_order = Val(2))),
-    )
+dae_solvers = Any[("DFBDF", DFBDF()), ("DImplicitEuler", DImplicitEuler()), ("DFBDF of order 2", DFBDF(max_order = Val(2)))]
+# DABDF2 returns `Unstable` on this problem below OrdinaryDiffEqBDF 2.4.1, which the package's compat still admits.
+pkgversion(OrdinaryDiffEqBDF) >= v"2.4.1" && push!(dae_solvers, ("DABDF2", DABDF2()))
+@testset "the DAE solver $name solves the heat equation to the spatial error of the mesh" for (name, alg) in dae_solvers
     sol = solve(eigenmode_problem(), alg; abstol = 1.0e-10, reltol = 1.0e-10)
     @test sol.retcode == SciMLBase.ReturnCode.Success
     @test l2_error(sol, u(t, x), eigenmode, 0.1, sample_points(100)) < 2.0e-4

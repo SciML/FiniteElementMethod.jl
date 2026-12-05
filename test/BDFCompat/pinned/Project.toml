@@ -1,0 +1,16 @@
+[deps]
+DomainSets = "5b8099bc-c8ec-5219-889f-1d9e522a28bf"
+Ferrite = "c061ca5d-56c9-439f-9c0e-210fe06d3992"
+FiniteElementMethod = "e08948db-0ae8-498a-9b98-73fc7f237ce3"
+ModelingToolkit = "961ee093-0014-501f-94e3-6117800e7a78"
+OrdinaryDiffEqBDF = "6ad6398a-0878-4a85-9266-38940aa047c8"
+SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[compat]
+DomainSets = "0.7, 0.8"
+Ferrite = "1.7"
+ModelingToolkit = "11.34"
+OrdinaryDiffEqBDF = "=2.4.0"
+SciMLBase = "3.58"
+Test = "1"
