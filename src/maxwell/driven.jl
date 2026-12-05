@@ -110,18 +110,17 @@ function field_values(sol::MaxwellSolution, points::AbstractVector{<:Ferrite.Vec
     grid = model.grid
     roundoff(x) = 64 * eps(float(eltype(x)))
     mesh_tol = max(1.0e-12, roundoff(Ferrite.get_node_coordinate(grid, 1)))
-    # The Float64 copy only seeds the search; each point is classified with its own coordinates. A copy that is not
-    # finite, which Ferrite's search rejects, is seeded at a node instead.
-    node = Ferrite.Vec{3, Float64}(Ferrite.get_node_coordinate(grid, 1))
-    ph = _locate(grid, map(p -> (q = Ferrite.Vec{3, Float64}(p); all(isfinite, q) ? q : node), points))
+    tol(p) = max(mesh_tol, roundoff(p))
+    # The Float64 copy only seeds the search; each point is classified with its own coordinates. A point outside the
+    # widened bounding box, where Ferrite's search may overflow or reject a non-finite copy, is seeded at a node instead.
     box = _grid_box(grid)
+    node = Ferrite.Vec{3, Float64}(Ferrite.get_node_coordinate(grid, 1))
+    ph = _locate(grid, map(p -> _in_box(box, p, tol(p)) ? Ferrite.Vec{3, Float64}(p) : node, points))
     for (k, p) in pairs(points)
-        tol = max(mesh_tol, roundoff(p))
+        _in_box(box, p, tol(p)) || ((ph.cells[k], ph.local_coords[k]) = (nothing, zero(node)); continue)
         cell = ph.cells[k]
         ξ, _, inside = cell === nothing ? (zero(p), -Inf, false) : _tet_coords(grid, cell, p)
-        if !inside
-            cell, ξ = _in_box(box, p, tol) ? _containing_tet(grid, p, tol) : (nothing, zero(p))
-        end
+        inside || ((cell, ξ) = _containing_tet(grid, p, tol(p)))
         # Narrowed to Float64 for Ferrite only once the cell is chosen.
         ph.cells[k], ph.local_coords[k] = cell, Ferrite.Vec{3, Float64}(ξ)
     end
@@ -186,17 +185,20 @@ end
 # barycentric coordinates in a cell are all at least `-tol` is within `3tol` times the cell's extent of it in each
 # direction, so the box is widened by `4tol` times its largest extent.
 function _grid_box(grid)
-    lo = hi = Tuple(Ferrite.get_node_coordinate(first(Ferrite.getnodes(grid))))
+    lo = hi = _coords(Ferrite.get_node_coordinate(first(Ferrite.getnodes(grid))))
     for node in Ferrite.getnodes(grid)
-        x = Tuple(Ferrite.get_node_coordinate(node))
+        x = _coords(Ferrite.get_node_coordinate(node))
         lo, hi = min.(lo, x), max.(hi, x)
     end
     return lo, hi
 end
 function _in_box((lo, hi), p, tol)
     slack = 4 * tol * maximum(hi .- lo)
-    return all(lo .- slack .<= Tuple(p) .<= hi .+ slack)
+    return all(lo .- slack .<= _coords(p) .<= hi .+ slack)
 end
+# The coordinates of a point as a tuple without allocating, unlike Base's generic `Tuple(::Vec)`: the box test runs for
+# every point.
+_coords(x) = ntuple(i -> x[i], Val(3))
 
 # A cell of the tetrahedral `grid` that contains `p`, or else the cell `p` misses by the least (largest least barycentric
 # coordinate) if that is by no more than `tol`, and the reference coordinates of `p` in it; `nothing` otherwise.

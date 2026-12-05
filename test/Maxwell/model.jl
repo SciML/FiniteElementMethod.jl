@@ -347,9 +347,11 @@ end
     # Barycentric coordinates (-δ, 0.5 + 2δ, 0.5, -δ), within the tolerance 1e-12, with x beyond the box by 2δ.
     δ = 7.5e-13
     @test collect(field_values(sol, [Vec(1 + 2δ, 0.5, -δ)]).E[1]) ≈ E0 rtol = 1.0e-10
-    vals = field_values(sol, Vec{3}[Vec(0.5, 0.25, 0.25), Vec(NaN, 0.0, 0.0), Vec(0.0, Inf, 0.0), Vec{3, BigFloat}((big"1e400", 0, 0))])
+    # Points that are not finite, or so far away that squared distances overflow, get NaNs in a batch with an interior point.
+    far = Vec{3}[Vec(NaN, 0.0, 0.0), Vec(0.0, Inf, 0.0), Vec{3, BigFloat}((big"1e400", 0, 0)), Vec(1.0e200, 0.0, 0.0)]
+    vals = field_values(sol, Vec{3}[Vec(0.5, 0.25, 0.25), far...])
     @test collect(vals.E[1]) ≈ E0 rtol = 1.0e-10
-    @test all(k -> all(isnan, vals.E[k]) && all(isnan, vals.curlE[k]), 2:4)
+    @test all(k -> all(isnan, vals.E[k]) && all(isnan, vals.curlE[k]), 2:5)
 end
 
 @testset "PEC elimination keeps a nonzero diagonal when every diagonal entry of A(ω) is zero" begin
