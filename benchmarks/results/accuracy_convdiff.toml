@@ -4,30 +4,30 @@ fem_solver = "DFBDF(nlsolve = NLNewton(new_W_dt_cutoff = 0)) on the DAEProblem f
 mol_solver = "DFBDF() on the DAEProblem from MethodOfLines; reltol = 1.0e-9, abstol = 1.0e-11"
 
 [environment]
-cpu = "AMD EPYC 7763 64-Core Processor"
+cpu = "AMD EPYC 9354 32-Core Processor"
 cpu_threads = 4
-date = "2026-11-23T04:27:55.082Z"
-git_sha = "42bbb1cd404c0cdb303d92258c4b7b6480ec687e"
+date = "2026-11-30T04:22:49.417Z"
+git_sha = "38e6ab117dc77df7f53347283efa26fe0964016c"
 julia = "1.13.4"
 julia_threads = 1
-origin = "GitHub Actions run 45109978779 (Linux, shared runner)"
+origin = "GitHub Actions run 46351345096 (Linux, shared runner)"
 os = "Linux x86_64-linux-gnu"
 
     [environment.packages]
     Dates = "1.11.0"
     DomainSets = "0.8.3"
     Ferrite = "1.7.0"
-    FiniteElementMethod = "0.1.0 (path, see git_sha)"
+    FiniteElementMethod = "0.1.3 (path, see git_sha)"
     LinearAlgebra = "1.13.0"
-    MethodOfLines = "1.6.0"
-    ModelingToolkit = "11.46.1"
+    MethodOfLines = "1.7.1"
+    ModelingToolkit = "11.47.0"
     OrdinaryDiffEqBDF = "2.4.14"
-    PDEBase = "0.1.42"
-    PDESystemLibrary = "0.1.11"
+    PDEBase = "0.1.44"
+    PDESystemLibrary = "0.1.12"
     Pkg = "1.13.0"
     Printf = "1.11.0"
     SciMLBase = "3.58.0"
-    Symbolics = "7.49.0"
+    Symbolics = "7.50.1"
     TOML = "1.0.3"
 
 [[rows]]
@@ -40,17 +40,17 @@ mol_ndofs = 17
 mol_rate = nan
 [[rows]]
 cells = 32
-fem_error = 0.0007117829920927354
+fem_error = 0.0007117829916007956
 fem_ndofs = 33
-fem_rate = 2.0126226558374767
+fem_rate = 2.012622656834577
 mol_error = 0.025378268126925563
 mol_ndofs = 33
 mol_rate = 0.9049670488227065
 [[rows]]
 cells = 64
-fem_error = 0.00017756044502337254
+fem_error = 0.0001775604450227064
 fem_ndofs = 65
-fem_rate = 2.0031272307239303
+fem_rate = 2.003127229732242
 mol_error = 0.013146118523068129
 mol_ndofs = 65
 mol_rate = 0.9489567223118395
@@ -58,7 +58,7 @@ mol_rate = 0.9489567223118395
 cells = 128
 fem_error = 4.438403154599646e-5
 fem_ndofs = 129
-fem_rate = 2.0001976063520917
+fem_rate = 2.000197606346679
 mol_error = 0.00669417918911297
 mol_ndofs = 129
 mol_rate = 0.9736578227334309
