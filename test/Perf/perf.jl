@@ -4,7 +4,7 @@
 include(joinpath(@__DIR__, "..", "shared", "references.jl"))
 using AllocCheck: check_allocs
 using FiniteElementMethod: NonlinearOperator, residual!, assemble_linear!, assemble_nonlinear!, LinearOp, NonlinearOp, _split, _kernels!,
-    _facet_groups!, _start_cell!
+    _facet_groups!, _start_cell!, _flat_equations, lower_vector_ops
 
 const TIME_GATE = 3.0     # spec §6.6 item 1: within 3× of the hand-written loop
 const NRUNS = 10
@@ -217,6 +217,18 @@ end
         @test isempty(check_allocs(_kernels!, map(typeof, (op, volume, cvs, xs, ranges, PV, 0.0))))
         @test isempty(check_allocs(_facet_groups!, map(typeof, (op, groups, counts, 1, fi, fvs, fvs, xs, ranges, PV, 0.0))))
         @test isempty(check_allocs(_start_cell!, map(typeof, (op, celldofs(first(CellIterator(SETUP.dh)))))))
+    end
+end
+
+# The front end flattens and lowers every equation list, so scalar equations must cost in proportion to their number:
+# copying the accumulated prefix at each equation allocates about 4× as much for twice the input.
+@testset "flattening and lowering scalar equations allocates linearly" begin
+    allocations(f, eqs) = (f(eqs); @allocated f(eqs))
+    small, large = fill(Dx(U) ~ 0, 1024), fill(Dx(U) ~ 0, 2048)
+    for f in (_flat_equations, lower_vector_ops)
+        a, b = allocations(f, small), allocations(f, large)
+        @info "bytes for 1024 and 2048 scalar equations" f small = a large = b
+        @test b < 3a
     end
 end
 
