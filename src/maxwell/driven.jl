@@ -180,7 +180,9 @@ function _exact_contains(x, p)
     return all(>=(0), s .* (d(q, v[2], v[3], v[4]), d(v[1], q, v[3], v[4]), d(v[1], v[2], q, v[4]), d(v[1], v[2], v[3], q)))
 end
 
-# The bounding box of the grid nodes, and whether `p` is in it widened by the relative roundoff `tol`.
+# The bounding box of the grid nodes, and whether `p` is in it widened by the relative roundoff `tol`. A point whose
+# barycentric coordinates in a cell are all at least `-tol` is within `3tol` times the cell's extent of it in each
+# direction, so the box is widened by `4tol` times its largest extent.
 function _grid_box(grid)
     lo = hi = Tuple(Ferrite.get_node_coordinate(first(Ferrite.getnodes(grid))))
     for node in Ferrite.getnodes(grid)
@@ -190,7 +192,7 @@ function _grid_box(grid)
     return lo, hi
 end
 function _in_box((lo, hi), p, tol)
-    slack = tol * maximum(hi .- lo)
+    slack = 4 * tol * maximum(hi .- lo)
     return all(lo .- slack .<= Tuple(p) .<= hi .+ slack)
 end
 
