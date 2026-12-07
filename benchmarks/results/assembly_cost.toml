@@ -2,30 +2,30 @@ benchmark = "(b) assembly and residual cost against hand-written Ferrite"
 description = "100×100 P1 triangles, in place, minimum of 10 runs after warm-up"
 
 [environment]
-cpu = "AMD EPYC 7763 64-Core Processor"
+cpu = "Intel(R) Xeon(R) 6973P-C"
 cpu_threads = 4
-date = "2026-11-23T04:28:11.778Z"
-git_sha = "42bbb1cd404c0cdb303d92258c4b7b6480ec687e"
+date = "2026-12-07T04:22:54.186Z"
+git_sha = "e0ab2d679fc43f795edfffd8fdf435f199336ff2"
 julia = "1.13.4"
 julia_threads = 1
-origin = "GitHub Actions run 45109978779 (Linux, shared runner)"
+origin = "GitHub Actions run 47747096624 (Linux, shared runner)"
 os = "Linux x86_64-linux-gnu"
 
     [environment.packages]
     Dates = "1.11.0"
     DomainSets = "0.8.3"
     Ferrite = "1.7.0"
-    FiniteElementMethod = "0.1.0 (path, see git_sha)"
+    FiniteElementMethod = "0.1.4 (path, see git_sha)"
     LinearAlgebra = "1.13.0"
-    MethodOfLines = "1.6.0"
-    ModelingToolkit = "11.46.1"
-    OrdinaryDiffEqBDF = "2.4.14"
-    PDEBase = "0.1.42"
-    PDESystemLibrary = "0.1.11"
+    MethodOfLines = "1.7.1"
+    ModelingToolkit = "11.48.0"
+    OrdinaryDiffEqBDF = "2.4.15"
+    PDEBase = "0.1.44"
+    PDESystemLibrary = "0.1.13"
     Pkg = "1.13.0"
     Printf = "1.11.0"
     SciMLBase = "3.58.0"
-    Symbolics = "7.49.0"
+    Symbolics = "7.52.0"
     TOML = "1.0.3"
 
 [features]
@@ -36,19 +36,19 @@ StructuralZero = true
 
 [[rows]]
 case = "case (i), M, K, F, volume terms"
-generated_ms = 9.878839000000001
-hand_ms = 6.565657
+generated_ms = 6.0761460000000005
+hand_ms = 4.589595
 max_relerr = 0.0
-ratio = 1.5046230712326276
+ratio = 1.3238958993113772
 [[rows]]
 case = "case (i), M, K, F with Neumann and Robin facets"
-generated_ms = 10.300823000000001
-hand_ms = 7.062902
+generated_ms = 6.241815000000001
+hand_ms = 4.061079
 max_relerr = 4.771935113921784e-17
-ratio = 1.4584405956645017
+ratio = 1.5369843827219316
 [[rows]]
 case = "case (iii), residual and Jacobian"
-generated_ms = 6.436085
-hand_ms = 5.3394829999999995
-max_relerr = 1.611273862560172e-16
-ratio = 1.2053760635627082
+generated_ms = 4.174767
+hand_ms = 3.3425030000000002
+max_relerr = 1.5713074401311673e-16
+ratio = 1.2489942417403963
