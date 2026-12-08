@@ -193,17 +193,54 @@ function _paired(an, eqs, ctx, disc)
     )
 end
 
+function _slot_maps(ctx, slots)
+    ivs = ctx.t === nothing ? ctx.sivs : [ctx.sivs; ctx.t]
+    to_slots = Dict(unwrap(iv) => unwrap(s) for (iv, s) in zip(ivs, ctx.t === nothing ? slots.X : [slots.X; slots.T]))
+    return to_slots, Dict(s => iv for (iv, s) in to_slots)
+end
+
+# τ(h, b) of a SUPG called as the user wrote it, in the names of the PDESystem: on the explicit `b`, whose ordinary
+# numbers keep their types, or on `b` read from the equation renamed from its slots by `names`, with a constant entry
+# as a number. The weak form and the parameter check both call τ through this, so it sees one representation of `b`.
+function _user_τ(space::SUPG, h, b, names)
+    user_b = space.b === nothing ? map(bd -> fold(Num(substitute(bd, names))), b) : map(fold, space.b)
+    return space.τ(h, user_b)
+end
+
+function _slotted(space::SUPG, ctx, slots)
+    to_slots, from_slots = _slot_maps(ctx, slots)
+    slot(ex) = substitute(ex, to_slots)
+    # τ is called on a fresh symbol for hK (a coordinate may be named like a slot), and one simultaneous substitution
+    # puts the result onto the slots.
+    function τ_of(hK, b)
+        h = Symbolics.variable(gensym(:hK))
+        return substitute(_user_τ(space, h, b, from_slots), Dict(to_slots..., unwrap(h) => unwrap(hK)))
+    end
+    τ = space.τ isa Function ? τ_of : slot(space.τ)
+    return SUPG(τ, space.b === nothing ? nothing : map(slot, space.b))
+end
+
 # τ and b are compiled into the kernels as functions of the coordinates, time and hK only, so they cannot name a
-# parameter, whose value the kernels would not see.
-function _check_supg(test_space, an, ctx)
+# parameter, whose value the kernels would not see. On the slots a parameter and a coordinate named like each other's
+# slot look alike, and the PDESystem may use the name of a state or test slot, so τ and b are checked in the names of
+# the PDESystem: an inferred `b` renamed from its slots and τ given a fresh hK. A parameter slot still in τ or `b` there
+# was written by hand, and the kernels bind it to a parameter unless it is also the name of a coordinate or time.
+function _check_supg(space, an, ctx)
     test = TestSlots(an.dim)
+    to_slots, from_slots = _slot_maps(ctx, an.slots)
+    params = [ctx.params; filter(P -> !haskey(to_slots, unwrap(P)), an.slots.P)]
+    named = merge(from_slots, Dict(unwrap(P) => unwrap(p) for (P, p) in zip(an.slots.P, ctx.params)))
+    h = Symbolics.variable(gensym(:hK))
     for e in eachindex(an.flux)
-        weight = test_weight(test_space, an, e, test)
-        weight === nothing && continue
-        τ, bW = weight
-        any(ex -> _depends(unwrap(Num(ex)), [ctx.params; an.slots.P]), (τ, bW)) && throw(
+        b = streamline_velocity(space, an, e)
+        b === nothing && continue
+        τ = space.τ isa Function ? _user_τ(space, h, b, named) : space.τ
+        space.b === nothing && (b = map(bd -> substitute(bd, named), b))
+        any(ex -> _depends(unwrap(Num(ex)), params), (τ, b...)) && throw(
             ArgumentError(
-                "SUPG: equation $e has τ = $τ and b·∇v = $bW, which reference parameters of the PDESystem; " *
+                "SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and " *
+                    "b·∇v = $(sum(b[d] * test.W[d] for d in 1:(an.dim))), " *
+                    "which reference parameters of the PDESystem; " *
                     "τ and b must be numbers or expressions in the coordinates, time and hK, so write the parameter's value"
             )
         )
@@ -434,8 +471,9 @@ function _lower(pdesys, disc::FEMDiscretization)
     an = _paired(StrongForm.analyse(sys, v, boundarymap; ibp = disc.ibp), pdesys.eqs, ctx, disc)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
     _check_periodic_conflicts(periodic, an, ctx)
+    test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
     disc.test_space isa SUPG && _check_supg(disc.test_space, an, ctx)
-    wf = weak_form(an; test_space = disc.test_space)
+    wf = weak_form(an; test_space)
     steady = disc.time === nothing
     _check_terms(wf)
     disc.test_space isa SUPG && any(term -> term.kind === :nonlinear, wf.volume) && throw(
@@ -688,7 +726,7 @@ function SciMLBase.symbolic_discretize(pdesys::ModelingToolkit.PDESystem, disc::
 end
 
 """
-    operators(pdesys::PDESystem, disc::FEMDiscretization) -> NamedTuple
+    operators(pdesys::PDESystem, disc::FEMDiscretization; periodic_identification = false) -> NamedTuple
 
 The assembled Galerkin operators of `discretize(pdesys, disc)` as plain data, for a caller that
 builds its own system around them (such as a component with boundary ports). Returns
@@ -710,23 +748,61 @@ It is the linear, time-independent case only, and anything else raises an `Argum
 nonlinear term ("operators returns linear operators only, but the PDESystem has nonlinear
 terms"), a time-dependent source ("operators needs time-independent sources, but a source
 depends on time") and time-dependent Dirichlet data ("operators needs Dirichlet data that are
-constant in time"), and a periodic condition. Parameters are substituted by their values, as for the `DAEProblem`.
+constant in time"). Parameters are substituted by their values, as for the `DAEProblem`.
+
+By default a periodic condition `u(t, Γa) ~ u(t, Γb)` that ties dofs raises an `ArgumentError`
+("operators does not support periodic conditions"); a pair whose dofs are all prescribed ties
+none and is accepted, with the fields above as given. With `periodic_identification = true`,
+periodic conditions are accepted under the pairing, bijection, master and Dirichlet-agreement rules
+of `discretize`. `M`, `K` and `F` stay the operators over all dofs; the identification is returned
+in two further fields, after those above:
+
+  - `P`: a sparse `ndofs × n_independent` matrix with one column per dof that is not tied to
+    another (each periodic class master and each untied dof, in dof order) and a 1 in each row for
+    the column of that dof's master. Without periodic pairs it is the identity;
+  - `tied`: the sorted dofs that are not the master of their periodic class, including the prescribed
+    members of a class beyond its master.
+
+`P' * M * P`, `P' * K * P` and `P' * F` are the periodic system. It is the condensation `discretize`
+uses: the row of each tied dof is added to its master's row (`discretize` then replaces the tied
+row by `u_tied - u_master`, and skips the sum into a prescribed master, whose row the Dirichlet
+condition replaces). Dirichlet conditions are not imposed on `P' * K * P`: a master is a prescribed
+dof of its class when it has one, and the other prescribed dofs of a class share its column, so
+`prescribed` indexes columns of `P` through `findfirst(!iszero, P[d, :])`, and `u0` is the dof vector with each tied dof equal to its master.
+Values at periodically equivalent dofs that agree only within the agreement tolerance are replaced by the master's, in
+`u0` and in `dirichlet_values`, so `P * c == u0` for `c = u0[masters]`. This replacement happens only with
+`periodic_identification = true`.
+
+The reduced free equations agree with `discretize` when prescribed values are exactly equal within each periodic class.
+For data that agree only within tolerance, the reduced system uses the class master's value, while `discretize` retains
+each prescribed value. The free equations can therefore differ.
 """
-function operators(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization)
+function operators(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; periodic_identification::Bool = false)
     parts = _lower(pdesys, disc)
     (; M, K, load, nonlinear, prescribed, dirichlet_values, timedep_dirichlet) = parts.raw
     nonlinear && throw(ArgumentError("operators returns linear operators only, but the PDESystem has nonlinear terms"))
     load isa AbstractVector || throw(ArgumentError("operators needs time-independent sources, but a source depends on time"))
     timedep_dirichlet && throw(ArgumentError("operators needs Dirichlet data that are constant in time"))
-    isempty(parts.md.space.ties) || throw(ArgumentError("operators does not support periodic conditions; use discretize"))
+    periodic_identification || isempty(parts.md.space.ties) ||
+        throw(ArgumentError("operators does not support periodic conditions; use discretize, or pass periodic_identification = true"))
     differential_vars = falses(size(M, 1))
     for (k, i) in enumerate(rowvals(M))
         iszero(nonzeros(M)[k]) || (differential_vars[i] = true)
     end
     md = parts.md
     fields = [f.name => field_range(md.space, f.name) for f in md.fields]
-    return (;
+    ops = (;
         M = copy(M), K = copy(K), F = copy(load), fields, differential_vars, prescribed = copy(prescribed),
         dirichlet_values = copy(dirichlet_values), u0 = parts.full_u0, metadata = md,
     )
+    periodic_identification || return ops
+    ties = class_ties(md.space.ties, md.space.classes)
+    u0, dirichlet_values = copy(ops.u0), ops.dirichlet_values
+    position = Dict(d => i for (i, d) in enumerate(prescribed))
+    for (member, master) in ties
+        u0[member] = u0[master]
+        haskey(position, member) && (dirichlet_values[position[member]] = dirichlet_values[position[master]])
+    end
+    isempty(ties) || (md = FEMMetadata(md.space, md.time, md.x̄, md.fields, md.pieces, md.pdesys; u0 = copy(u0), md.elimination))
+    return merge(ops, (; u0, metadata = md, P = periodic_projection(size(M, 1), ties), tied = sort!(first.(ties))))
 end
