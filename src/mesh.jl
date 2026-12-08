@@ -211,6 +211,45 @@ function ferrite_grid(mesh)
 end
 
 """
+    gmsh_domain(path; allow_scripts = false, flatten_tol = 0.0)
+
+The `MeshDomain` of the Gmsh mesh file `path` (a `.msh` file), read with FerriteGmsh.jl, which must be loaded
+(`using FerriteGmsh`). It is `MeshDomain(FerriteGmsh.togrid(path))`: physical groups of dimension `dim - 1`
+become facet sets (`boundarypiece(Ω, :inlet)`), and cell sets are keyed by group name, or the tag of an unnamed
+group. A group used for an exterior boundary condition must contain only exterior facets.
+
+Only this is supported; anything else is an `ArgumentError`:
+
+  - ASCII MSH 2.2 or 4.1, sections `MeshFormat`, `PhysicalNames`, `Entities`, `Nodes`, `Elements`, `NodeData`.
+  - Points, lines (2 or 3 nodes), triangles (3, 6), quadrilaterals (4, 9), tetrahedra (4, 10), hexahedra (8, 27),
+    one order per shape in an entity. No partitions or periodic links.
+  - Every cell entity and every entity of a physical group meshed, no cell twice, lines and faces on cell nodes.
+  - Named, distinct boundary groups, at least one; distinct cell set keys.
+  - Each boundary element has the nodes of one cell facet in the same roles (corners in cyclic order, either way
+    round, edge midside nodes, centre node), and FerriteGmsh gives its group only such facets.
+  - Each dropped coordinate (`z` in 2D, `y` and `z` in 1D) is `==` at all cell nodes. `flatten_tol` (finite,
+    nonnegative) instead accepts `max - min <= flatten_tol` and drops it, whatever that does to the shape.
+
+Gmsh runs a file that it does not recognise as a mesh as a script, whatever its name, and a `.geo` script can
+run shell commands (`SystemCall`); after opening a file it also runs the option file `path.opt` next to it. So
+by default only a file that starts with `\$MeshFormat` is read, from a temporary copy with no option file
+next to it; anything else is an `ArgumentError`. With `allow_scripts = true` Gmsh opens `path` itself: a
+`.geo` file is run and meshed and `path.opt` is applied, with the rights of the Julia process, so pass it only
+for files you trust. A Gmsh session started by `gmsh_domain` does not read your Gmsh option files
+(`~/.gmshrc`, `~/.gmsh-options`), which Gmsh also runs as scripts; a session you started has read them as
+you started it. An MSH file is still parsed by Gmsh's C++ reader, so read untrusted input with that in mind.
+A malformed mesh may raise a Gmsh error. After a load error, a caller-owned Gmsh session may need to be restarted
+before it can open another file.
+
+Gmsh has one session per process. Calls of `gmsh_domain` from several tasks take turns; your own calls into Gmsh
+from other tasks must not run at the same time. In a session of yours the current model stays current; since Gmsh
+selects models by name, an `ArgumentError` is thrown if another model has the name of the current one.
+"""
+function gmsh_domain(path; allow_scripts = false, flatten_tol = 0.0)
+    throw(ArgumentError("gmsh_domain needs FerriteGmsh.jl; run `using FerriteGmsh` first"))
+end
+
+"""
     add_boundary_pieces!(grid, name => submesh, ...; atol = nothing)
     add_boundary_pieces!(grid, pieces::AbstractDict; atol = nothing)
 
