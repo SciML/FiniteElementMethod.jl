@@ -20,6 +20,8 @@ function _cell_key(point)
     return Tuple(floor.(Int, clamp.(point, -limit, limit)))
 end
 
+_within_unit(delta) = eltype(delta) <: Rational ? sum(abs2, delta) <= 1 : norm(Float64.(delta)) <= 1
+
 # Nearest points of `to` to `from[d] + shift` (in scaled coordinates), as `from_dof => to_dof`, and the `from` dofs with no
 # point of `to` within distance 1.
 function _match_translate(scaled, from, to, shift)
@@ -74,7 +76,7 @@ function _matching_problem(coords, scaled, da, db, matched, unmatched, shift, ss
 end
 
 _frame_coordinate(x) = x
-_frame_coordinate(x::Ferrite.Vec{D, T}) where {D, T <: Union{Float16, Float32}} = convert(Ferrite.Vec{D, Float64}, x)
+_frame_coordinate(x::Ferrite.Vec{D, T}) where {D, T <: Union{Float16, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32}} = convert(Ferrite.Vec{D, Float64}, x)
 
 # For cells small enough to lose separation in the pair frame, interpolate in individual cell frames.
 # Keep their offsets exact when combining them with the interpolated coordinates.
@@ -85,7 +87,7 @@ function _cell_frames(grid, cells, lo::Ferrite.Vec{D, T}) where {D, T}
     local_cells = map(cells) do c
         cell = Ferrite.getcells(grid, c)
         x = _frame_coordinate.(Ferrite.getcoordinates(grid, c))
-        origin = first(x)
+        origin = Ferrite.Vec(ntuple(k -> minimum(p -> p[k], x), D))
         push!(offsets, Rational{BigInt}.(Vector(origin)) .- pair_origin)
         first_id = length(local_nodes)
         append!(local_nodes, Ferrite.Node.(x .- Ref(origin)))
@@ -173,7 +175,7 @@ function _facet_problem(pa, pb, sshift, origin, tolerance, a, b)
     hits = zeros(Int, length(pb))
     for (f, g) in matched
         hits[g - na] += 1
-        all(p -> any(q -> norm(Float64.(p .+ sshift .- q)) <= 1, pb[g - na]), pa[f]) || return "the facet of Γ_$a centred at $(place(f)) and the facet of " *
+        all(p -> any(q -> _within_unit(p .+ sshift .- q), pb[g - na]), pa[f]) || return "the facet of Γ_$a centred at $(place(f)) and the facet of " *
             "Γ_$b centred at $(place(g)) differ in shape: the two pieces are curved differently"
     end
     g = findfirst(!=(1), hits)
@@ -210,7 +212,7 @@ function periodic_ties(grid, dh, ips, nodes, periodic, prescribed; dirichlet = D
         sshift = mean_coord(db) - mean_coord(da)
         shift = Float64.(sshift .* tolerance)
         names = "Γ_$a and Γ_$b of $field"
-        norm(Float64.(sshift)) <= 1 && throw(ArgumentError("periodic pieces $names coincide: their centroids are the same point, so there is no translation between them"))
+        _within_unit(sshift) && throw(ArgumentError("periodic pieces $names coincide: their centroids are the same point, so there is no translation between them"))
         matched, unmatched = _match_translate(scaled, da, db, sshift)
         problem = _matching_problem(coords, scaled, da, db, matched, unmatched, shift, sshift, tolerance, a, b)
         problem === nothing && (problem = _facet_problem(_facet_points(local_grid, local_facets(fa), offsets, tolerance), _facet_points(local_grid, local_facets(fb), offsets, tolerance), sshift, lo, tolerance, a, b))

@@ -229,6 +229,41 @@ end
     grid = Grid([Quadrilateral((1, 2, 3, 4))], Node.([Vec(0, 0), Vec(1, 0), Vec(1, 1), Vec(0, 1)]); facetsets = SIDES)
     space = FEMSpace(grid, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "left", "right")])
     @test space.ties == [2 => 1, 4 => 3]
+
+    wide_int16 = Grid(
+        [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))],
+        Node.(
+            [
+                Vec(Int16(-20000), Int16(0)), Vec(Int16(-19999), Int16(0)), Vec(Int16(-19999), Int16(1)), Vec(Int16(-20000), Int16(1)),
+                Vec(Int16(19999), Int16(0)), Vec(Int16(20000), Int16(0)), Vec(Int16(20000), Int16(1)), Vec(Int16(19999), Int16(1)),
+            ]
+        );
+        facetsets = Dict("left" => [Ferrite.FacetIndex(1, 4)], "right" => [Ferrite.FacetIndex(2, 2)])
+    )
+    @test FEMSpace(wide_int16, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "left", "right")]).ties == [6 => 1, 7 => 4]
+
+    x0 = UInt64(2)^54
+    unsigned_far = Grid(
+        [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))],
+        Node.(
+            [
+                Vec(UInt64(1), UInt64(1)), Vec(UInt64(0), UInt64(1)), Vec(UInt64(0), UInt64(0)), Vec(UInt64(1), UInt64(0)),
+                Vec(x0, UInt64(0)), Vec(x0 + UInt64(16), UInt64(0)), Vec(x0 + UInt64(16), UInt64(1)), Vec(x0, UInt64(1)),
+            ]
+        );
+        facetsets = Dict("bottom" => [Ferrite.FacetIndex(1, 3), Ferrite.FacetIndex(2, 1)], "top" => [Ferrite.FacetIndex(1, 1), Ferrite.FacetIndex(2, 3)])
+    )
+    @test FEMSpace(unsigned_far, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "bottom", "top")]).ties == [3 => 2, 4 => 1, 7 => 6, 8 => 5]
+end
+
+@testset "rational periodic tolerance checks avoid Float64 boundary rounding" begin
+    eps_q = Rational{BigInt}(1, BigInt(10)^20)
+    @test FiniteElementMethod._within_unit(Rational{BigInt}[1 // 1, 0 // 1])
+    @test !FiniteElementMethod._within_unit(Rational{BigInt}[1 // 1 + eps_q, 0 // 1])
+    pa = [[Rational{BigInt}[-1 // 1, 0 // 1], Rational{BigInt}[1 // 1, 0 // 1]]]
+    pb = [[Rational{BigInt}[-(2 // 1 + eps_q), 0 // 1], Rational{BigInt}[2 // 1 + eps_q, 0 // 1]]]
+    problem = FiniteElementMethod._facet_problem(pa, pb, Rational{BigInt}[0 // 1, 0 // 1], [0.0, 0.0], [1.0, 1.0], "a", "b")
+    @test problem !== nothing && occursin("differ in shape", problem)
 end
 
 # Facets of a piece outside the field's region carry none of its dofs, so their geometry is not compared.
