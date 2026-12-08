@@ -149,6 +149,123 @@ end
     end
 end
 
+@testset "Float32 periodic pieces preserve small coordinate differences" begin
+    function float32_pair(left_top, right_bottom, right_top; right_span = (31.0f0, 32.0f0))
+        xlo, xhi = right_span
+        nodes = Node.(
+            [
+                Vec(0.0f0, 0.0f0), Vec(1.0f0, 0.0f0), Vec(1.0f0, 1.0f0), Vec(0.0f0, left_top),
+                Vec(xlo, 1.0f0), Vec(xlo, 0.0f0), Vec(xhi, right_bottom), Vec(xhi, right_top),
+            ]
+        )
+        return Grid(
+            [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))], nodes;
+            facetsets = Dict("left" => [Ferrite.FacetIndex(1, 4)], "right" => [Ferrite.FacetIndex(2, 3)])
+        )
+    end
+    ip = Lagrange{RefQuadrilateral, 1}()
+    grid = float32_pair(1.0f0, 1.998f-6, 1.0f0)
+    for (a, b) in (("left", "right"), ("right", "left"))
+        @test FEMSpace(grid, [:u => ip]; periodic = [(:u, a, b)]).ties == [7 => 1, 8 => 4]
+    end
+
+    far = 2.0f0^54
+    short_grid = float32_pair(2.0f0^-26, 0.0f0, 2.0f0^-26; right_span = (far, nextfloat(far)))
+    dh = Ferrite.DofHandler(short_grid)
+    Ferrite.add!(dh, :u, ip)
+    Ferrite.close!(dh)
+    _, _, scaled, _, _ = FiniteElementMethod._pair_frame(short_grid, dh, :u, ip, [1, 2])
+    @test scaled[7][2] < scaled[8][2]
+end
+
+@testset "Float16 periodic pieces distinguish exact and skewed translations" begin
+    δ = Float16(2.0^-13)
+    right = [(31, 1), (31, 0), (32, δ), (32, 1)]
+    function float16_pair(left, facet)
+        return Grid(
+            [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))],
+            [Node(Vec(Float16.(p)...)) for p in [left; right]];
+            facetsets = Dict("left" => [Ferrite.FacetIndex(1, facet)], "right" => [Ferrite.FacetIndex(2, 3)])
+        )
+    end
+    exact = float16_pair([(1, 0), (1, 1), (0, 1), (0, δ)], 3)
+    skewed = float16_pair([(0, 0), (1, 0), (1, 1), (0, 1)], 4)
+    ip = Lagrange{RefQuadrilateral, 1}()
+    for (a, b) in (("left", "right"), ("right", "left"))
+        periodic = [(:u, a, b)]
+        @test FEMSpace(exact, [:u => ip]; periodic).ties == [7 => 4, 8 => 3]
+        @test_throws ArgumentError FEMSpace(skewed, [:u => ip]; periodic)
+        @test_throws "periodic pieces Γ_$a and Γ_$b of u do not match under a translation" FEMSpace(skewed, [:u => ip]; periodic)
+    end
+end
+
+@testset "disconnected periodic pieces preserve the node bijection" begin
+    function disconnected(x0; far_height = 1.0)
+        return Grid(
+            [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))],
+            Node.([Vec(0.0, 0.0), Vec(0.5, 0.0), Vec(0.5, 1.0), Vec(0.0, 1.0), Vec(x0, 0.0), Vec(x0 + 16, 0.0), Vec(x0 + 16, far_height), Vec(x0, far_height)]);
+            facetsets = Dict("bottom" => [Ferrite.FacetIndex(1, 1), Ferrite.FacetIndex(2, 1)], "top" => [Ferrite.FacetIndex(1, 3), Ferrite.FacetIndex(2, 3)])
+        )
+    end
+    ties(grid, order) = FEMSpace(grid, [:u => Lagrange{RefQuadrilateral, order}()]; periodic = [(:u, "bottom", "top")]).ties
+    control = ties(disconnected(32.0), 2)
+    @test control == [3 => 2, 4 => 1, 7 => 5, 12 => 11, 13 => 10, 16 => 14]
+    for x0 in (-2.0^54, 2.0^54)
+        @test ties(disconnected(x0), 1) == [3 => 2, 4 => 1, 7 => 6, 8 => 5]
+        @test ties(disconnected(x0; far_height = 1 + 2.0^-24), 1) == [3 => 2, 4 => 1, 7 => 6, 8 => 5]
+        @test ties(disconnected(x0), 2) == control
+        @test_throws "periodic pieces Γ_bottom and Γ_top of u do not match under a translation" ties(disconnected(x0; far_height = 1.25), 1)
+    end
+end
+
+@testset "periodic hash keys leave room for neighbouring cells" begin
+    @test FiniteElementMethod._cell_key([-0.25, 1.25]) == (-1, 1)
+    lower, upper = FiniteElementMethod._cell_key([-Inf, Inf])
+    @test typemin(Int) < lower < -1
+    @test 1 < upper < typemax(Int)
+end
+
+@testset "periodic matching accepts integer mesh coordinates" begin
+    grid = Grid([Quadrilateral((1, 2, 3, 4))], Node.([Vec(0, 0), Vec(1, 0), Vec(1, 1), Vec(0, 1)]); facetsets = SIDES)
+    space = FEMSpace(grid, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "left", "right")])
+    @test space.ties == [2 => 1, 4 => 3]
+
+    wide_int16 = Grid(
+        [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))],
+        Node.(
+            [
+                Vec(Int16(-20000), Int16(0)), Vec(Int16(-19999), Int16(0)), Vec(Int16(-19999), Int16(1)), Vec(Int16(-20000), Int16(1)),
+                Vec(Int16(19999), Int16(0)), Vec(Int16(20000), Int16(0)), Vec(Int16(20000), Int16(1)), Vec(Int16(19999), Int16(1)),
+            ]
+        );
+        facetsets = Dict("left" => [Ferrite.FacetIndex(1, 4)], "right" => [Ferrite.FacetIndex(2, 2)])
+    )
+    @test FEMSpace(wide_int16, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "left", "right")]).ties == [6 => 1, 7 => 4]
+
+    x0 = UInt64(2)^54
+    unsigned_far = Grid(
+        [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))],
+        Node.(
+            [
+                Vec(UInt64(1), UInt64(1)), Vec(UInt64(0), UInt64(1)), Vec(UInt64(0), UInt64(0)), Vec(UInt64(1), UInt64(0)),
+                Vec(x0, UInt64(0)), Vec(x0 + UInt64(16), UInt64(0)), Vec(x0 + UInt64(16), UInt64(1)), Vec(x0, UInt64(1)),
+            ]
+        );
+        facetsets = Dict("bottom" => [Ferrite.FacetIndex(1, 3), Ferrite.FacetIndex(2, 1)], "top" => [Ferrite.FacetIndex(1, 1), Ferrite.FacetIndex(2, 3)])
+    )
+    @test FEMSpace(unsigned_far, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "bottom", "top")]).ties == [3 => 2, 4 => 1, 7 => 6, 8 => 5]
+end
+
+@testset "rational periodic tolerance checks avoid Float64 boundary rounding" begin
+    eps_q = Rational{BigInt}(1, BigInt(10)^20)
+    @test FiniteElementMethod._within_unit(Rational{BigInt}[1 // 1, 0 // 1])
+    @test !FiniteElementMethod._within_unit(Rational{BigInt}[1 // 1 + eps_q, 0 // 1])
+    pa = [[Rational{BigInt}[-1 // 1, 0 // 1], Rational{BigInt}[1 // 1, 0 // 1]]]
+    pb = [[Rational{BigInt}[-(2 // 1 + eps_q), 0 // 1], Rational{BigInt}[2 // 1 + eps_q, 0 // 1]]]
+    problem = FiniteElementMethod._facet_problem(pa, pb, Rational{BigInt}[0 // 1, 0 // 1], [0.0, 0.0], [1.0, 1.0], "a", "b")
+    @test problem !== nothing && occursin("differ in shape", problem)
+end
+
 # Facets of a piece outside the field's region carry none of its dofs, so their geometry is not compared.
 @testset "periodic facets are compared only inside the field's region" begin
     grid = Grid(
