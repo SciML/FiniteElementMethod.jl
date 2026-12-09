@@ -14,8 +14,12 @@ contributor is likely to meet, and the questions the code leaves open.
     the `PDESystem`, and a `remake` with other values raises instead of reassembling. A new
     value needs a new `discretize`. [`LinearCache`](@ref) and [`update!`](@ref) implement
     selective reassembly of the linear operators, but the `discretize` path does not use them.
-  - **Coefficients of `M` and `K` cannot depend on time.** `_check_terms` rejects them; only
-    sources may depend on time, and those are reassembled at every load evaluation.
+  - **Coefficients of `M` and `K` cannot depend on time.** `_check_terms` rejects a `:mass` or
+    `:bilinear` term that contains the time, in the volume or on a boundary piece (a Robin
+    coefficient such as `(1 + t)`). Time may appear in `:source` terms (volume sources and
+    Neumann or Robin data), which are reassembled at every load evaluation, in `:nonlinear` terms
+    (such as `(1 + t) u³`), whose kernels are evaluated at the current time with every residual
+    and Jacobian, and in Dirichlet data.
   - **Fields are scalar.** The kernel slots hold one value per field, so a vector-valued
     interpolation (an edge element, say) does not fit the kernels. A frequency-domain Maxwell
     solver on Nédélec elements is proposed in pull request

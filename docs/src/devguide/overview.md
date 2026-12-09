@@ -30,7 +30,8 @@ M \dot u + K u + N(u, t) - F(t) = 0
 with an analytic sparse Jacobian ``K + \gamma M + \partial N / \partial u``. Without a time
 variable, `FEMDiscretization(Ω)`, it returns a `NonlinearProblem` for ``K u + N(u) - F = 0``.
 `M` and `K` are assembled once, and so is `F` unless a source depends on time; `N` holds the
-terms whose coefficients depend on the state and is reassembled at every residual call. The problem's `problem_type` is a
+terms whose coefficients depend on the state and is reassembled, at the current time, at every
+residual call. The problem's `problem_type` is a
 [`FEMMetadata`](@ref), so `solve` returns a solution indexed in the variables of the
 `PDESystem`.
 
@@ -163,9 +164,9 @@ The two paths meet in two places:
     functions `fem_apply`, `fem_load` and `fem_nonlinear` on the operators, which are
     non-tunable parameters wrapped in [`FEMOp`](@ref), [`FEMLoad`](@ref) and
     [`FEMNonlinear`](@ref). The `System` is attached to the `DAEFunction` for symbolic
-    indexing and is what
+    indexing, and
     [`symbolic_discretize`](@ref SciMLBase.symbolic_discretize(::ModelingToolkit.PDESystem, ::FEMDiscretization))
-    returns; the solver never evaluates it.
+    returns it as the first element of `(sys, tspan)`; the solver never evaluates it.
 
 The steady path has no `System`: `_steady_problem` gives its `NonlinearFunction` a small
 `SteadyParameters` symbolic container instead, so that `remake(prob; p = [k => 3.0])` reaches
