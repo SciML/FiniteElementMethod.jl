@@ -526,7 +526,7 @@ end
 end
 
 function _start_cell!(op::NonlinearOp, dofs)
-    fill!(op.Je, 0)
+    op.aJ === nothing || fill!(op.Je, 0)
     fill!(op.re, 0)
     for (a, d) in enumerate(dofs)
         op.u_elem[a] = op.u[d]
