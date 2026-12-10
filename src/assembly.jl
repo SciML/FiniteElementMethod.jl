@@ -275,7 +275,7 @@ end
 # Function barrier: the kernels, values and ranges are concrete from here on.
 function _assemble_cells!(op, ctx, sdh, cvs, fvs, unique_cvs, unique_fvs, ranges, volume, groups, counts, p, t)
     for cell in Ferrite.CellIterator(sdh)
-        _reinit_all!(unique_cvs, cell)
+        isempty(volume) || _reinit_all!(unique_cvs, cell)
         _start_cell!(op, Ferrite.celldofs(cell))
         xs = Ferrite.getcoordinates(cell)
         _kernels!(op, volume, cvs, xs, ranges, p, t)
