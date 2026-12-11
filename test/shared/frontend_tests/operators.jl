@@ -8,6 +8,7 @@ include(joinpath(@__DIR__, "..", "frontend.jl"))
 
 using ModelingToolkit: t_nounits as t
 using SparseArrays: nnz
+using Symbolics: Symbolics
 
 @variables x y u(..)
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
@@ -90,6 +91,39 @@ end
             @test size(C) == (order == 1 ? 3 : 6, 4 * 3 * 2)
             @test sort!(unique(vec(C))) == 1:size(ops.K, 1)
         end
+    end
+
+    @testset "a coordinate switch between affine reactions stays linear" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (4, 4)))
+        left = boundarypiece(Ω, :left)
+        U = u(t, x, y)
+        lap = Dx(Dx(U)) + Dy(Dy(U))
+        disc = FEMDiscretization(Ω, t; natural = [:right, :top, :bottom])
+        stiffness(reaction) = FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]; eq = Dt(U) ~ lap - reaction), disc).K
+        K_ref = stiffness(ifelse(x < 0.5, 1, 2) * U)
+        @test stiffness(ifelse(x < 0.5, U, 2U)) ≈ K_ref
+        @test stiffness(ifelse(x >= 0.5, 2U, U)) ≈ K_ref
+        for switch in (Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+            @test stiffness(switch(x < 0.5, U, 2U)) ≈ K_ref
+            @test stiffness(switch(x >= 0.5, 2U, U)) ≈ K_ref
+        end
+        @test_throws "operators returns linear operators only" stiffness(ifelse(U > 1.5, U, 2U))
+        # Elementwise-linear heads of the state are bilinear; any other head of the state is nonlinear.
+        @test stiffness(deg2rad(U)) ≈ stiffness((pi / 180) * U)
+        @test stiffness(rad2deg(U)) ≈ stiffness((180 / pi) * U)
+        @test stiffness(real(U)) ≈ stiffness(U)
+        for g in (sign, floor, ceil)
+            @test_throws "operators returns linear operators only" stiffness(g(U))
+        end
+    end
+
+    @testset "a state-free coefficient may use any head, wherever the mesh sits" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (4, 4); lo = (101.0, 0.0), hi = (102.0, 1.0)))
+        left = boundarypiece(Ω, :left)
+        U = u(t, x, y)
+        disc = FEMDiscretization(Ω, t; natural = [:right, :top, :bottom])
+        stiffness(reaction) = FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]; eq = Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U)) - reaction), disc).K
+        @test stiffness(sqrt(x - 100) * deg2rad(U)) ≈ stiffness(sqrt(x - 100) * (pi / 180) * U)
     end
 
     @testset "rejections" begin
