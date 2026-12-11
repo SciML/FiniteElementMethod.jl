@@ -108,6 +108,14 @@ end
             @test stiffness(switch(x >= 0.5, 2U, U)) ≈ K_ref
         end
         @test_throws "operators returns linear operators only" stiffness(ifelse(U > 1.5, U, 2U))
+        # Heads the structural check does not know are affine as far as the numeric probe can tell.
+        @test stiffness(deg2rad(U)) ≈ stiffness((pi / 180) * U)
+        @test stiffness(rad2deg(U)) ≈ stiffness((180 / pi) * U)
+        @test stiffness(U * float(2)) ≈ stiffness(2U)
+        @test stiffness(real(U)) ≈ stiffness(U)
+        for g in (sign, floor, ceil)
+            @test_throws "operators returns linear operators only" stiffness(g(U))
+        end
     end
 
     @testset "rejections" begin
