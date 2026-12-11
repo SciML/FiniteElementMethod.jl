@@ -92,6 +92,19 @@ end
         end
     end
 
+    @testset "a coordinate switch between affine reactions stays linear" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (4, 4)))
+        left = boundarypiece(Ω, :left)
+        U = u(t, x, y)
+        lap = Dx(Dx(U)) + Dy(Dy(U))
+        disc = FEMDiscretization(Ω, t; natural = [:right, :top, :bottom])
+        stiffness(reaction) = FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]; eq = Dt(U) ~ lap - reaction), disc).K
+        K_ref = stiffness(ifelse(x < 0.5, 1, 2) * U)
+        @test stiffness(ifelse(x < 0.5, U, 2U)) ≈ K_ref
+        @test stiffness(ifelse(x >= 0.5, 2U, U)) ≈ K_ref
+        @test_throws "operators returns linear operators only" stiffness(ifelse(U > 1.5, U, 2U))
+    end
+
     @testset "rejections" begin
         Ω = MeshDomain(rectangle_grid(Quadrilateral, (2, 2)))
         left = boundarypiece(Ω, :left)

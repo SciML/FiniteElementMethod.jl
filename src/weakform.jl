@@ -110,14 +110,14 @@ function state_slots(slots)
     return S
 end
 
-affine_in(term, S) = arithmetic_in(term, S) && all(s -> !depends(Symbolics.derivative(term, s), S), S)
+affine_in(term, S) = arithmetic_in(term, S; branches = true) && all(s -> !depends(Symbolics.derivative(term, s), S), S)
 
 """
     classify(integrand, slots, test)
 
 Split the expanded `integrand` into additive terms and bucket each as `:source` (no state slot),
 `:bilinear` (every derivative with respect to a state slot is state-free and the state enters only through `+`,
-`*` and `/`, which excludes `sign`, `floor` and `ceil` whose derivative is zero) or `:nonlinear`. State slots
+`*` and `/` (or an `ifelse` on a state-free condition between such terms), which excludes `sign`, `floor` and `ceil` whose derivative is zero) or `:nonlinear`. State slots
 are the declared `slots.U`, `slots.G` and `slots.H` (if present). Returns `(kind, integrand, timedep,
 paramdep)` named tuples, one per non-empty bucket, where `timedep` means the bucket contains `slots.T`
 and `paramdep` that it contains a parameter slot of `slots.P`.

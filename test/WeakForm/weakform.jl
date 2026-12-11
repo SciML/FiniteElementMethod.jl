@@ -207,3 +207,13 @@ end
         @test [c.kind for c in classes] == [:bilinear, :nonlinear]
     end
 end
+
+@testset "an ifelse on a state-free condition between affine branches is bilinear" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, X = s.U[1], s.X[1]
+    @test [c.kind for c in classify(V * ifelse(X < 0.5, U, 2U), s, TestSlots(2))] == [:bilinear]
+    @test [c.kind for c in classify(V * ifelse(X < 0.5, 2U, U), s, TestSlots(2))] == [:bilinear]
+    @test [c.kind for c in classify(V * ifelse(U > 1.5, U, 2U), s, TestSlots(2))] == [:nonlinear]
+    @test [c.kind for c in classify(V * ifelse(X < 0.5, sign(U), U), s, TestSlots(2))] == [:nonlinear]
+end

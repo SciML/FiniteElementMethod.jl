@@ -143,11 +143,14 @@ function compile_tangent(ex, s, slots; expression = Val(false))
 end
 
 # Whether every call of `ex` that depends on `syms` is a `+`, `*` or `/`, so that `ex` is affine in them once its
-# derivatives are free of them.
-function arithmetic_in(ex, syms)
+# derivatives are free of them. With `branches`, an `ifelse` whose condition is free of `syms` and whose branches
+# pass the same walk counts too (a coordinate-dependent switch between affine terms).
+function arithmetic_in(ex, syms; branches = false)
     ex = Symbolics.unwrap(ex)
     (SymbolicUtils.iscall(ex) && depends(ex, syms)) || return true
-    return SymbolicUtils.operation(ex) in (+, *, /) && all(a -> arithmetic_in(a, syms), SymbolicUtils.arguments(ex))
+    op, args = SymbolicUtils.operation(ex), SymbolicUtils.arguments(ex)
+    branches && op === ifelse && return !depends(args[1], syms) && all(a -> arithmetic_in(a, syms; branches), args[2:3])
+    return op in (+, *, /) && all(a -> arithmetic_in(a, syms; branches), args)
 end
 
 """
