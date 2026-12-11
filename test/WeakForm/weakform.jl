@@ -214,6 +214,19 @@ end
     U, X = s.U[1], s.X[1]
     @test [c.kind for c in classify(V * ifelse(X < 0.5, U, 2U), s, TestSlots(2))] == [:bilinear]
     @test [c.kind for c in classify(V * ifelse(X < 0.5, 2U, U), s, TestSlots(2))] == [:bilinear]
+    for switch in (Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        @test [c.kind for c in classify(V * switch(X < 0.5, U, 2U), s, TestSlots(2))] == [:bilinear]
+        @test [c.kind for c in classify(V * switch(U > 1.5, U, 2U), s, TestSlots(2))] == [:nonlinear]
+    end
     @test [c.kind for c in classify(V * ifelse(U > 1.5, U, 2U), s, TestSlots(2))] == [:nonlinear]
     @test [c.kind for c in classify(V * ifelse(X < 0.5, sign(U), U), s, TestSlots(2))] == [:nonlinear]
+end
+
+@testset "a state-free nonlinear coefficient of the state stays bilinear" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, X, T, P = s.U[1], s.X[1], s.T, s.P[1]
+    for coefficient in (sin(X), cos(X) * exp(T), P, abs(X), max(X, 0.5), min(X, T), sqrt(abs(X)), log(1 + X^2), ifelse(X < 0.5, sin(X), exp(T)))
+        @test [c.kind for c in classify(V * coefficient * U, s, TestSlots(2))] == [:bilinear]
+    end
 end

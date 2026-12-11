@@ -8,6 +8,7 @@ include(joinpath(@__DIR__, "..", "frontend.jl"))
 
 using ModelingToolkit: t_nounits as t
 using SparseArrays: nnz
+using Symbolics: Symbolics
 
 @variables x y u(..)
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
@@ -102,6 +103,10 @@ end
         K_ref = stiffness(ifelse(x < 0.5, 1, 2) * U)
         @test stiffness(ifelse(x < 0.5, U, 2U)) ≈ K_ref
         @test stiffness(ifelse(x >= 0.5, 2U, U)) ≈ K_ref
+        for switch in (Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+            @test stiffness(switch(x < 0.5, U, 2U)) ≈ K_ref
+            @test stiffness(switch(x >= 0.5, 2U, U)) ≈ K_ref
+        end
         @test_throws "operators returns linear operators only" stiffness(ifelse(U > 1.5, U, 2U))
     end
 
