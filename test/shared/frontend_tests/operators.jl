@@ -108,14 +108,22 @@ end
             @test stiffness(switch(x >= 0.5, 2U, U)) ≈ K_ref
         end
         @test_throws "operators returns linear operators only" stiffness(ifelse(U > 1.5, U, 2U))
-        # Heads the structural check does not know are affine as far as the numeric probe can tell.
+        # Elementwise-linear heads of the state are bilinear; any other head of the state is nonlinear.
         @test stiffness(deg2rad(U)) ≈ stiffness((pi / 180) * U)
         @test stiffness(rad2deg(U)) ≈ stiffness((180 / pi) * U)
-        @test stiffness(U * float(2)) ≈ stiffness(2U)
         @test stiffness(real(U)) ≈ stiffness(U)
         for g in (sign, floor, ceil)
             @test_throws "operators returns linear operators only" stiffness(g(U))
         end
+    end
+
+    @testset "a state-free coefficient may use any head, wherever the mesh sits" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (4, 4); lo = (101.0, 0.0), hi = (102.0, 1.0)))
+        left = boundarypiece(Ω, :left)
+        U = u(t, x, y)
+        disc = FEMDiscretization(Ω, t; natural = [:right, :top, :bottom])
+        stiffness(reaction) = FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]; eq = Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U)) - reaction), disc).K
+        @test stiffness(sqrt(x - 100) * deg2rad(U)) ≈ stiffness(sqrt(x - 100) * (pi / 180) * U)
     end
 
     @testset "rejections" begin

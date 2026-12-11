@@ -143,17 +143,19 @@ function compile_tangent(ex, s, slots; expression = Val(false))
 end
 
 # Whether every call of `ex` that depends on `syms` is a `+`, `*` or `/`, so that `ex` is affine in them once its
-# derivatives are free of them. With `branches`, an `ifelse` (or `Symbolics.ifelse_eager` or `ifelse_branching`)
-# whose condition is free of `syms` and whose branches pass the same walk counts too (a coordinate-dependent switch
-# between affine terms).
+# derivatives are free of them. With `extended`, the elementwise-linear heads `LINEAR_HEADS` count too, and so does an
+# `ifelse` (or `Symbolics.ifelse_eager` or `ifelse_branching`) whose condition is free of `syms` and whose branches pass
+# the same walk (a coordinate-dependent switch between affine terms). Any other head applied to `syms` is not
+# known to be affine; a part of `ex` that is free of `syms` may use any head.
 const IFELSE_HEADS = (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+const LINEAR_HEADS = (+, -, *, /, deg2rad, rad2deg, real, conj, float, identity)
 
-function arithmetic_in(ex, syms; branches = false)
+function arithmetic_in(ex, syms; extended = false)
     ex = Symbolics.unwrap(ex)
     (SymbolicUtils.iscall(ex) && depends(ex, syms)) || return true
     op, args = SymbolicUtils.operation(ex), SymbolicUtils.arguments(ex)
-    branches && op in IFELSE_HEADS && return !depends(args[1], syms) && all(a -> arithmetic_in(a, syms; branches), args[2:3])
-    return op in (+, *, /) && all(a -> arithmetic_in(a, syms; branches), args)
+    extended && op in IFELSE_HEADS && return !depends(args[1], syms) && all(a -> arithmetic_in(a, syms; extended), args[2:3])
+    return op in (extended ? LINEAR_HEADS : (+, *, /)) && all(a -> arithmetic_in(a, syms; extended), args)
 end
 
 """

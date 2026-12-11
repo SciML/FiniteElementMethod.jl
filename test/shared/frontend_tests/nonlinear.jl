@@ -315,4 +315,8 @@ end
             @test interior_residual(g, c) ≈ g(c) atol = 1.0e-10
         end
     end
+    # Zero at every small state, so the term is not collinear in u only outside the values a finite sample would try.
+    for (c, expected) in ((1.0, 0.0), (60.0, 1.0))
+        @test interior_residual(v -> floor((v + 50) / 100), c) ≈ expected atol = 1.0e-10
+    end
 end

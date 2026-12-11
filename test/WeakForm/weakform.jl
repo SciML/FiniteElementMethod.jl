@@ -231,15 +231,17 @@ end
     end
 end
 
-@testset "heads the structural walk does not know are decided by the numeric probe" begin
+@testset "a state-dependent head outside the linear list is nonlinear, a state-free one is not" begin
     s = StateSlots(1, 2, 0)
     (; V) = TestSlots(2)
     U, X = s.U[1], s.X[1]
-    kind(g) = only(c.kind for c in classify(V * g(U), s, TestSlots(2)))
-    @testset "$g" for g in (deg2rad, rad2deg, v -> v * float(2), v -> sinpi(1 / 3) * v, real, v -> v * abs2(X))
-        @test kind(g) == :bilinear
+    kind(ex) = only(c.kind for c in classify(V * ex, s, TestSlots(2)))
+    @testset "$g" for g in (deg2rad, rad2deg, real, conj, float, identity)
+        @test kind(g(U)) == :bilinear
     end
-    @testset "$g" for g in (sign, floor, ceil, v -> ifelse(v > 1.5, 1, 0) * v, v -> clamp(v, -100, 100), v -> min(v, 1), v -> sign(X) * sign(v))
-        @test kind(g) == :nonlinear
+    @testset "$g" for g in (sign, floor, ceil, v -> floor((v + 50) / 100), v -> clamp(v, -100, 100), v -> min(v, 1), v -> ifelse(v > 1.5, 1, 0) * v, v -> sign(X) * sign(v))
+        @test kind(g(U)) == :nonlinear
     end
+    @test kind(sqrt(X - 100) * deg2rad(U)) == :bilinear
+    @test kind(sinpi(1 / 3) * U * abs2(X)) == :bilinear
 end

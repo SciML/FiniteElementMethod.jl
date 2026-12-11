@@ -110,55 +110,19 @@ function state_slots(slots)
     return S
 end
 
-# State values along which `affine_probe` samples a term: both signs and magnitudes from 0.4 to 17.
-const PROBE_POINTS = (-3.7, -0.4, 0.9, 2.3, 17.1)
-
-"""
-    affine_probe(term, S)
-
-Whether `term` is affine in each state slot it contains, tested numerically: every other symbol (coordinates, time,
-parameters, test slots, the other state slots) is fixed at a generic value and the term is evaluated at the
-`PROBE_POINTS` of the slot; the values must be collinear. A term that does not evaluate to a finite real is not
-affine. It decides the terms whose heads the structural walk `arithmetic_in` does not know (`deg2rad`, `float`).
-A function affine at the probe points but not globally (a kink between or beyond them) passes.
-"""
-function affine_probe(term, S)
-    vars = collect(Symbolics.get_variables(term))
-    state = [findfirst(v -> isequal(v, Symbolics.unwrap(s)), vars) for s in S]
-    state = filter(!isnothing, state)
-    base = [0.31 + 0.137i for i in eachindex(vars)]
-    try
-        f = Symbolics.build_function(Symbolics.unwrap(term), vars; expression = Val(false))
-        for k in state
-            ys = map(PROBE_POINTS) do x
-                point = copy(base)
-                point[k] = x
-                value = f(point)
-                return value isa Real && isfinite(value) ? float(value) : NaN
-            end
-            all(isfinite, ys) || return false
-            # The slope from the first point to each other point must agree.
-            slopes = [(ys[j] - ys[1]) / (PROBE_POINTS[j] - PROBE_POINTS[1]) for j in 2:length(ys)]
-            maximum(abs, slopes .- slopes[1]) <= 1.0e-10 * (1 + maximum(abs, ys)) || return false
-        end
-    catch
-        return false
-    end
-    return true
-end
-
 function affine_in(term, S)
     all(s -> !depends(Symbolics.derivative(term, s), S), S) || return false
-    return arithmetic_in(term, S; branches = true) || affine_probe(term, S)
+    return arithmetic_in(term, S; extended = true)
 end
 
 """
     classify(integrand, slots, test)
 
 Split the expanded `integrand` into additive terms and bucket each as `:source` (no state slot),
-`:bilinear` (every derivative with respect to a state slot is state-free and the term is affine in the state: the
-state enters only through `+`, `*` and `/` or an `ifelse` on a state-free condition, or else the numeric
-[`affine_probe`](@ref) finds it collinear; this excludes `sign`, `floor` and `ceil`, whose derivative is zero) or
+`:bilinear` (every derivative with respect to a state slot is state-free and the term is affine in the state: every
+part that depends on the state is built from `+`, `*`, `/`, the elementwise-linear heads `LINEAR_HEADS` and an
+`ifelse` on a state-free condition between such parts; any other head applied to the state, such as `sign`,
+`floor` or `ceil` whose derivative is zero, makes it nonlinear, which is always correct if not always the cheapest) or
 `:nonlinear`. State slots
 are the declared `slots.U`, `slots.G` and `slots.H` (if present). Returns `(kind, integrand, timedep,
 paramdep)` named tuples, one per non-empty bucket, where `timedep` means the bucket contains `slots.T`
