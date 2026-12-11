@@ -110,11 +110,14 @@ function state_slots(slots)
     return S
 end
 
+affine_in(term, S) = arithmetic_in(term, S) && all(s -> !depends(Symbolics.derivative(term, s), S), S)
+
 """
     classify(integrand, slots, test)
 
 Split the expanded `integrand` into additive terms and bucket each as `:source` (no state slot),
-`:bilinear` (every derivative with respect to a state slot is state-free) or `:nonlinear`. State slots
+`:bilinear` (every derivative with respect to a state slot is state-free and the state enters only through `+`,
+`*` and `/`, which excludes `sign`, `floor` and `ceil` whose derivative is zero) or `:nonlinear`. State slots
 are the declared `slots.U`, `slots.G` and `slots.H` (if present). Returns `(kind, integrand, timedep,
 paramdep)` named tuples, one per non-empty bucket, where `timedep` means the bucket contains `slots.T`
 and `paramdep` that it contains a parameter slot of `slots.P`.
@@ -124,7 +127,7 @@ function classify(integrand, slots, test)
     buckets = Dict(:bilinear => Num(0), :source => Num(0), :nonlinear => Num(0))
     for term in addterms(Symbolics.unwrap(Symbolics.expand(integrand)))
         kind = !depends(term, S) ? :source :
-            all(s -> !depends(Symbolics.derivative(term, s), S), S) ? :bilinear : :nonlinear
+            affine_in(term, S) ? :bilinear : :nonlinear
         buckets[kind] += term
     end
     out = @NamedTuple{kind::Symbol, integrand::Num, timedep::Bool, paramdep::Bool}[]

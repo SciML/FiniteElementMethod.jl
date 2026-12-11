@@ -197,3 +197,13 @@ end
     @test matches(classes, Dict(:bilinear => s.U[1] * V, :source => (1 + T) * X[1] * V / r))
     @test only(c.timedep for c in classes if c.kind === :bilinear) == false
 end
+
+@testset "a term with a zero symbolic derivative but not affine in the state is nonlinear" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    for g in (sign, floor, ceil)
+        classes = classify(V * g(s.U[1]) + V * s.U[1], s, TestSlots(2))
+        @test isequal(Dict(c.kind => c.integrand for c in classes)[:nonlinear], V * g(s.U[1]))
+        @test [c.kind for c in classes] == [:bilinear, :nonlinear]
+    end
+end
