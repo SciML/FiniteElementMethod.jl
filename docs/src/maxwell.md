@@ -87,8 +87,8 @@ symmetry of the operator, which a nonsymmetric block added with `add_term!` does
 
 The CPU side of this solver (the CSR layout and the per-frequency value update) is tested in the Maxwell test
 group, and the `MaxwellGPU` group checks that the extension loads and infers. The comparison of the GPU sweep with
-UMFPACK on a WR-90 guide runs only where `CUDA.functional()` holds; CI has no NVIDIA GPU, so run it by hand on a
-CUDA machine with `GROUP=MaxwellGPU julia --project=. -e 'using Pkg; Pkg.test()'`.
+UMFPACK on a WR-90 guide runs only where `CUDA.functional()` holds: CI runs the group on the self-hosted `gpu` runner, and
+on any other CUDA machine it runs with `GROUP=MaxwellGPU julia --project=. -e 'using Pkg; Pkg.test()'`.
 
 ```@docs
 MaxwellModel

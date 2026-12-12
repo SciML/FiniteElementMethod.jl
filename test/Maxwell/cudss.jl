@@ -1,5 +1,5 @@
 # The device-independent pieces of the cuDSS sweep solver: the CSR layout of the sweep operator, the
-# per-frequency value gather, and the error without the extension. The GPU solve itself is in test/GPU.
+# per-frequency value gather, and the error without the extension. The GPU solve itself is in test/MaxwellGPU.
 using FiniteElementMethod, Ferrite, SparseArrays, LinearAlgebra, Test
 using FiniteElementMethod: csr_layout, csr_values!
 

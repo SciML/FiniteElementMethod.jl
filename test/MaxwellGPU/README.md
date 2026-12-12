@@ -1,9 +1,10 @@
 # MaxwellGPU
 
 Tests of `CuDSSSolver`, the cuDSS GPU solver of `solve_sweep` (the `FiniteElementMethodCUDSSExt` extension). The
-group has its own environment (CUDA, CUDSS, JET) and is not part of `All` or of CI, which has no NVIDIA GPU.
+group has its own environment (CUDA, CUDSS, JET) and is not part of `All`. In CI it runs on the self-hosted `gpu`
+runner declared for it in `test/test_groups.toml`.
 
-Run it by hand on a machine with an NVIDIA GPU and a working CUDA driver, from the repository root:
+To run it by hand on a machine with an NVIDIA GPU and a working CUDA driver, from the repository root:
 
 ```sh
 GROUP=MaxwellGPU julia --project=. -e 'using Pkg; Pkg.test()'
