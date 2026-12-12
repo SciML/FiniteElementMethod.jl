@@ -24,6 +24,13 @@ const EXT = Base.get_extension(FiniteElementMethod, :FiniteElementMethodCUDSSExt
     @test_throws "SparseMatrixCSC" solver(Matrix(A), B, nothing)  # dense A is not for cuDSS
 end
 
+# GitHub Actions (self-hosted runners included) sets GITHUB_ACTIONS; there a dead CUDA must fail, not skip.
+if get(ENV, "GITHUB_ACTIONS", "") == "true"
+    @testset "CUDA is functional on the CI GPU runner" begin
+        @test CUDA.functional()
+    end
+end
+
 if CUDA.functional()
     @testset "cuDSS sweep equals UMFPACK" begin
         model = wr90(3.0, 30.0)
