@@ -1,7 +1,7 @@
 # Fields with their own element spaces and their own regions: `spaces` gives each dependent variable an interpolation
 # (here P2 for one field and P1 for the other), and `regions` restricts a field to the cells of a cell set.
 using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF, Symbolics, Test
-using Ferrite: generate_grid, addcellset!, Triangle, Vec
+using Ferrite: Ferrite, generate_grid, addcellset!, addfacetset!, Triangle, Quadrilateral, RefQuadrilateral, Vec
 using ModelingToolkit: t_nounits as t
 include(joinpath(@__DIR__, "..", "shared", "interface_helpers.jl"))
 
@@ -58,4 +58,32 @@ end
     @test sol(0.5, 0.3, 0.6; dv = w(t, x, y)) ≈ 1 + 0.2^2 + 0.5 atol = 1.0e-7
     @test isnan(@test_logs((:warn, r"assigned to cells where field :w is not defined"), sol(0.5, 0.8, 0.6; dv = w(t, x, y))))
     @test sol(0.5, 0.8, 0.6; dv = u(t, x, y)) ≈ 0.8^2 + 0.6^2 + 2 atol = 1.0e-7
+end
+
+@testset "region-boundary values and gradients do not depend on cell order" begin
+    U, W = u(t, x, y), w(t, x, y)
+    eqs = [Dt(U) ~ Δ(U), Dt(W) ~ 0]
+    for shape in (Triangle, Quadrilateral), reversed in (false, true)
+        original = generate_grid(shape, (4, 4), Vec(0.0, 0.0), Vec(1.0, 1.0))
+        cells = Ferrite.getcells(original)
+        grid = Ferrite.Grid(reversed ? reverse(cells) : cells, Ferrite.getnodes(original))
+        addcellset!(grid, "left_half", p -> p[1] <= 0.5)
+        addfacetset!(grid, "left", p -> p[1] ≈ 0.0)
+        addfacetset!(grid, "right", p -> p[1] ≈ 1.0)
+        addfacetset!(grid, "bottom", p -> p[2] ≈ 0.0)
+        addfacetset!(grid, "top", p -> p[2] ≈ 1.0)
+        Ω = MeshDomain(grid)
+        sides = boundarypiece.(Ω, (:left, :right, :bottom, :top))
+        bcs = [[u(t, Γ) ~ 0 for Γ in sides]; u(0, x, y) ~ 0; w(0, x, y) ~ 1 + x]
+        @named pdesys = PDESystem(eqs, bcs, [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.01)], [t, x, y], [U, W], [])
+        ip = Lagrange{shape === Triangle ? RefTriangle : RefQuadrilateral, 1}()
+        disc = FEMDiscretization(Ω, t; spaces = Dict(u => ip, w => ip), regions = Dict(w => Region(Ω, :left_half)))
+        sol = solve(discretize(pdesys, disc), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+        ys = range(0.05, 0.95; length = 5)
+        @test sol(0.01, 0.5, ys; dv = U) ≈ zeros(length(ys)) atol = 1.0e-9
+        @test sol(0.01, 0.5, ys; dv = W) ≈ fill(1.5, length(ys)) atol = 1.0e-9
+        @test sol(0.01, 0.5, ys; dv = Dx(W)) ≈ ones(length(ys)) atol = 1.0e-9
+        @test isnan(sol(0.01, 0.75, 0.2; dv = Dx(W), outside = :error))
+        @test_throws DomainError sol(0.01, 1.5, 0.2; dv = W, outside = :error)
+    end
 end
