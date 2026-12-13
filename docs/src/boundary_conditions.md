@@ -86,7 +86,8 @@ out in Cartesian-coordinate form in the equation.
 An initial condition is written as for MethodOfLines, `u(0, x, y) ~ f(x, y)`, at the start of
 the time interval. It must give the value of one dependent variable, be linear in it, and be
 finite at every node of the mesh; a non-finite value is an error naming the node. Every field
-with a time derivative needs one. A field without a time derivative, such as `v` in
+with a time derivative needs one. Repeated initial conditions for a field must give the same
+values at its nodes; conflicting values are errors. A field without a time derivative, such as `v` in
 `0 ~ Dx(Dx(v(t, x, y))) + …`, is algebraic: it needs no initial condition, and its equation
 must be paired with it through `FEMDiscretization(…; pairing = Dict(eq => v))` when the pairing
 cannot be inferred.
