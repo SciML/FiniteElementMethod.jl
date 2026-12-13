@@ -396,12 +396,18 @@ function normal_flux(A::FEMSolution, dv, Γ)
 end
 
 # L2 projection of the cellwise gradient onto the field's own space, assembled and factorised once
-# per field. Order 2p integrates both the mass matrix and the (p - 1)-degree gradient against
-# p-degree tests.
+# per field. On a curved triangle the products of the shape functions are weighted by det(J),
+# of degree at most 2(g - 1) for a degree-g mapping.
 function _gradient_projector(md, f::FieldInfo)
-    qr = Ferrite.QuadratureRule{Ferrite.getrefshape(f.ip)}(2 * _order(f.ip))
+    geometry = _geometry(md)
+    shape = Ferrite.getrefshape(f.ip)
+    order = 2 * _order(f.ip)
+    if shape === Ferrite.RefTriangle
+        order += 2 * (_order(geometry) - 1)
+    end
+    qr = Ferrite.QuadratureRule{shape}(order)
     proj = Ferrite.L2Projector(f.ip, _grid(md); qr_lhs = qr, set = _field_cells(_dh(md), f.name))
-    return (; proj, qr, cv = Ferrite.CellValues(qr, f.ip, _geometry(md)))
+    return (; proj, qr, cv = Ferrite.CellValues(qr, f.ip, geometry))
 end
 
 # Gradient component `d` of field `f` for dof vector `U`, projected and read at the vertices.
