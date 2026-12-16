@@ -85,20 +85,22 @@ end
 # Ferrite searches only the cells around the few nearest nodes, which misses points on graded
 # meshes, so every point it does not find is searched again among the cells whose bounding
 # box contains it.
-function _locate(grid, pts)
-    ph = Ferrite.PointEvalHandler(grid, pts; warn = false)
+function _locate(grid, pts; cellset = nothing)
+    ph = Ferrite.PointEvalHandler(grid, pts; cellset, warn = false)
     lost = findall(isnothing, ph.cells)
     isempty(lost) && return ph
-    boxes = map(1:Ferrite.getncells(grid)) do c
+    search_cells = cellset === nothing ? (1:Ferrite.getncells(grid)) : cellset
+    boxes = map(search_cells) do c
         xs = Ferrite.getcoordinates(grid, c)
         ntuple(d -> extrema(x[d] for x in xs), length(first(xs)))
     end
     for i in lost
         p = pts[i]
-        candidates = findall(boxes) do box
+        candidate_indices = findall(boxes) do box
             all(d -> (slack = sqrt(eps()) * (box[d][2] - box[d][1]); box[d][1] - slack <= p[d] <= box[d][2] + slack), eachindex(box))
         end
-        isempty(candidates) && continue
+        isempty(candidate_indices) && continue
+        candidates = search_cells[candidate_indices]
         found = Ferrite.PointEvalHandler(
             grid, [p]; cellset = candidates, search_nneighbors = Ferrite.getnnodes(grid), warn = false
         )
@@ -592,6 +594,24 @@ function _located(A::FEMSolution, pts, outside)
     return ph
 end
 
+# On a region boundary the mesh-wide handler can pick a cell that does not carry this
+# field. Retry only those points on the field's own cells, without changing the shared
+# handler or the mesh-wide interpretation of `outside = :error`.
+function _field_handler(ph, md, pts, f)
+    dh = _dh(md)
+    missing_field = findall(c -> c !== nothing && _cell_range(dh, c, f.name) === nothing, ph.cells)
+    isempty(missing_field) && return ph
+    retry = _locate(ph.grid, pts[missing_field]; cellset = _field_cells(dh, f.name))
+    all(isnothing, retry.cells) && return ph
+    cells, local_coords = copy(ph.cells), copy(ph.local_coords)
+    for (j, i) in enumerate(missing_field)
+        retry.cells[j] === nothing && continue
+        cells[i] = retry.cells[j]
+        local_coords[i] = retry.local_coords[j]
+    end
+    return Ferrite.PointEvalHandler(ph.grid, cells, local_coords)
+end
+
 _trace_call(md, f::FieldInfo) = md.time === nothing ? "sol(Γ; dv = $(f.dv))" :
     _time_last(md, f) ? "sol(Γ, t; dv = $(f.dv))" : "sol(t, Γ; dv = $(f.dv))"
 
@@ -623,7 +643,7 @@ function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
         return isempty(tshape) ? only(rows) : _stack(A, f, rows)
     end
     pts, pshape = _points(md, xs)
-    ph = _located(A, pts, outside)
+    ph = _field_handler(_located(A, pts, outside), md, pts, f)
     out = Matrix{eltype(first(states))}(undef, length(states), length(pts))
     for (k, U) in enumerate(states)
         out[k, :] .= g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
