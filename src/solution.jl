@@ -776,8 +776,10 @@ function _evaluate_observed(A::FEMSolution, ts, states, tshape, xs, (fn, terms, 
         kind === :coord && return permutedims(coords[findfirst(x -> isequal(term, Symbolics.unwrap(x)), md.x̄)][inside])
         f = _leaf_field(md, term)
         v = _evaluate(A, states, (nt,), xs, f, _gradkey(md, term), outside)
-        return (_time_last(md, f) ? permutedims(reshape(v, length(lost), nt)) :
-            reshape(v, nt, length(lost)))[:, inside]
+        return (
+            _time_last(md, f) ? permutedims(reshape(v, length(lost), nt)) :
+                reshape(v, nt, length(lost))
+        )[:, inside]
     end
     vals = _broadcast_observed(fn, (nt, length(inside)), map(value, terms, kinds))
     out = fill(eltype(vals) <: Number ? float(eltype(vals))(NaN) : NaN, nt, length(lost))
