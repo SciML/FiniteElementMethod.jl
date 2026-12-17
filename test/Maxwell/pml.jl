@@ -86,7 +86,10 @@ end
     @test_throws "in (0, 1)" CartesianPML("pml"; omega = 1.0, R = 1 - big"1e-30")
     @test_throws "finite" CartesianPML("pml"; omega = 1.0, order = big"1e400")
     @test_throws "in (0, 1)" CartesianPML("pml"; omega = 1.0, R = 1.0)
-    @test_throws "nonnegative" CartesianPML("pml"; omega = 1.0, order = -1)
+    @test_throws "positive" CartesianPML("pml"; omega = 1.0, order = -1)
+    @test_throws "positive" CartesianPML("pml"; omega = 1.0, order = 0)
+    @test_throws "positive" CartesianPML("pml"; omega = 1.0, order = NaN)
+    @test CartesianPML("pml"; omega = 1.0, order = 0.5).order == 0.5
     @test_throws "finite" CartesianPML("pml"; omega = 1.0, order = Inf)
     @test_throws "at least one" CartesianPML(String[]; omega = 1.0)
     @test_throws "lo < hi" CartesianPML("pml"; omega = 1.0, box = ((0, 0, 0), (1, 0, 1)))

@@ -18,7 +18,7 @@ wavenumber `k` by `exp(-k ∫ α dx)`. `Λ` is diagonal, so the operator stays c
 box of the cells not in the layer. The box must follow the mesh: cells not in the layer lie inside it and layer
 cells outside it, and a cell cut by one of its faces is an `ArgumentError`. Each of the six faces of the box has the layer thickness `d` from the box
 to the bounding box of the layer cells (zero means no stretching across that face), and on it
-`α = α_max (ξ/d)^order` at depth `ξ`, with `α_max = -(order + 1) ln R / (2 k_ref d)` and
+`α = α_max (ξ/d)^order` at depth `ξ` (`order` must be positive and finite: a constant profile jumps at the box and the quadrature cannot resolve it), with `α_max = -(order + 1) ln R / (2 k_ref d)` and
 `k_ref = omega sqrt(μ0 ε0)`: a plane wave of the reference angular frequency `omega` (rad/s) at normal
 incidence in vacuum comes back from a PEC-backed layer with amplitude `R`. Edges and corners of the layer
 multiply the stretchings of their faces.
@@ -43,7 +43,11 @@ function CartesianPML(cellsets; omega::Real, R::Real = 1.0e-6, order::Real = 2, 
     ω, r, m = Float64(omega), Float64(R), Float64(order)
     omega > 0 && 0 < ω < Inf || throw(ArgumentError("the PML reference angular frequency must be positive and finite, got $omega"))
     0 < R < 1 && 0 < r < 1 || throw(ArgumentError("the PML reflection R must be in (0, 1), got $R"))
-    order >= 0 && isfinite(m) || throw(ArgumentError("the PML grading order must be finite and nonnegative, got $order"))
+    order > 0 && isfinite(m) || throw(
+        ArgumentError(
+            "the PML grading order must be finite and positive, got $order: a constant profile (order 0) jumps at the inner interface and the quadrature cannot resolve it"
+        )
+    )
     corners = box === nothing ? nothing : map(c -> Ferrite.Vec{3, Float64}(Tuple(c)), (box[1], box[2]))
     corners === nothing || all(corners[1] .< corners[2]) ||
         throw(ArgumentError("the PML box needs lo < hi in every coordinate, got $box"))
