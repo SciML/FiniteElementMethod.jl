@@ -23,7 +23,8 @@ incidence in vacuum comes back from a PEC-backed layer with amplitude `R`. Edges
 multiply the stretchings of their faces.
 
 The stretching is frequency-independent (`α = σ/omega` frozen at the reference) and is conjugated for `ω < 0`, so
-that the operator satisfies `A(-ω) = conj(A(ω))` (a complex `ω` takes the branch of `real(ω)`); the attenuation scales with `k`: at `ω` the round trip is `R^(k/k_ref)` (in a waveguide `R^(β/k_ref)`). Name the outer faces of the
+that for real `eps_r` the operator satisfies `A(-ω) = conj(A(ω))` (a complex `eps_r` is used as given at both
+signs, and a complex `ω` takes the branch of `real(ω)`); the attenuation scales with `k`: at `ω` the round trip is `R^(k/k_ref)` (in a waveguide `R^(β/k_ref)`). Name the outer faces of the
 layer in `pec` to back it with a conductor. The layer must be filled with materials of positive real `eps_r` and positive
 `mu_r` (loss is allowed): for a negative-index filling the stretching would amplify the outgoing wave, so it is an
 `ArgumentError`. Wave ports and absorbing facet sets cannot touch layer cells.
