@@ -21,15 +21,15 @@ from the port face into the device.
 The port is a single-mode termination: the outgoing TE10 admittance acts on the TE10 amplitude of the trace only,
 through the rank-one term `p pᵀ / norm` (see [`FiniteElementMethod.WavePortData`](@ref)), which couples all the dofs of
 the port face. The rest of the trace, the evanescent higher modes, sees the natural (magnetic-wall) boundary at the port
-plane: it is reflected, not absorbed, so a lossless single-mode structure conserves power. A discontinuity near the
-port then excites evanescent modes that the port does not terminate, and `S` depends on the lead length unless at
-least about one decay length of uniform guide, `1 / sqrt(kc² - k²)` for the first evanescent mode (`kc = 2π/a` for TE20,
-`π/b` for TE01, `k = ω sqrt(μ0 ε0 εr μr)`), separates the discontinuity from the port.
+plane: it is reflected, not absorbed, so a lossless single-mode structure with no `absorbing` boundary conserves power.
+A discontinuity near the port then excites evanescent modes that the port does not terminate, and `S` depends on the
+lead length unless at least about one decay length of uniform guide, `1 / sqrt(kc² - k²)` for the first evanescent mode
+(`kc = 2π/a` for TE20, `π/b` for TE01, `k = ω sqrt(μ0 ε0 εr μr)`), separates the discontinuity from the port.
 
-Above cutoff the wave coefficients are power waves: the incident mode carries real axial power, and a lossless
-structure with only propagating ports has a unitary `S`. Below cutoff (`β = -iα`) the mode is evanescent and
-carries no real axial power, so the coefficients are generalized traveling-wave coefficients, normalised the same
-way and supported, but without an individual incident or outgoing power; `S` is then not power conserving.
+Above cutoff the wave coefficients are power waves: the incident mode carries real axial power, and a lossless structure
+with only propagating ports and no `absorbing` boundary has a unitary `S`. Below cutoff (`β = -iα`) the mode is
+evanescent and carries no real axial power, so the coefficients are generalized traveling-wave coefficients, normalised
+the same way and supported, but without an individual incident or outgoing power; `S` is then not power conserving.
 """
 struct WavePort
     facetset::String

@@ -59,10 +59,11 @@ individual incident or outgoing power, and `S` is not power conserving.
 
 A wave port is a single-mode TE10 termination: its admittance acts on the TE10 amplitude of the trace only (a rank-one
 term that couples all the dofs of the port face), and the evanescent higher modes see the natural (magnetic-wall)
-boundary at the port plane, so they are reflected, not absorbed, and a lossless single-mode structure conserves
-power. Keep about one decay length `1 / sqrt(kc² - k²)` of the first evanescent mode (`kc = 2π/a` for TE20, `π/b` for
-TE01) of uniform lead between a discontinuity and the port, otherwise `S` depends on the lead length. Wave ports need positive frequencies; a
-zero or negative `ω` is rejected, since a real system has `S(-ω) = conj(S(ω))`.
+boundary at the port plane, so they are reflected, not absorbed, and a lossless single-mode structure with no
+`absorbing` boundary conserves power. Keep about one decay length `1 / sqrt(kc² - k²)` of the first evanescent mode
+(`kc = 2π/a` for TE20, `π/b` for TE01) of uniform lead between a discontinuity and the port, otherwise `S` depends on the
+lead length. Wave ports need positive frequencies; a zero or negative `ω` is rejected, since a real system has
+`S(-ω) = conj(S(ω))`.
 
 A port must lie in an ordinary passive material: a complex `eps_r`, a nonzero conductivity, a non-positive `eps_r`
 or a non-positive `mu_r` at a port is rejected, because the power-wave normalisation above holds for a real wave
@@ -77,8 +78,8 @@ current `I/w` along `direction`; its voltage is the sheet average of the line in
 `V = (1/w) ∮ E⋅l̂ dS`. Every port is loaded by its reference impedance `Z0`, which adds
 `iωμ0 L/(w² Z0) g gᵀ` (`gᵢ = ∮ l̂⋅Nᵢ dS`) to the operator, and the driven port adds a 1 A current source in
 parallel, so `Sᵢⱼ = 2Vᵢ/sqrt(Z0ᵢZ0ⱼ) - δᵢⱼ`. Because the load, the source and the voltage use the same `g`,
-these circuit identities hold exactly for the discrete system. A lossless structure gives a unitary `S` when
-every port is a lumped port or a propagating wave port.
+these circuit identities hold exactly for the discrete system. A lossless structure with no `absorbing` boundary
+gives a unitary `S` when every port is a lumped port or a propagating wave port.
 `Z0` must be finite and positive. Sweeps, [`FiniteElementMethod.port_excitations`](@ref) and
 [`FiniteElementMethod.s_parameters`](@ref) need finite positive frequencies for every port: `εr = ε' - iε''` with
 `ε'' ≥ 0` describes a passive material for `ω > 0` only, and a real system has `S(-ω) = conj(S(ω))`.

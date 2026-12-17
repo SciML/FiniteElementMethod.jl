@@ -48,7 +48,7 @@ function solve_sweep(model::MaxwellModel, omegas; fields::Bool = false, solver =
         ω = omegas[bad]
         throw(
             ArgumentError(
-                iszero(ω) ? "a port sweep has no static (ω = 0) formulation: the ports and their excitations vanish there" :
+                iszero(ω) ? "a port sweep has no static (ω = 0) scattering formulation; use a positive frequency" :
                     "ports need finite positive frequencies, got ω = $ω"
             )
         )
