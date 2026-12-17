@@ -114,6 +114,16 @@ end
         pml = CartesianPML("pml"; omega = 1.0)
     )
     # A box given explicitly equal to the inferred one builds the same operator.
+    # A box face that cuts through cells stretches only part of the layer it sets the thickness of.
+    function slab(z)
+        g = generate_grid(Tetrahedron, (1, 1, 2), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 2.0))
+        addcellset!(g, "pml", x -> x[3] >= 1.0 - 1.0e-9)
+        return MaxwellModel(g; pml = CartesianPML("pml"; omega = 1.0, box = ((0, 0, 0), (1, 1, z))))
+    end
+    @test_throws "outside the inner PML box but not" slab(0.8)
+    @test_throws "inside the inner PML box but in" slab(1.2)
+    @test slab(1 - 1.0e-12) isa MaxwellModel
+    @test slab(1 + 1.0e-12) isa MaxwellModel
     inferred = MaxwellModel(grid(); pec = ["top"], pml = CartesianPML("pml"; omega = 2.0))
     explicit = MaxwellModel(grid(); pec = ["top"], pml = CartesianPML("pml"; omega = 2.0, box = ((-1, -1, -1), (1, 1, 0.5))))
     @test maxwell_operator(inferred, 2.0) == maxwell_operator(explicit, 2.0)

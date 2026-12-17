@@ -15,7 +15,8 @@ which is reflectionless at every angle of incidence on the continuum level and a
 wavenumber `k` by `exp(-k ∫ α dx)`. `Λ` is diagonal, so the operator stays complex symmetric.
 
 `box = (lo, hi)` gives the corners of the inner (physical) box in mesh units; by default it is the bounding
-box of the cells not in the layer. Each of the six faces of the box has the layer thickness `d` from the box
+box of the cells not in the layer. The box must follow the mesh: cells not in the layer lie inside it and layer
+cells outside it, and a cell cut by one of its faces is an `ArgumentError`. Each of the six faces of the box has the layer thickness `d` from the box
 to the bounding box of the layer cells (zero means no stretching across that face), and on it
 `α = α_max (ξ/d)^order` at depth `ξ`, with `α_max = -(order + 1) ln R / (2 k_ref d)` and
 `k_ref = omega sqrt(μ0 ε0)`: a plane wave of the reference angular frequency `omega` (rad/s) at normal
@@ -72,11 +73,18 @@ function _pml_profile(pml::CartesianPML, grid, in_pml, k_ref, L)
     d_lo, d_hi = thickness.(lo .- outer_lo), thickness.(outer_hi .- hi)
     all(iszero, d_lo) && all(iszero, d_hi) &&
         throw(ArgumentError("the PML cells do not extend beyond the inner box $((lo, hi)); the layer has zero thickness"))
+    # No box face may cut a cell. A face without a layer beyond it stretches nothing, so layer cells ignore it.
+    outside(x) = any((x .< lo .- tol) .| (x .> hi .+ tol))
+    inside(x) = all(((x .> lo .+ tol) .| iszero.(d_lo)) .& ((x .< hi .- tol) .| iszero.(d_hi)))
     for cell in eachindex(in_pml)
-        x = _centroid(grid, cell)
-        outside = any((x .< lo .- tol) .| (x .> hi .+ tol))
-        outside == in_pml[cell] ||
-            throw(ArgumentError("cell $cell is $(outside ? "outside" : "inside") the inner PML box but $(outside ? "not " : "")in the PML cell sets"))
+        X = Ferrite.getcoordinates(grid, cell)
+        if in_pml[cell]
+            inside(_centroid(grid, cell)) || any(inside, X) || continue
+            throw(ArgumentError("cell $cell is (partly) inside the inner PML box but in the PML cell sets"))
+        else
+            any(outside, X) || continue
+            throw(ArgumentError("cell $cell is (partly) outside the inner PML box but not in the PML cell sets"))
+        end
     end
     α_max(d) = d > 0 ? -(pml.order + 1) * log(pml.R) / (2 * k_ref * L * d) : 0.0
     a_lo, a_hi = α_max.(d_lo), α_max.(d_hi)
