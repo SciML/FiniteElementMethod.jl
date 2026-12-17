@@ -50,14 +50,31 @@ heat_operators(fe; kw...) = FEMOperators(fe.M, fe.K, fe.F, [:u => 1:length(fe.F)
 
         # Numeric u0 remake (du0 left inconsistent; Brown initialisation repairs it).
         u0b = [d in fe.prescribed ? 0.0 : 0.1 for d in 1:N]
-        sol3 = solve(remake(prob; u0 = u0b), DFBDF(); tol...)
+        prob3 = remake(prob; u0 = u0b)
+        sol3 = solve(prob3, DFBDF(); tol...)
         ref3 = solve(hand_daeproblem(fe.M, fe.K, fe.F, fe.prescribed, u0b, (0.0, 1.0)), DFBDF(); tol...)
         @test maximum(abs, sol3.u[end] - ref3.u[end]) <= 1.0e-8
 
-        # Upstream blocker 9: SciMLBase remake.jl `fill_vars` keys `idx_to_vsym` by a range for an
-        # array unknown, so symbolic u0 maps throw. When this starts passing, flip it to a real test.
-        @test_throws KeyError remake(prob; u0 = [u => fill(0.2, N)])
-        @test_throws KeyError remake(prob; u0 = [u[5] => 0.3])
+        # Symbolic u0 maps on the array unknown. Before SciMLBase 3.59 (SciML/SciMLBase.jl#1602)
+        # remake.jl `fill_vars` keyed `idx_to_vsym` by a range for an array unknown and threw.
+        if pkgversion(SciMLBase) < v"3.59"
+            @test_throws KeyError remake(prob; u0 = [u => fill(0.2, N)])
+            @test_throws KeyError remake(prob; u0 = [u[5] => 0.3])
+        else
+            u0c = fill(0.2, N)
+            prob4 = remake(prob; u0 = [u => u0c])
+            @test prob4.u0 == u0c
+            sol4 = solve(prob4, DFBDF(); tol...)
+            ref4 = solve(hand_daeproblem(fe.M, fe.K, fe.F, fe.prescribed, u0c, (0.0, 1.0)), DFBDF(); tol...)
+            @test maximum(abs, sol4.u[1][fe.prescribed]) == 0
+            @test maximum(abs, sol4.u[end] - ref4.u[end]) <= 1.0e-8
+            # A partial map sets one entry and keeps the others, Dirichlet dofs included, from prob.u0.
+            prob5 = remake(prob3; u0 = [u[5] => 0.3])
+            @test prob5.u0 == [d == 5 ? 0.3 : u0b[d] for d in 1:N]
+            sol5 = solve(prob5, DFBDF(); tol...)
+            ref5 = solve(hand_daeproblem(fe.M, fe.K, fe.F, fe.prescribed, prob5.u0, (0.0, 1.0)), DFBDF(); tol...)
+            @test maximum(abs, sol5.u[end] - ref5.u[end]) <= 1.0e-8
+        end
     end
 
     fe = heat2d(9)
