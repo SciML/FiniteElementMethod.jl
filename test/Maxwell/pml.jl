@@ -78,6 +78,13 @@ end
 
 @testset "PML input validation" begin
     @test_throws "positive" CartesianPML("pml"; omega = 0.0)
+    @test_throws "finite" CartesianPML("pml"; omega = Inf)
+    # Validity is that of the stored Float64, not of the value passed in.
+    @test_throws "finite" CartesianPML("pml"; omega = big"1e400")
+    @test_throws "positive" CartesianPML("pml"; omega = big"1e-400")
+    @test_throws "in (0, 1)" CartesianPML("pml"; omega = 1.0, R = big"1e-400")
+    @test_throws "in (0, 1)" CartesianPML("pml"; omega = 1.0, R = 1 - big"1e-30")
+    @test_throws "finite" CartesianPML("pml"; omega = 1.0, order = big"1e400")
     @test_throws "in (0, 1)" CartesianPML("pml"; omega = 1.0, R = 1.0)
     @test_throws "nonnegative" CartesianPML("pml"; omega = 1.0, order = -1)
     @test_throws "finite" CartesianPML("pml"; omega = 1.0, order = Inf)

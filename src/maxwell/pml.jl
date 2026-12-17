@@ -39,13 +39,14 @@ end
 function CartesianPML(cellsets; omega::Real, R::Real = 1.0e-6, order::Real = 2, box = nothing)
     names = cellsets isa AbstractString ? [String(cellsets)] : String.(collect(cellsets))
     isempty(names) && throw(ArgumentError("CartesianPML needs at least one cell set"))
-    omega > 0 || throw(ArgumentError("the PML reference angular frequency must be positive, got $omega"))
-    0 < R < 1 || throw(ArgumentError("the PML reflection R must be in (0, 1), got $R"))
-    isfinite(order) && order >= 0 || throw(ArgumentError("the PML grading order must be finite and nonnegative, got $order"))
+    ω, r, m = Float64(omega), Float64(R), Float64(order)
+    omega > 0 && 0 < ω < Inf || throw(ArgumentError("the PML reference angular frequency must be positive and finite, got $omega"))
+    0 < R < 1 && 0 < r < 1 || throw(ArgumentError("the PML reflection R must be in (0, 1), got $R"))
+    order >= 0 && isfinite(m) || throw(ArgumentError("the PML grading order must be finite and nonnegative, got $order"))
     corners = box === nothing ? nothing : map(c -> Ferrite.Vec{3, Float64}(Tuple(c)), (box[1], box[2]))
     corners === nothing || all(corners[1] .< corners[2]) ||
         throw(ArgumentError("the PML box needs lo < hi in every coordinate, got $box"))
-    return CartesianPML(names, float(omega), float(R), float(order), corners)
+    return CartesianPML(names, ω, r, m, corners)
 end
 
 function _bounding_box(grid, cells)
