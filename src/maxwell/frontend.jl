@@ -589,8 +589,10 @@ With `n = facet_normal(Γ)` and `Eb = [E(t, Γ)[c] for c in 1:3]`, the boundary 
   - the first-order absorbing (Silver-Müller) condition `cross(n, ν * curl(Eb, X)) .~ -sqrt(ε / μ) .*
     cross(n, cross(n, Dt.(Eb)))`, with `ε = a₂` and `ν = 1/μ` of the cells next to `Γ`, the model's `absorbing`.
     `Dt` becomes `iω`, so this is the model's `n × (μr⁻¹ ∇ × E) = -i k0 sqrt(εr/μr) n × (n × E)` with `k0 = ω`.
-    Any equivalent set of equations is accepted (a multiple, the other cross order, a linear combination):
-    at every facet the conditions must span exactly the two tangential equations of this one. The cells next to
+    Any equivalent set of equations is accepted (a multiple, the other cross order, a linear combination whose
+    terms cancel exactly). A combination whose coefficients are not exactly representable, such as 0.2 and 0.3, may
+    be rejected as "cannot be distinguished from rounding error", never silently dropped. At every facet the
+    conditions must span exactly the two tangential equations of this one. The cells next to
     `Γ` must be lossless (`a₁ = a₀ = 0`); a mismatched coefficient, impedance or sign is an error, since the
     model implements only the matched condition.
 

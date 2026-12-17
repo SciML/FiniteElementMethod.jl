@@ -102,8 +102,10 @@ Coefficients are real, so a complex permittivity `ε' - iε''` is only available
 The first-order absorbing condition is written in its time-domain form,
 `n × (ν ∇ × E) = -sqrt(ε/μ) n × (n × ∂ₜE)` with `ε = a₂` and `ν = 1/μ` of the cells next to the piece. With
 `∂ₜ = iω` and `ε0 = μ0 = 1` this is the model's `n × (μr⁻¹ ∇ × E) = -i k0 sqrt(εr/μr) n × (n × E)`, so the
-piece goes to `absorbing`. Any equivalent set of equations is accepted; at the actual normal of every facet the
-conditions must span exactly the two tangential equations of this one, and a different coefficient of
+piece goes to `absorbing`. Any equivalent set of equations is accepted, except that a combination whose coefficients
+are not exactly representable, such as 0.2 and 0.3, may be rejected as "cannot be distinguished from rounding
+error" rather than dropped. At the actual normal of every facet the conditions must span exactly the two tangential
+equations of this one, and a different coefficient of
 `curl E`, a different impedance, the opposite sign or an added term is an error. The cells next to the piece
 must be lossless (`a₁ = a₀ = 0`); a lossy one has no time-domain form here and needs `MaxwellModel`'s
 `absorbing` keyword.
