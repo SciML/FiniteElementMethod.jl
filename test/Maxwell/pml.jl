@@ -89,6 +89,8 @@ end
     @test_throws "positive" CartesianPML("pml"; omega = 1.0, order = -1)
     @test_throws "positive" CartesianPML("pml"; omega = 1.0, order = 0)
     @test_throws "positive" CartesianPML("pml"; omega = 1.0, order = NaN)
+    # Validity is that of the stored Float64: this order underflows to 0.0.
+    @test_throws "positive" CartesianPML("pml"; omega = 1.0, order = big"1e-400")
     @test CartesianPML("pml"; omega = 1.0, order = 0.5).order == 0.5
     @test_throws "finite" CartesianPML("pml"; omega = 1.0, order = Inf)
     @test_throws "at least one" CartesianPML(String[]; omega = 1.0)

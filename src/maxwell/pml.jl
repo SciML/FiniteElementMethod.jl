@@ -43,7 +43,7 @@ function CartesianPML(cellsets; omega::Real, R::Real = 1.0e-6, order::Real = 2, 
     ω, r, m = Float64(omega), Float64(R), Float64(order)
     omega > 0 && 0 < ω < Inf || throw(ArgumentError("the PML reference angular frequency must be positive and finite, got $omega"))
     0 < R < 1 && 0 < r < 1 || throw(ArgumentError("the PML reflection R must be in (0, 1), got $R"))
-    order > 0 && isfinite(m) || throw(
+    order > 0 && 0 < m < Inf || throw(
         ArgumentError(
             "the PML grading order must be finite and positive, got $order: a constant profile (order 0) jumps at the inner interface and the quadrature cannot resolve it"
         )
