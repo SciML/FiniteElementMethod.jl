@@ -122,8 +122,10 @@ function _pml_terms(pml::CartesianPML, dh, cv, pattern, cell_materials, mu0, eps
         _check_cellset(grid, name)
         in_pml[collect(Ferrite.getcellset(grid, name))] .= true
     end
+    topology = Ferrite.ExclusiveTopology(grid)
     for (kind, names) in boundary_sets, name in names, facet in get(grid.facetsets, name, ())
-        in_pml[facet[1]] && throw(ArgumentError("$kind facet set $(repr(name)) touches PML cells"))
+        touches = in_pml[facet[1]] || any(nb -> in_pml[nb[1]], Ferrite.getneighborhood(topology, grid, facet))
+        touches && throw(ArgumentError("$kind facet set $(repr(name)) touches PML cells"))
     end
     for cell in findall(in_pml)
         (; eps_r, mu_r) = cell_materials[cell]

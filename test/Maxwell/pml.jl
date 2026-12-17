@@ -113,6 +113,14 @@ end
         grid(); pec = ["left", "right", "front", "back"], ports = [WavePort("top"; a_direction = (1, 0, 0))],
         pml = CartesianPML("pml"; omega = 1.0)
     )
+    # A facet set on the physical side of the PML interface touches the layer through its neighbour.
+    g = generate_grid(Tetrahedron, (1, 1, 2), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 2.0))
+    addcellset!(g, "pml", x -> x[3] >= 1.0 - 1.0e-9)
+    interface = Set(Ferrite.create_facetset(g, x -> x[3] ≈ 1.0))
+    addfacetset!(g, "interface", filter(fi -> fi[1] ∉ Ferrite.getcellset(g, "pml"), collect(interface)))
+    @test_throws "absorbing facet set \"interface\" touches PML cells" MaxwellModel(
+        g; absorbing = ["interface"], pml = CartesianPML("pml"; omega = 1.0)
+    )
     # A box given explicitly equal to the inferred one builds the same operator.
     # A box face that cuts through cells stretches only part of the layer it sets the thickness of.
     function slab(z)
