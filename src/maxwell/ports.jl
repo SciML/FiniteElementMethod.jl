@@ -90,7 +90,7 @@ function _tangential_mass(dh, pattern, names, weight)
             dS = Ferrite.getdetJdV(fv, q)
             for i in 1:n, j in 1:n
                 Ni, Nj = Ferrite.shape_value(fv, q, i), Ferrite.shape_value(fv, q, j)
-                Be[i, j] += (dot(Ni, Nj) - dot(nq, Ni) * dot(nq, Nj)) * dS
+                Be[i, j] += dot(cross(nq, Ni), cross(nq, Nj)) * dS
             end
         end
         Ferrite.assemble!(asm, Ferrite.celldofs(fc), weight(Ferrite.cellid(fc)) .* Be)
@@ -157,6 +157,8 @@ function _wave_port(port::WavePort, dh, pattern, cell_materials, length_scale, c
     _check_facetset(grid, port.facetset)
     facets = Ferrite.getfacetset(grid, port.facetset)
     isempty(facets) && throw(ArgumentError("port facet set $(repr(port.facetset)) is empty"))
+    issubset(facets, _boundary_facets(grid)) ||
+        throw(ArgumentError("port facet set $(repr(port.facetset)) has interior facets; a wave port must lie on the boundary"))
     fv = _facet_values()
     # Geometry: one outward normal, the facet nodes and the area.
     normal = nothing
