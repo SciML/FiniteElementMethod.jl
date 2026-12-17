@@ -242,7 +242,7 @@ end
 # above 255 rad/s for a Float16.
 _frequency(ω::Number) = convert(promote_type(typeof(float(ω)), Float64), ω)
 
-_same_pattern(A, B) = A.colptr == B.colptr && rowvals(A) == rowvals(B)
+_same_pattern(A, B) = size(A) == size(B) && A.colptr == B.colptr && rowvals(A) == rowvals(B)
 
 """
     add_term!(model::MaxwellModel, block, coefficient)
