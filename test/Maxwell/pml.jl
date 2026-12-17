@@ -124,6 +124,14 @@ end
     @test_throws "inside the inner PML box but in" slab(1.2)
     @test slab(1 - 1.0e-12) isa MaxwellModel
     @test slab(1 + 1.0e-12) isa MaxwellModel
+    # A box thinner than a cell can pass between its vertices and centroid.
+    cube = generate_grid(Tetrahedron, (1, 1, 1), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 1.0))
+    addcellset!(cube, "pml", Set(1:getncells(cube)))
+    @test_throws "inside the inner PML box but in" MaxwellModel(cube; pml = CartesianPML("pml"; omega = 1.0, box = ((0.05, 0, 0), (0.1, 1, 1))))
+    # A layer cell may cross the planes of two faces beyond the box edge where they meet without entering the box.
+    corner = Vec{3}.([(1.7, 0.5, 0.5), (0.5, 0.5, 1.7), (1.7, 0.5, 1.7), (1.7, 1.0, 1.7)])
+    @test !FiniteElementMethod._overlaps_box(corner, zeros(3), ones(3), 1.0e-9)
+    @test FiniteElementMethod._overlaps_box(corner, zeros(3), [1.0, 1.0, 1.3], 1.0e-9)
     inferred = MaxwellModel(grid(); pec = ["top"], pml = CartesianPML("pml"; omega = 2.0))
     explicit = MaxwellModel(grid(); pec = ["top"], pml = CartesianPML("pml"; omega = 2.0, box = ((-1, -1, -1), (1, 1, 0.5))))
     @test maxwell_operator(inferred, 2.0) == maxwell_operator(explicit, 2.0)

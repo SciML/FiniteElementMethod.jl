@@ -59,7 +59,20 @@ function _bounding_box(grid, cells)
     return lo, hi
 end
 
-_centroid(grid, cell) = sum(Ferrite.getcoordinates(grid, cell)) / 4
+# Whether the tetrahedron X reaches more than tol into the box (lo, hi): no axis among the box normals, the face
+# normals and the edge-by-box-edge cross products separates them.
+function _overlaps_box(X, lo, hi, tol)
+    units = [Ferrite.Vec{3, Float64}(ntuple(k -> Float64(k == j), 3)) for j in 1:3]
+    faces = [cross(X[b] - X[a], X[c] - X[a]) for (a, b, c) in ((1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4))]
+    crosses = [cross(X[b] - X[a], u) for a in 1:3 for b in (a + 1):4 for u in units]
+    return all([units; faces; crosses]) do axis
+        iszero(norm(axis)) && return true
+        n = axis / norm(axis)
+        low, high = extrema(x -> dot(n, x), X)
+        high > sum(j -> min(n[j] * lo[j], n[j] * hi[j]), 1:3) + tol &&
+            low < sum(j -> max(n[j] * lo[j], n[j] * hi[j]), 1:3) - tol
+    end
+end
 
 # The stretching α(x) of the layer, from the inner box (lo, hi), the face thicknesses and their α_max.
 function _pml_profile(pml::CartesianPML, grid, in_pml, k_ref, L)
@@ -73,13 +86,16 @@ function _pml_profile(pml::CartesianPML, grid, in_pml, k_ref, L)
     d_lo, d_hi = thickness.(lo .- outer_lo), thickness.(outer_hi .- hi)
     all(iszero, d_lo) && all(iszero, d_hi) &&
         throw(ArgumentError("the PML cells do not extend beyond the inner box $((lo, hi)); the layer has zero thickness"))
-    # No box face may cut a cell. A face without a layer beyond it stretches nothing, so layer cells ignore it.
+    # No box face may cut a cell. A face without a layer beyond it stretches nothing, so layer cells ignore it:
+    # it is moved clear of them.
+    span = maximum(outer_hi .- outer_lo)
+    core_lo = ifelse.(d_lo .> 0, lo, min.(hi, outer_lo) .- span)
+    core_hi = ifelse.(d_hi .> 0, hi, max.(lo, outer_hi) .+ span)
     outside(x) = any((x .< lo .- tol) .| (x .> hi .+ tol))
-    inside(x) = all(((x .> lo .+ tol) .| iszero.(d_lo)) .& ((x .< hi .- tol) .| iszero.(d_hi)))
     for cell in eachindex(in_pml)
         X = Ferrite.getcoordinates(grid, cell)
         if in_pml[cell]
-            inside(_centroid(grid, cell)) || any(inside, X) || continue
+            _overlaps_box(X, core_lo, core_hi, tol) || continue
             throw(ArgumentError("cell $cell is (partly) inside the inner PML box but in the PML cell sets"))
         else
             any(outside, X) || continue
