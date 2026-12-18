@@ -197,3 +197,51 @@ end
     @test matches(classes, Dict(:bilinear => s.U[1] * V, :source => (1 + T) * X[1] * V / r))
     @test only(c.timedep for c in classes if c.kind === :bilinear) == false
 end
+
+@testset "a term with a zero symbolic derivative but not affine in the state is nonlinear" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    for g in (sign, floor, ceil)
+        classes = classify(V * g(s.U[1]) + V * s.U[1], s, TestSlots(2))
+        @test isequal(Dict(c.kind => c.integrand for c in classes)[:nonlinear], V * g(s.U[1]))
+        @test [c.kind for c in classes] == [:bilinear, :nonlinear]
+    end
+end
+
+@testset "an ifelse on a state-free condition between affine branches is bilinear" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, X = s.U[1], s.X[1]
+    @test [c.kind for c in classify(V * ifelse(X < 0.5, U, 2U), s, TestSlots(2))] == [:bilinear]
+    @test [c.kind for c in classify(V * ifelse(X < 0.5, 2U, U), s, TestSlots(2))] == [:bilinear]
+    for switch in (Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        @test [c.kind for c in classify(V * switch(X < 0.5, U, 2U), s, TestSlots(2))] == [:bilinear]
+        @test [c.kind for c in classify(V * switch(U > 1.5, U, 2U), s, TestSlots(2))] == [:nonlinear]
+    end
+    @test [c.kind for c in classify(V * ifelse(U > 1.5, U, 2U), s, TestSlots(2))] == [:nonlinear]
+    @test [c.kind for c in classify(V * ifelse(X < 0.5, sign(U), U), s, TestSlots(2))] == [:nonlinear]
+end
+
+@testset "a state-free nonlinear coefficient of the state stays bilinear" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, X, T, P = s.U[1], s.X[1], s.T, s.P[1]
+    for coefficient in (sin(X), cos(X) * exp(T), P, abs(X), max(X, 0.5), min(X, T), sqrt(abs(X)), log(1 + X^2), ifelse(X < 0.5, sin(X), exp(T)))
+        @test [c.kind for c in classify(V * coefficient * U, s, TestSlots(2))] == [:bilinear]
+    end
+end
+
+@testset "a state-dependent head outside the linear list is nonlinear, a state-free one is not" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, X = s.U[1], s.X[1]
+    kind(ex) = only(c.kind for c in classify(V * ex, s, TestSlots(2)))
+    @testset "$g" for g in (deg2rad, rad2deg, real, conj, float, identity)
+        @test kind(g(U)) == :bilinear
+    end
+    @testset "$g" for g in (sign, floor, ceil, v -> floor((v + 50) / 100), v -> clamp(v, -100, 100), v -> min(v, 1), v -> ifelse(v > 1.5, 1, 0) * v, v -> sign(X) * sign(v))
+        @test kind(g(U)) == :nonlinear
+    end
+    @test kind(sqrt(X - 100) * deg2rad(U)) == :bilinear
+    @test kind(sinpi(1 / 3) * U * abs2(X)) == :bilinear
+end
