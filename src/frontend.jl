@@ -169,7 +169,7 @@ function _paired(an, eqs, ctx, disc)
     an.nfields == length(eqs) ||
         throw(ArgumentError("the system has $(length(eqs)) equations for $(an.nfields) dependent variables"))
     explicit = Dict{Int, Int}()
-    for (eq, dv) in disc.pairing
+    for (eq, dv) in _lowered_options(disc.pairing, (a, b) -> isequal(_field_op(a), _field_op(b)), "pairing")
         e = findfirst(x -> isequal(x, eq), eqs)
         e === nothing && throw(ArgumentError("pairing key $eq is not an equation of the system"))
         f = findfirst(op -> isequal(op, _field_op(dv)), ctx.ops)
@@ -461,14 +461,16 @@ end
 
 function _lower(pdesys, disc::FEMDiscretization)
     _check_domains(pdesys, disc)
-    sys, replaced = PDEBase.make_pdesys_compatible(pdesys)
+    lowered = lower_vector_ops(pdesys)
+    sys, replaced = PDEBase.make_pdesys_compatible(lowered)
     v = PDEBase.VariableMap(sys, disc; replaced_vars = replaced)
     PDEBase.interface_errors(sys, v, disc)
     ctx = StrongForm.SlotContext(sys, v)
     periodic, bcs = _split_periodic(sys.bcs, ctx, disc.time)
     boundarymap = _boundary_map(bcs, v, disc)
     ics, _ = PDEBase.split_ics_bcs(boundarymap, v, disc)
-    an = _paired(StrongForm.analyse(sys, v, boundarymap; ibp = disc.ibp), pdesys.eqs, ctx, disc)
+    spans = any(key -> key isa Integer, keys(disc.ibp)) ? _lowering_spans(pdesys.eqs) : nothing
+    an = _paired(StrongForm.analyse(sys, v, boundarymap; ibp = _lowered_options(disc.ibp, _same_policy, "ibp", spans)), lowered.eqs, ctx, disc)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
     _check_periodic_conflicts(periodic, an, ctx)
     test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
