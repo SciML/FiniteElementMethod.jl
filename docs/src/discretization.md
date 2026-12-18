@@ -1,6 +1,6 @@
 # Discretization
 
-`FEMDiscretization`, `Galerkin`, `SUPG`, `add_boundary_pieces!` and `ferrite_grid` are exported, as are the PDEBase names a model needs
+`FEMDiscretization`, `Galerkin`, `SUPG`, `add_boundary_pieces!`, `ferrite_grid` and `gmsh_domain` are exported, as are the PDEBase names a model needs
 (`MeshDomain`, `Region`, `boundarypiece`, `boundarypieces`, `NormalDerivative`) and Ferrite's
 `Lagrange` and reference shapes. [Getting started](@ref) shows them in use.
 
@@ -25,6 +25,23 @@ add_boundary_pieces!
 
 ```@docs
 ferrite_grid
+```
+
+## Gmsh meshes
+
+With FerriteGmsh.jl loaded, `gmsh_domain` reads a `.msh` file into a `MeshDomain` in one line, without
+`using Ferrite`. Physical groups of dimension `dim - 1` become named facet sets; one used for an exterior
+boundary condition must contain only exterior facets. Only the mesh features listed below are supported; among
+other rules, `z` in 2D must be equal at all cell nodes, unless `flatten_tol` allows a range. Only MSH files are read unless `allow_scripts = true`, which lets Gmsh run a trusted `.geo` script:
+
+```julia
+using FiniteElementMethod, FerriteGmsh
+Ω = gmsh_domain("plate.msh")
+inlet = boundarypiece(Ω, :inlet)
+```
+
+```@docs
+gmsh_domain
 ```
 
 `discretize(pdesys, disc)` returns the `DAEProblem` of the discretization (the `NonlinearProblem` of a steady one, see [Steady problems](@ref)). `symbolic_discretize(pdesys, disc)`
