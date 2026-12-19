@@ -272,9 +272,11 @@ function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
     shape = Ferrite.getrefshape(Ferrite.getcelltype(grid))
     names = Symbol[nameof(op) for op in ctx.ops]
     ips = [get(disc.spaces, op, Ferrite.Lagrange{shape, 1}()) for op in ctx.ops]
-    for ip in ips
+    for (name, ip) in zip(names, ips)
         Ferrite.getrefshape(ip) == shape ||
             throw(ArgumentError("the interpolation $ip is not on the reference shape $shape of the mesh cells"))
+        applicable(Ferrite.getnbasefunctions, ip) ||
+            throw(ArgumentError("Ferrite does not implement the interpolation $ip for field $name"))
     end
     bcs = [
         (names[bc.field], String(bc.piece.name), (x, t) -> g(x, t, pvals))
