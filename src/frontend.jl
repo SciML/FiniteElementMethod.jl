@@ -399,7 +399,7 @@ end
 
 function _initial_values(ics, ctx, space, coords, an, names, pvals)
     u0 = zeros(Ferrite.ndofs(space.dh))
-    given = falses(length(names))
+    initial_conditions = Vector{Union{Nothing, Equation}}(nothing, length(names))
     params = Dict{Any, Any}(p => v for (p, v) in zip(ctx.params, pvals))
     for ic in ics
         ex = unwrap(ic.lhs - ic.rhs)
@@ -415,15 +415,26 @@ function _initial_values(ics, ctx, space, coords, an, names, pvals)
         (_depends(a, [z]) || isequal(a, 0)) && throw(ArgumentError("initial condition $ic must be linear in $(Num(call))"))
         value = substitute(-substitute(r, Dict(z => 0)) / a, params)
         fun = Symbolics.build_function(value, ctx.sivs...; expression = Val(false))
+        previous_ic = initial_conditions[f]
         for d in field_range(space, names[f])
-            u0[d] = fun(coords[d]...)
-            isfinite(u0[d]) ||
-                throw(ArgumentError("initial condition $ic is not finite at the node coordinate $(Tuple(coords[d])): $(u0[d])"))
+            initial_value = convert(eltype(u0), fun(coords[d]...))
+            isfinite(initial_value) ||
+                throw(ArgumentError("initial condition $ic is not finite at the node coordinate $(Tuple(coords[d])): $initial_value"))
+            if previous_ic === nothing
+                u0[d] = initial_value
+            elseif initial_value != u0[d]
+                throw(
+                    ArgumentError(
+                        "conflicting initial conditions for field $(names[f]) at node coordinate $(Tuple(coords[d])): " *
+                            "$previous_ic gives $(u0[d]), but $ic gives $initial_value"
+                    )
+                )
+            end
         end
-        given[f] = true
+        initial_conditions[f] = something(previous_ic, ic)
     end
     for (f, op) in enumerate(ctx.ops)
-        given[f] || !any(m -> _depends(m, [an.slots.Ud[f]]), an.mass) ||
+        initial_conditions[f] !== nothing || !any(m -> _depends(m, [an.slots.Ud[f]]), an.mass) ||
             throw(ArgumentError("$op has a time derivative but no initial condition"))
     end
     return u0

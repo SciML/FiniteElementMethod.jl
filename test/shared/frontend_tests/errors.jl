@@ -141,6 +141,23 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         @test occursin("is not finite at the node coordinate (0.0, 0.0)", msg)
     end
 
+    @testset "repeated initial conditions" begin
+        Ω = box()
+        bcs = dirichlet(Ω)
+        linear = u(0, x, y) ~ x
+        quadratic = u(0, x, y) ~ x^2
+        for (first_ic, second_ic) in ((linear, quadratic), (quadratic, linear))
+            msg = errmsg(() -> lower([heat], [bcs; first_ic; second_ic], Ω))
+            @test occursin("ArgumentError: conflicting initial conditions for field u", msg)
+            @test occursin(string(first_ic), msg)
+            @test occursin(string(second_ic), msg)
+        end
+
+        single = lower([heat], [bcs; linear], Ω)
+        repeated = lower([heat], [bcs; linear; 2 * u(0, x, y) ~ 2 * x], Ω)
+        @test repeated.u0 == single.u0
+    end
+
     @testset "essential condition coupling two fields" begin
         Ω = box()
         eqs = [heat, Dt(v(t, x, y)) ~ Dx(Dx(v(t, x, y))) + Dy(Dy(v(t, x, y)))]
