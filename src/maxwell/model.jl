@@ -55,7 +55,7 @@ with `n × E = 0` on the facet sets named in `pec` and the natural condition `n 
 rest of the boundary, except for the facet sets named in `absorbing`, which carry the first-order
 Silver-Müller absorbing condition `n × (μr⁻¹ ∇ × E) = -i k0 sqrt(εc/μr) n × (n × E)` with `εc = εr - iσ/(ωε0)` (the outgoing root: for a negative real `εc/μr`, `-i sign(ω) sign(μr) sqrt(|εc/μr|)`), and the
 [`WavePort`](@ref)s in `ports`. The facet sets of `absorbing` and `ports` must lie on the exterior boundary (an
-interior facet, shared by two cells, is an `ArgumentError`), and no facet may lie in two of them.
+interior facet, shared by two cells, is an `ArgumentError`), and no facet may lie in two of them, or in both `absorbing` and `pec`.
 
 `materials` maps cell set names of `grid` (as `FerriteGmsh.togrid` makes from Gmsh physical groups) to
 [`MaxwellMaterial`](@ref)s; cells in no named set are vacuum, and a cell in two named sets is an error.
@@ -120,6 +120,11 @@ function MaxwellModel(
     for (i, (kind_i, name_i)) in pairs(conditions), (kind_j, name_j) in conditions[(i + 1):end]
         isdisjoint(Ferrite.getfacetset(grid, name_i), Ferrite.getfacetset(grid, name_j)) ||
             throw(ArgumentError(lazy"facet sets $(repr(name_i)) ($kind_i) and $(repr(name_j)) ($kind_j) share facets: a facet can carry only one absorbing or wave port condition"))
+    end
+    # PEC elimination would silently drop the absorption. (A port with a PEC facet is rejected when it is assembled.)
+    for name in absorbing, pec_name in pec
+        isdisjoint(Ferrite.getfacetset(grid, name), Ferrite.getfacetset(grid, pec_name)) ||
+            throw(ArgumentError(lazy"facet sets $(repr(name)) (absorbing) and $(repr(pec_name)) (pec) share facets: a PEC facet cannot also be absorbing"))
     end
     cell_materials = _cell_materials(grid, materials)
 

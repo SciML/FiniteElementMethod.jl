@@ -37,7 +37,7 @@ function _region_block(model, cells, curl::Bool, weight)
                 )
             end
         end
-        Ferrite.assemble!(asm, Ferrite.celldofs(cc), weight(Ferrite.cellid(cc)) .* Ke)
+        Ferrite.assemble!(asm, Ferrite.celldofs(cc), Ke .*= weight(Ferrite.cellid(cc)))
     end
     return dropzeros!(block)
 end

@@ -475,3 +475,21 @@ end
         @test FiniteElementMethod._admittance(complex(eps_r), mu_r, ω)^2 ≈ eps_r / mu_r
     end
 end
+
+@testset "a facet cannot be both PEC and absorbing" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    addfacetset!(grid, "top_alias", x -> x[3] ≈ 2.0)
+    for name in ("top", "top_alias")
+        @test_throws "share facets" MaxwellModel(grid; pec = [name], absorbing = ["top"], eps0 = 1.0, mu0 = 1.0)
+    end
+end
+
+@testset "a sweep flattens its frequencies and records the operator only with fields" begin
+    model = wr90(5.0, 10.0)
+    sweep = solve_sweep(model, [F10 1.1F10])
+    @test sweep.omegas == [F10, 1.1F10]
+    @test sweep.S == solve_sweep(model, [F10, 1.1F10]).S
+    @test sweep.operator === nothing
+    @test solve_sweep(model, Float64[]).operator === nothing
+    @test solve_sweep(model, [F10]; fields = true).operator == model.terms
+end

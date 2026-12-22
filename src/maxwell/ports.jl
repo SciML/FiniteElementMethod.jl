@@ -94,7 +94,7 @@ function _tangential_mass(dh, pattern, names, weight)
                 Be[i, j] += (dot(Ni, Nj) - dot(nq, Ni) * dot(nq, Nj)) * dS
             end
         end
-        Ferrite.assemble!(asm, Ferrite.celldofs(fc), weight(Ferrite.cellid(fc)) .* Be)
+        Ferrite.assemble!(asm, Ferrite.celldofs(fc), Be .*= weight(Ferrite.cellid(fc)))
     end
     return block
 end
