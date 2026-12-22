@@ -3,6 +3,14 @@ using FiniteElementMethod, Test
 include(joinpath(@__DIR__, "..", "..", "examples", "readme_code.jl"))
 using SciMLBase: SciMLBase
 
+@testset "README module" begin
+    mod = Base.invokelatest(readme_module, :ReadmeInclude)
+    path = joinpath(mktempdir(), "included.jl")
+    write(path, "here = @__MODULE__")
+    Base.include_string(mod, "include($(repr(path)))")   # the Navier–Stokes block includes its mesh this way
+    @test Base.invokelatest(getglobal, mod, :here) === mod
+end
+
 @testset "README showcase" begin
     m = Base.invokelatest(run_readme)   # defined by the include above
     sol, u, x, y, t = m.sol, m.u, m.x, m.y, m.t
