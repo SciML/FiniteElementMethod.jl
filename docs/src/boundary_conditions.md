@@ -266,6 +266,8 @@ is an error that names the problem; nothing falls back to `mtkcompile`.
 |:--- |:--- |
 | A time-dependent coefficient in the mass or stiffness operator, such as `grad ⋅ ((1 + t) * grad(u))` | error |
 | A time-dependent Robin coefficient, such as `Dn(u(t, Γ)) + (1 + t) * u(t, Γ) ~ 0` | error |
+| In an equation with `Grad`, `Divergence`, `Curl` or `Laplacian`, an array without declared axes (`@parameters q::Vector{Float64}`) used as a whole, such as `grad ⋅ (u * q)` | error; declare the axes, as in `q[1:2]`. An element `q[1]` is a scalar to the operators |
+| A symbolic index into a computed vector, such as `grad(u)[i]` | error; use an integer or a range |
 | `FEMDiscretization(…; codegen = :mtk)` | error |
 | A mesh with mixed cell types | error |
 | A periodic condition `u(t, Γa) ~ u(t, Γb)` between pieces that are not translates of each other | error naming both pieces |

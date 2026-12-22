@@ -275,7 +275,7 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
         eqs = lower_vector_ops([matrix])
         @test length(eqs) == 4
         @test isequal(eqs[2].lhs, Dx(V)) && isequal(eqs[3].lhs, Dy(U))   # column-major
-        @test length(FiniteElementMethod._lowering_spans([matrix, 0 ~ Dx(U)])[1]) == 4
+        @test length.(FiniteElementMethod._lowered_groups([matrix, 0 ~ Dx(U)])) == [4, 1]
     end
 
     @testset "a matrix of scalar equations in a PDESystem is flattened" begin
@@ -307,7 +307,15 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
             return operators(pdesys, FEMDiscretization(pdesys.domain[1].domain; boundary_check = :off))
         end
         second = 0 ~ Dx(Dx(B[0])) + Dy(Dy(B[1])) + B[1]
-        @test same_operators(system([0 ~ Divergence(X)(B) + B[0], second]), system([0 ~ Dx(B[0]) + Dy(B[1]) + B[0], second]))
+        for (lazy, hand) in (
+                Divergence(X)(B) => Dx(B[0]) + Dy(B[1]),
+                Divergence(X)(2B) => Dx(2B[0]) + Dy(2B[1]),
+                Divergence(X)(B + [x, y]) => Dx(B[0] + x) + Dy(B[1] + y),
+                sum(B) + Grad(X)(B[1])[1] => B[0] + B[1] + Dx(B[1]),
+                (2B)[1] + Grad(X)(B[1])[1] => 2B[1] + Dx(B[1]),
+            )
+            @test same_operators(system([0 ~ lazy + B[0], second]), system([0 ~ hand + B[0], second]))
+        end
     end
 
     @testset "indexing a computed gradient and offset fields in one expression" begin
@@ -367,6 +375,34 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
                 lowered = only(lower_vector_ops([0 ~ Laplacian(X)(U) + read - other])).rhs
                 @test isequal(lowered, Dx(Dx(U)) + Dy(Dy(U)) + read - other)
             end
+        end
+    end
+
+    @testset "arrays without declared axes: an element is a scalar, an operand that must be split is an error" begin
+        U = u(x, y)
+        @parameters q::Vector{Float64}
+        @test isequal(only(lower_vector_ops([0 ~ Laplacian(X)(U) + q[1]])).rhs, Dx(Dx(U)) + Dy(Dy(U)) + q[1])
+        err = try
+            lower_vector_ops([0 ~ grad ⋅ (U * q)])
+        catch e
+            e
+        end
+        @test err isa ArgumentError && occursin("no declared axes", err.msg)
+    end
+
+    @testset "a component of a differentiated gradient is the differentiated component" begin
+        U = u(x, y)
+        @test isequal(only(lower_vector_ops([0 ~ Dx(grad(U))[2] + Dx(grad(U)[1])])).rhs, Dx(Dy(U)) + Dx(Dx(U)))
+    end
+
+    @testset "a Pair is not an equation" begin
+        for pair in (u(0, x, y) => 0, [u(0, x, y) => 0])
+            err = try
+                lower_vector_ops([Dt(ut) ~ Laplacian(X)(ut), pair])
+            catch e
+                e
+            end
+            @test err isa ArgumentError && occursin("is a `Pair`", err.msg)
         end
     end
 
@@ -456,13 +492,18 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
 
     @testset "an operator in a variable that is not an independent variable of the system is an error" begin
         Ω = square()
-        @named pdesys = PDESystem([0 ~ Laplacian([x, z])(u(x, y))], Equation[], [(x, y) ∈ Ω], [x, y], [u(x, y)], [])
-        err = try
-            lower_vector_ops(pdesys)
-        catch e
-            e
+        U = u(x, y)
+        for rhs in (Laplacian([x, z])(U), (Grad([x, z]) ⋅ Grad([x, z]))(U), Divergence([x, z])(grad(U)), Dx(Laplacian([x, z])(U)))
+            @named pdesys = PDESystem([0 ~ rhs], Equation[], [(x, y) ∈ Ω], [x, y], [U], [])
+            for f in (lower_vector_ops, sys -> discretize(sys, FEMDiscretization(Ω; boundary_check = :off)))
+                err = try
+                    f(pdesys)
+                catch e
+                    e
+                end
+                @test err isa ArgumentError && occursin("z is not an independent variable of the PDESystem", err.msg)
+            end
         end
-        @test err isa ArgumentError && occursin("z is not an independent variable of the PDESystem", err.msg)
     end
 
     @testset "a steady Poisson problem written with the Laplacian converges like the hand-written one" begin

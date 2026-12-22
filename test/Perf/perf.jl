@@ -4,7 +4,10 @@
 include(joinpath(@__DIR__, "..", "shared", "references.jl"))
 using AllocCheck: check_allocs
 using FiniteElementMethod: NonlinearOperator, residual!, assemble_linear!, assemble_nonlinear!, LinearOp, NonlinearOp, _split, _kernels!,
-    _facet_groups!, _start_cell!, _flat_equations, lower_vector_ops
+    _facet_groups!, _start_cell!, _flat_equations, lower_vector_ops,
+    FEMDiscretization, MeshDomain, boundarypieces, rectangle_grid
+using ModelingToolkit: PDESystem, @named
+using Symbolics: Grad
 
 const TIME_GATE = 3.0     # spec §6.6 item 1: within 3× of the hand-written loop
 const NRUNS = 10
@@ -229,6 +232,40 @@ end
         a, b = allocations(f, small), allocations(f, large)
         @info "bytes for 1024 and 2048 scalar equations" f small = a large = b
         @test b < 3a
+    end
+end
+
+# A symbolic expression stores a repeated subexpression once, and the lowering must cost in proportion to what is stored:
+# each layer of `c = sin(c) + cos(c)` adds three terms but doubles the written-out tree.
+@testset "lowering shared and nested vector operators allocates in proportion to the stored graph" begin
+    V, ∇ = u(x, y), Grad([x, y])
+    repeated(f, c, n) = foldl((c, _) -> f(c), 1:n; init = c)
+    allocations(f, arg) = (f(arg); @allocated f(arg))
+    layer(c) = sin(c) + cos(c)
+
+    # The seed cancels once the gradient is written out, so the source is a number in the hand-written system.
+    Ω = MeshDomain(rectangle_grid(Triangle, (2, 2)))
+    function model(source)
+        @named pdesys = PDESystem(
+            [0 ~ Dx(Dx(V)) + Dy(Dy(V)) + source], [u(Γ) ~ 0 for Γ in boundarypieces(Ω)], [(x, y) ∈ Ω], [x, y], [V], []
+        )
+        return pdesys
+    end
+    assembled(pdesys) = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω))
+    seed = sum(∇(V)) - Dx(V) - Dy(V)
+    shared = map((8, 12, 16)) do n
+        lazy, hand = assembled(model(repeated(layer, seed, n))), assembled(model(repeated(layer, 0.0, n)))
+        @test lazy.K ≈ hand.K && lazy.F ≈ hand.F
+        allocations(assembled, model(repeated(layer, seed, n)))
+    end
+    # A source that does not cancel, through the lowering alone.
+    kept = map(n -> allocations(lower_vector_ops, model(repeated(layer, ∇(V)[1], n))), (8, 12, 16))
+    nested(n) = repeated(c -> ∇(c)[1], V, n)
+    @test isequal(only(lower_vector_ops([0 ~ nested(40)])).rhs, repeated(Dx, V, 40))
+    gradients = map(n -> allocations(lower_vector_ops, [0 ~ nested(n)]), (40, 80, 160))
+    @info "bytes for shared and nested vector operators" shared kept gradients
+    for bytes in (shared, kept, gradients), i in 1:2
+        @test bytes[i + 1] < 3bytes[i]
     end
 end
 
