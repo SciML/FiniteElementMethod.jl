@@ -471,22 +471,40 @@ function _recognise_boundaries(bcs, fields, pvals, ctx, domain, cells, ω)
             n = [abs(x) < 1.0e-14 ? 0.0 : x for x in n]
             Cn = reshape(_real_values(C_at(n...), "a coefficient of the condition"), length(Bs), 15)
             # Each entry is classified by its value v, its error bound err (`_value_error`) and its exact value on the
-            # same inputs (`_exact_value`), and by nothing else, so that no other equation can change the outcome:
+            # same inputs (`_exact_value`), and never by the other equations, so that none of them can change the outcome:
             #   exactly 0 (a truly vanishing coefficient such as n[1] * E at n[1] = 0 on the snapped normal): zero;
             #   |v| > 4 err: nonzero, kept (the factor 4 allows for the compiled evaluation summing in another order
             #     than the bound);
-            #   otherwise ambiguous, rejected, even where v rounds to 0. An error interval that contains zero does not
-            #     show that the coefficient is zero (1e15 (n[1] + 0.25 n[3]) + 1 is exactly 1, n[1] + 0.25 n[3] + 1e-16
-            #     is 1e-16, and + 1e-20 is 1e-20), and dropping it would silently delete an independent equation.
-            # So a redundant combination of the equations is recognised only where it cancels exactly; one whose
+            #   otherwise ambiguous, even where v rounds to 0, and rejected on an absorbing facet. An error interval that
+            #     contains zero does not show that the coefficient is zero (1e15 (n[1] + 0.25 n[3]) + 1 is exactly 1,
+            #     n[1] + 0.25 n[3] + 1e-16 is 1e-16, and + 1e-20 is 1e-20), and dropping it would silently delete an
+            #     independent equation.
+            # So a redundant combination of absorbing equations is recognised only where it cancels exactly; one whose
             # cancellation leaves a rounding-level residue (r3 - 0.2 r1 - 0.3 r2 on an oblique face) is rejected as
             # ambiguous, and should be written without cancelling terms.
+            # On a perfect-conductor facet an ambiguous coefficient of E is kept where its error is at the rounding level
+            # of its own equation: it then cannot change the direction that the tangentiality and rank checks below judge
+            # (0.2 r1 + 0.3 r2 on an oblique face has such a coefficient of E₃). An equation with a larger error is
+            # rejected unless its exact values are tangential. Then it adds nothing to n × E = 0 but is no evidence of it
+            # either (r3 - 0.2 r1 - 0.3 r2), so it is left out and the others must give both tangential conditions.
             normal = Dict(unwrap(slots.N[d]) => n[d] for d in 1:3)
+            vanishes = [iszero(_exact_value(unwrap(ex), normal)) for ex in C]
+            Cn[vanishes] .= 0.0
+            # Absorbing or perfect conductor is decided here, from the equations at the actual normal: a derivative whose
+            # coefficient vanishes there (n[1] * Dt(E) on a face with n[1] = 0) does not make the condition absorbing.
+            facet_abc = any(!iszero, Cn[:, 1:12])
+            uncertain = falses(length(Bs))
             for i in eachindex(Bs), j in 1:15
+                vanishes[i, j] && continue
                 value, error = _value_error(unwrap(C[i, j]), normal)
-                vanishes = iszero(_exact_value(unwrap(C[i, j]), normal))
-                vanishes && (Cn[i, j] = 0.0)
-                vanishes || abs(value) > 4error || throw(
+                abs(value) > 4error && continue
+                if !facet_abc && j > 12
+                    4error <= 64 * eps() * norm(Cn[i, 13:15]) && continue
+                    row = [_exact_value(unwrap(ex), normal) for ex in C[i, 13:15]]
+                    uncertain[i] = abs(dot(row, n)) <= 64 * eps() * dot(abs.(row), abs.(n))
+                    uncertain[i] && continue
+                end
+                throw(
                     ArgumentError(
                         "the coefficient of $(W[j]) in equation $(eqBs[i][1]) of the conditions on $name at facet $((facet[1], facet[2])) " *
                             "evaluates to $value with a rounding error bound of $error: it cannot be distinguished from rounding error at the " *
@@ -495,12 +513,9 @@ function _recognise_boundaries(bcs, fields, pvals, ctx, domain, cells, ω)
                 )
             end
             where = "on $name at facet $((facet[1], facet[2])) with normal $(Tuple(round.(n; digits = 6)))"
-            # Absorbing or perfect conductor is decided here, from the equations at the actual normal: a derivative whose
-            # coefficient vanishes there (n[1] * Dt(E) on a face with n[1] = 0) does not make the condition absorbing.
-            facet_abc = any(!iszero, Cn[:, 1:12])
             push!(abc_facets, facet_abc)
             if !facet_abc
-                Cn = Cn[:, 13:15]
+                Cn = Cn[.!uncertain, 13:15]
                 # Each equation is judged by its own size, so that one written with a large coefficient hides no other.
                 Cn = Cn[[norm(Cn[i, :]) > 0 for i in axes(Cn, 1)], :]
                 Cn = Cn ./ norm.(eachrow(Cn))
