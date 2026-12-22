@@ -53,7 +53,7 @@ function solve_sweep(model::MaxwellModel, omegas; fields::Bool = false, solver =
     cache = nothing
     for (k, ω) in pairs(omegas)
         _combine_terms!(A, model, ω)
-        Ferrite.apply!(A, model.ch)
+        _apply_pec!(A, ComplexF64[], model)
         B = port_excitations(model, ω)
         B[prescribed, :] .= 0  # the PEC constraints are homogeneous
         X, cache = solver(_bordered(A, model, ω), _bordered_load(B, model), cache)

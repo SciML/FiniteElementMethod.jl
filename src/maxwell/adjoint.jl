@@ -196,7 +196,7 @@ function adjoint_gradient(model::MaxwellModel, ω::Real, u::AbstractVector, dJ_d
     terms = [_parameter_terms(model, param) for param in _normalise_params(params)]
     ω = _frequency(ω)
     A = _combine_terms!(_cell_matrix(model), model, ω)
-    Ferrite.apply!(A, model.ch)
+    _apply_pec!(A, ComplexF64[], model)
     rhs = conj.(ComplexF64.(dJ_du))
     rhs[model.ch.prescribed_dofs] .= 0
     X, _ = solver(_bordered(A, model, ω), _bordered_load(reshape(rhs, :, 1), model), cache)

@@ -321,7 +321,7 @@ function _bordered(A, model, ω)
     np = length(model.ports)
     P = reduce(hcat, [data.profile for data in model.ports])
     P[model.ch.prescribed_dofs, :] .= 0
-    PS = sparse(P) * Diagonal([sqrt(_port_coefficient(model, data, ω)) for data in model.ports])
+    PS = sparse(P) * Diagonal(ComplexF64[sqrt(_port_coefficient(model, data, ω)) for data in model.ports])
     return [A PS; sparse(transpose(PS)) sparse(-one(ComplexF64) * I, np, np)]
 end
 

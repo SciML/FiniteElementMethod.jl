@@ -197,6 +197,40 @@ end
     @test nnz(driven_problem(fine, F10; load = zeros(ndofs(fine.dh))).A) == cells + 2profiles + 2
 end
 
+@testset "sweeps and adjoints keep a nonzero PEC diagonal when the diagonal of the terms cancels" begin
+    grid = generate_grid(Tetrahedron, (4, 2, 4), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    ports = [WavePort(f; a_direction = (1, 0, 0)) for f in ("bottom", "top")]
+    ω = 2.0
+    for model_ports in (ports, WavePort[])
+        model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports = model_ports, eps0 = 1.0, mu0 = 1.0)
+        minus_diagonal = copy(model.blocks.curlcurl)
+        nonzeros(minus_diagonal) .= 0
+        foreach(i -> minus_diagonal[i, i] = ω^2 * model.blocks.eps_real[i, i] - model.blocks.curlcurl[i, i], axes(minus_diagonal, 1))
+        FiniteElementMethod.add_term!(model, minus_diagonal, Returns(1.0 + 0.0im))
+        n = ndofs(model.dh)
+        free = setdiff(1:n, model.ch.prescribed_dofs)
+        A = Matrix(maxwell_operator(model, ω))
+        solved = Ref(zeros(ComplexF64, 0, 0))
+        keep(A, B, cache) = ((X, cache) = FiniteElementMethod.umfpack_solver(A, B, cache); solved[] = X; (X, cache))
+        adjoint_gradient(model, ω, zeros(n), ones(n), []; solver = keep)
+        @test solved[][free, 1] ≈ A[free, free] \ ones(length(free)) rtol = 1.0e-9
+        @test all(iszero, solved[][model.ch.prescribed_dofs, 1])
+        isempty(model_ports) && continue
+        U = only(solve_sweep(model, [ω]; fields = true).fields)
+        @test U[free, :] ≈ A[free, free] \ FiniteElementMethod.port_excitations(model, ω)[free, :] rtol = 1.0e-9
+    end
+end
+
+@testset "a BigFloat frequency gives a ComplexF64 system" begin
+    model = wr90(5.0, 10.0)
+    ω = big"6.0e10"
+    load = ones(ndofs(model.dh))
+    A = driven_problem(model, ω; load).A
+    @test eltype(A) == ComplexF64
+    @test A ≈ driven_problem(model, 6.0e10; load).A rtol = 1.0e-14
+    @test solve_sweep(model, [ω]).S ≈ solve_sweep(model, [6.0e10]).S rtol = 1.0e-10
+end
+
 @testset "port rim must be PEC" begin
     grid = generate_grid(Tetrahedron, (4, 2, 4), Vec(0.0, 0.0, 0.0), Vec(WR90_A, WR90_B, 20.0))
     @test_throws "is not PEC" MaxwellModel(grid; ports = [WavePort("bottom"; a_direction = (1, 0, 0))])
