@@ -90,10 +90,10 @@ Line by line:
     Galerkin weak form from it; you do not write test functions or integrals.
   - `grad = Grad([x, y])` is the gradient operator of Symbolics, so `grad ⋅ (k * grad(u))` is the
     divergence form `∇⋅(k∇u)`. `Laplacian([x, y])(u)` is `Δu`, `grad ⋅ [u, v]` a divergence,
-    `Curl([x, y])([u, v])` the scalar curl in 2D and `grad × E` (`using LinearAlgebra: ×`) the curl
-    in 3D; a vector equation such as `grad × (grad × E) + E ~ f` stands for one equation per
-    component. The operators are rewritten to `Differential`s before the equation is analysed, with
-    no product rule applied, so each form has the same discrete system as its expansion
+    `Curl([x, y])([u, v])` the scalar curl in 2D and `grad3 × E` (`using LinearAlgebra: ×`) the curl
+    in 3D, with `grad3 = Grad([x, y, z])`; a vector equation such as `grad3 × (grad3 × E) + E ~ f`
+    stands for one equation per component. The operators are rewritten to `Differential`s before
+    the equation is analysed, with no product rule applied, so each form has the same discrete system as its expansion
     `Dx(k * Dx(u)) + Dy(k * Dy(u))`, which stays supported. The variables of the operator must be
     independent variables of the `PDESystem`.
   - `u(t, Γ_in) ~ sin(t)` is a time-dependent Dirichlet condition. `u(t, Γ)` is the trace of `u`
