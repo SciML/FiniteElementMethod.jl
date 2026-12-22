@@ -141,14 +141,58 @@ _vertex_coordinates(md, d) = [Ferrite.get_node_coordinate(n)[d] for n in Ferrite
 _time_last(md::FEMMetadata, f::FieldInfo) =
     md.time !== nothing && isequal(last(SymbolicUtils.arguments(Symbolics.unwrap(f.dv))), Symbolics.unwrap(md.time))
 
+# The dof that holds the value of field `f` at each grid node, 0 where the field is absent, or `nothing` when the
+# basis of `f` is not nodal at the nodes of the cells, so that a node value is a combination of dofs.
+function _node_dofs(md::FEMMetadata, f::FieldInfo)
+    f.ip isa Ferrite.ScalarInterpolation || return nothing
+    dh, geometry = _dh(md), _geometry(md)
+    ξ = Ferrite.reference_coordinates(geometry)
+    qr = Ferrite.QuadratureRule{Ferrite.getrefshape(f.ip)}(zeros(length(ξ)), ξ)
+    cv = Ferrite.CellValues(qr, f.ip, geometry; update_gradients = false, update_detJdV = false)
+    basis = map(eachindex(ξ)) do q
+        φ = [Ferrite.shape_value(cv, q, i) for i in 1:Ferrite.getnbasefunctions(cv)]
+        count(iszero, φ) == length(φ) - 1 ? something(findfirst(isone, φ), 0) : 0
+    end
+    all(>(0), basis) || return nothing
+    dofs = zeros(Int, Ferrite.getnnodes(_grid(md)))
+    for sdh in dh.subdofhandlers
+        f.name in sdh.field_names || continue
+        _node_dofs!(dofs, dh, sdh, Ferrite.dof_range(sdh, f.name), basis)
+    end
+    return dofs
+end
+function _node_dofs!(dofs, dh, sdh, range, basis)
+    all_dofs = zeros(Int, Ferrite.ndofs_per_cell(sdh))
+    cell_dofs = view(all_dofs, range)
+    for c in sdh.cellset
+        Ferrite.celldofs!(all_dofs, dh, c)
+        for (q, node) in enumerate(Ferrite.getcells(Ferrite.get_grid(dh), c).nodes)
+            dofs[node] = cell_dofs[basis[q]]
+        end
+    end
+    return dofs
+end
+function _read_nodes!(out, U, dofs)
+    for (n, d) in enumerate(dofs)
+        out[n] = d == 0 ? convert(eltype(out), NaN) : U[d]
+    end
+    return out
+end
+
 function _wrap_parts(sol, md::FEMMetadata, states)
     nt = length(states)
     T = eltype(first(states))
     umap = Dict{Any, Matrix{T}}()
     for f in md.fields
         out = Matrix{T}(undef, nt, Ferrite.getnnodes(_grid(md)))
+        dofs = _node_dofs(md, f)
         for (k, U) in enumerate(states)
-            out[k, :] .= Ferrite.evaluate_at_grid_nodes(_dh(md), _full(md, U), f.name)
+            full = _full(md, U)
+            if dofs === nothing
+                out[k, :] .= Ferrite.evaluate_at_grid_nodes(_dh(md), full, f.name)
+            else
+                _read_nodes!(view(out, k, :), full, dofs)
+            end
         end
         umap[Num(f.dv)] = _time_last(md, f) ? permutedims(out) : out
     end
