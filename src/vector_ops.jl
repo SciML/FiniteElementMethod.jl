@@ -32,12 +32,13 @@ _components(ex) = map(c -> _symbolic(unwrap(c), ex), SymbolicUtils.scalarize(ex)
 
 # The state of a rewrite, shared by the equations of a system. A subexpression that occurs many times is stored once,
 # so `terms`, keyed by identity, makes the cost that of the stored graph and not of the written-out tree.
-# `offset_reads` maps a stand-in symbol to the element it stands for of an array over other axes than `1:n`.
+# `reads` maps a stand-in symbol to the array element it stands for (`_element`); `substitute` visits a shared
+# subexpression once only if the key type of its rules is that of a symbolic expression.
 struct VectorLowering
     terms::IdDict{Any, Any}
-    offset_reads::Dict{Any, Any}
+    reads::Dict{fieldtype(Equation, :lhs), Any}
 end
-VectorLowering() = VectorLowering(IdDict(), Dict())
+VectorLowering() = VectorLowering(IdDict(), Dict{fieldtype(Equation, :lhs), Any}())
 
 function _rewrite(ex, state::VectorLowering)
     SymbolicUtils.iscall(ex) || _is_array_variable(ex) || return ex
@@ -71,23 +72,24 @@ end
 function _rewrite_index(ex, args, state)
     base, index = args[1], map(SymbolicUtils.unwrap_const, args[2:end])
     static = all(i -> i isa Union{Integer, AbstractRange, Colon}, index)
-    if _is_array_variable(base) && !_is_array_valued(ex)
-        return static && !(SymbolicUtils.shape(base) isa SymbolicUtils.Unknown) ? _element(base, index, state) : ex
-    end
+    _is_array_variable(base) && !_is_array_valued(ex) && return static ? _element(base, index, state) : ex
     static || throw(ArgumentError(lazy"the index of $ex must be an integer or a range to rewrite it to scalar Differentials"))
+    components = _components(_rewrite(base, state))
     # The components are counted from 1 whatever the axes that the index refers to.
     positions = map((i, axis) -> i isa Colon ? i : i .- (first(axis) - 1), index, SymbolicUtils.shape(base))
-    return _symbolic(_components(_rewrite(base, state))[positions...], ex)
+    return _symbolic(components[positions...], ex)
 end
 
-# `A[i...]`. `scalarize` indexes arrays from 1 and would read an array over other axes at the wrong position, so such an
-# element is replaced by a symbol, a `gensym` that is no variable of the user's, until the rewrite is done.
+# `A[i...]`. `scalarize` indexes arrays from 1: it would read an array over other axes at the wrong position, and cannot
+# read one without declared axes. Such an element is replaced by a symbol, a `gensym` that is no variable of the
+# user's, until the rewrite is done.
 function _element(array, i, state)
     read = array[i...]
-    all(axis -> first(axis) == 1, SymbolicUtils.shape(array)) && return read
+    axes_ = SymbolicUtils.shape(array)
+    !(axes_ isa SymbolicUtils.Unknown) && all(axis -> first(axis) == 1, axes_) && return read
     return get!(state.terms, read) do
         stand_in = unwrap(Symbolics.variable(gensym(:read)))
-        state.offset_reads[stand_in] = read
+        state.reads[stand_in] = read
         stand_in
     end
 end
@@ -105,7 +107,7 @@ function _scalar_equations(eq::Equation, state = VectorLowering())
     size(lhs) == size(rhs) ||
         throw(ArgumentError(lazy"equation $eq has sides with different shapes, so it cannot be split into scalar equations"))
     function scalar(ex)
-        ex = unwrap(substitute(ex, state.offset_reads; filterer = Returns(true)))
+        ex = unwrap(substitute(ex, state.reads; filterer = Returns(true)))
         SymbolicUtils.query(_reads_array, ex) && throw(ArgumentError(lazy"cannot rewrite to scalar Differentials: an array term remains in $ex"))
         return Symbolics.wrap(ex)
     end
@@ -113,9 +115,9 @@ function _scalar_equations(eq::Equation, state = VectorLowering())
 end
 
 _flat_equations(eq::Equation) = [eq]
-_flat_equations(eq::Pair) = throw(ArgumentError(lazy"$eq is a `Pair`; write equations and conditions with `~`"))
+_flat_equations(value) = throw(ArgumentError(lazy"$(repr(value)) is not an equation; write equations and conditions with `~`"))
 # Appended in place: a `reduce(vcat, ...)` with an `init` copies the accumulated prefix at every equation.
-_flat_equations(eqs) = mapfoldl(_flat_equations, append!, eqs; init = Equation[])
+_flat_equations(eqs::Union{AbstractArray, Tuple}) = mapfoldl(_flat_equations, append!, eqs; init = Equation[])
 
 # For each flattened equation of `eqs`, the scalar equations it became.
 _lowered_groups(eqs, state = VectorLowering()) = [_scalar_equations(eq, state) for eq in _flat_equations(eqs)]

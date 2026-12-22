@@ -382,12 +382,17 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
         U = u(x, y)
         @parameters q::Vector{Float64}
         @test isequal(only(lower_vector_ops([0 ~ Laplacian(X)(U) + q[1]])).rhs, Dx(Dx(U)) + Dy(Dy(U)) + q[1])
-        err = try
-            lower_vector_ops([0 ~ grad ⋅ (U * q)])
-        catch e
-            e
+        # Such an element also stays a scalar where the array term around it is split.
+        @test isequal(only(lower_vector_ops([0 ~ grad ⋅ (q[1] * grad(U))])).rhs, Dx(q[1] * Dx(U)) + Dy(q[1] * Dy(U)))
+        @test isequal(only(lower_vector_ops([0 ~ sum(grad(U) .+ q[1])])).rhs, Dx(U) + Dy(U) + 2q[1])
+        for flux in (U * q, q[1:2])
+            err = try
+                lower_vector_ops([0 ~ grad ⋅ flux])
+            catch e
+                e
+            end
+            @test err isa ArgumentError && occursin("no declared axes", err.msg)
         end
-        @test err isa ArgumentError && occursin("no declared axes", err.msg)
     end
 
     @testset "a component of a differentiated gradient is the differentiated component" begin
@@ -395,14 +400,18 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
         @test isequal(only(lower_vector_ops([0 ~ Dx(grad(U))[2] + Dx(grad(U)[1])])).rhs, Dx(Dy(U)) + Dx(Dx(U)))
     end
 
-    @testset "a Pair is not an equation" begin
-        for pair in (u(0, x, y) => 0, [u(0, x, y) => 0])
-            err = try
-                lower_vector_ops([Dt(ut) ~ Laplacian(X)(ut), pair])
-            catch e
-                e
+    @testset "a value that is not an equation is an error, also inside a container" begin
+        for value in (false, 1, "u ~ 0", ut, u(0, x, y) => 0)
+            for conditions in ([value], [[value]], (value,))
+                err = try
+                    lower_vector_ops(conditions)
+                catch e
+                    e
+                end
+                @test err isa ArgumentError && occursin("is not an equation", err.msg)
             end
-            @test err isa ArgumentError && occursin("is a `Pair`", err.msg)
+            @named pdesys = PDESystem([Dt(ut) ~ Laplacian(X)(ut)], [value], [(x, y) ∈ square(), t ∈ Interval(0.0, 1.0)], [t, x, y], [ut], [])
+            @test_throws ArgumentError lower_vector_ops(pdesys)
         end
     end
 

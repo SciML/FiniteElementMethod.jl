@@ -260,11 +260,14 @@ end
     end
     # A source that does not cancel, through the lowering alone.
     kept = map(n -> allocations(lower_vector_ops, model(repeated(layer, ∇(V)[1], n))), (8, 12, 16))
+    # An element of an array over other axes than `1:n` is replaced during the lowering and restored after it.
+    @variables A(x, y)[0:1]
+    offset = map(n -> allocations(lower_vector_ops, model(repeated(layer, ∇(V)[1] + A[0], n))), (8, 12, 16))
     nested(n) = repeated(c -> ∇(c)[1], V, n)
     @test isequal(only(lower_vector_ops([0 ~ nested(40)])).rhs, repeated(Dx, V, 40))
     gradients = map(n -> allocations(lower_vector_ops, [0 ~ nested(n)]), (40, 80, 160))
-    @info "bytes for shared and nested vector operators" shared kept gradients
-    for bytes in (shared, kept, gradients), i in 1:2
+    @info "bytes for shared and nested vector operators" shared kept offset gradients
+    for bytes in (shared, kept, offset, gradients), i in 1:2
         @test bytes[i + 1] < 3bytes[i]
     end
 end
