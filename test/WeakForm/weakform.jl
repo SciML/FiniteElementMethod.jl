@@ -266,9 +266,7 @@ Symbolics.@register_derivative weighted(a, u, g) 3 Symbolics.unwrap(Num(1))
     U, G, X = s.U[1], s.G[1], s.X[1]
     kind(ex) = only(c.kind for c in classify(V * ex, s, TestSlots(2)))
     @test kind(twice(U)) == :bilinear
-    @test kind(weighted(X, U, 0.0)) == :bilinear
     @test kind(weighted(0.0, U, G)) == :bilinear
-    @test kind(twice(ifelse(X < 0.5, U, 2U))) == :bilinear
     @test kind(weighted(U, U, 0.0)) == :nonlinear
     @test kind(unruled(U)) == :nonlinear
     @test kind(jump(U)) == :nonlinear
@@ -282,8 +280,37 @@ Symbolics.@register_derivative weighted(a, u, g) 3 Symbolics.unwrap(Num(1))
         @test kind(fma(2.0, U, 0.0)) == :bilinear
         @test kind(fma(X, U, 0.0)) == :bilinear
         @test kind(fma(0.0, U, G)) == :bilinear
-        @test matches(classify(V * fma(X, U, 1.0), s, TestSlots(2)), Dict(:bilinear => V * X * U, :source => V))
         @test kind(fma(U, U, 0.0)) == :nonlinear
         @test kind(fma(2.0, floor(U), 0.0)) == :nonlinear
+        @test kind(fma(0.0, floor(U), G)) == :nonlinear
+    end
+end
+
+shifted(u) = 2u + 1
+@register_symbolic shifted(u)
+Symbolics.@register_derivative shifted(u) 1 Symbolics.unwrap(Num(2))
+
+@testset "the value of an affine term at a zero state is a source" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, G, X, T = s.U[1], s.G[1], s.X[1], s.T
+    split(ex) = classify(V * ex, s, TestSlots(2))
+    @test matches(split(shifted(U)), Dict(:bilinear => 2U * V, :source => V))
+    # A registered call cannot be seen to be zero at a zero state, so its (zero) value there is a source.
+    @test matches(split(twice(ifelse(X < 0.5, U, 2U))), Dict(:bilinear => ifelse(X < 0.5, 2, 4) * U * V, :source => Num(0)))
+    @test matches(split(weighted(X, U, T)), Dict(:bilinear => X * U * V, :source => T * V))
+    for switch in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        @test matches(split(switch(X < 0.5, U + 1, U)), Dict(:bilinear => U * V, :source => ifelse(X < 0.5, 1, 0) * V))
+    end
+    # A time-dependent offset leaves the bilinear part time-independent.
+    classes = split(ifelse(X < 0.5, U + T, 2U))
+    @test [(c.kind, c.timedep) for c in classes] == [(:bilinear, false), (:source, true)]
+    if pkgversion(Symbolics) >= v"7.51"
+        @test matches(split(fma(X, U, 1.0)), Dict(:bilinear => X * U * V, :source => V))
+        @test matches(split(fma(0.0, U, X)), Dict(:source => X * V))
+        # `fma` keeps its single rounding outside affine terms.
+        for ex in (V * sign(fma(X, T, s.X[2])), V * sign(fma(X, U, T)))
+            @test isequal(only(classify(ex, s, TestSlots(2))).integrand, ex)
+        end
     end
 end

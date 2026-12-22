@@ -143,12 +143,12 @@ function compile_tangent(ex, s, slots; expression = Val(false))
 end
 
 # Whether every call of `ex` that depends on `syms` is a `+`, `*` or `/`, so that `ex` is affine in them once its
-# derivatives are free of them. With `extended`, the elementwise-linear heads `LINEAR_HEADS` count too, and so does an
+# derivatives are free of them. With `extended`, the heads `LINEAR_HEADS` count too, and so does an
 # `ifelse` (or `Symbolics.ifelse_eager` or `ifelse_branching`) whose condition is free of `syms` and whose branches pass
 # the same walk (a coordinate-dependent switch between affine terms), and any other head whose arguments pass the walk
 # and whose derivatives pass `constant_rule`. A part of `ex` that is free of `syms` may use any head.
 const IFELSE_HEADS = (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
-const LINEAR_HEADS = (+, -, *, /, deg2rad, rad2deg, real, conj, float, identity)
+const LINEAR_HEADS = (+, -, *, /, fma, deg2rad, rad2deg, real, conj, float, identity)
 
 # Whether the derivatives of the call `ex` with respect to `syms` are known, free of `syms` and not all zero. All zero
 # is what a step function such as `sign` or `floor` has.

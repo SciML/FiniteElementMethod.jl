@@ -14,6 +14,9 @@ using Symbolics: Symbolics, @register_symbolic
 twice(u) = 2u
 @register_symbolic twice(u)
 Symbolics.@register_derivative twice(u) 1 Symbolics.unwrap(Num(2))
+shifted(u) = 2u + 1
+@register_symbolic shifted(u)
+Symbolics.@register_derivative shifted(u) 1 Symbolics.unwrap(Num(2))
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
 heat = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))
 
@@ -132,8 +135,26 @@ end
         # `fma` has a symbolic method from Symbolics 7.51 on.
         if pkgversion(Symbolics) >= v"7.51"
             @test stiffness(fma(2.0, U, 0.0)) ≈ K_ref
-            @test stiffness(fma(2.0, U, 1.0)) ≈ K_ref
             @test_throws "operators returns linear operators only" stiffness(fma(2.0, floor(U), 0.0))
+        end
+    end
+
+    @testset "the offset of an affine reaction goes to the load vector" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (2, 2)))
+        U = u(t, x, y)
+        disc = FEMDiscretization(Ω, t; boundary_check = :off)
+        ops(reaction) = FiniteElementMethod.operators(heat_system(Ω, Equation[]; eq = Dt(U) ~ -reaction), disc)
+        cases = Any[
+            (ifelse(x < 0.5, U + 1, 2U + 2), ifelse(x < 0.5, 1, 2) * U + ifelse(x < 0.5, 1, 2), 1.5, -1.5),
+            (ifelse(x < 0.5, U + 1, U), U + ifelse(x < 0.5, 1, 0), 1.0, -0.5),
+            (shifted(U), 2U + 1, 2.0, -1.0),
+        ]
+        pkgversion(Symbolics) >= v"7.51" && push!(cases, (fma(2.0, U, 1.0), 2U + 1, 2.0, -1.0))
+        @testset "$reaction" for (reaction, separated, sumK, sumF) in cases
+            got, ref = ops(reaction), ops(separated)
+            @test sum(got.K) ≈ sumK
+            @test sum(got.F) ≈ sumF
+            @test got.K ≈ ref.K && got.F ≈ ref.F
         end
     end
 
