@@ -82,6 +82,61 @@ function _handler(interp::FEMInterpolant, pts)
     return ph
 end
 
+# A bounding-volume tree keeps off-region queries from visiting every cell.
+# Nodes enclose the same padded cell boxes used by the point-location fallback.
+struct _PointBoxNode{B}
+    box::B
+    cells::UnitRange{Int}
+    left::Int
+    right::Int
+end
+
+function _build_point_boxes!(nodes, order, boxes, cells)
+    box = ntuple(length(first(boxes))) do d
+        lo = minimum(i -> boxes[order[i]][d][1], cells)
+        hi = maximum(i -> boxes[order[i]][d][2], cells)
+        (lo, hi)
+    end
+    if length(cells) <= 8
+        push!(nodes, _PointBoxNode(box, cells, 0, 0))
+    else
+        _, axis = findmax(map(b -> b[2] - b[1], box))
+        sort!(view(order, cells); by = i -> begin
+            lo, hi = boxes[i][axis]
+            lo + (hi - lo) / 2
+        end)
+        mid = (first(cells) + last(cells)) ÷ 2
+        left = _build_point_boxes!(nodes, order, boxes, first(cells):mid)
+        right = _build_point_boxes!(nodes, order, boxes, (mid + 1):last(cells))
+        push!(nodes, _PointBoxNode(box, cells, left, right))
+    end
+    return length(nodes)
+end
+
+function _point_box_index(boxes::AbstractVector{B}) where {B}
+    nodes = _PointBoxNode{B}[]
+    order = collect(eachindex(boxes))
+    _build_point_boxes!(nodes, order, boxes, 1:length(boxes))
+    return nodes, order
+end
+
+_in_point_box(box, p) = all(d -> box[d][1] <= p[d] <= box[d][2], eachindex(box))
+
+function _point_candidates!(candidates, nodes, order, boxes, p, i)
+    node = nodes[i]
+    _in_point_box(node.box, p) || return nothing
+    if node.left == 0
+        for k in node.cells
+            c = order[k]
+            _in_point_box(boxes[c], p) && push!(candidates, c)
+        end
+    else
+        _point_candidates!(candidates, nodes, order, boxes, p, node.left)
+        _point_candidates!(candidates, nodes, order, boxes, p, node.right)
+    end
+    return nothing
+end
+
 # Ferrite searches only the cells around the few nearest nodes, which misses points on graded
 # meshes, so every point it does not find is searched again among the cells whose bounding
 # box contains it.
@@ -92,15 +147,22 @@ function _locate(grid, pts; cellset = nothing)
     search_cells = cellset === nothing ? (1:Ferrite.getncells(grid)) : cellset
     boxes = map(search_cells) do c
         xs = Ferrite.getcoordinates(grid, c)
-        ntuple(d -> extrema(x[d] for x in xs), length(first(xs)))
+        ntuple(length(first(xs))) do d
+            lo, hi = extrema(x[d] for x in xs)
+            slack = sqrt(eps()) * (hi - lo)
+            (lo - slack, hi + slack)
+        end
     end
+    isempty(boxes) && return ph
+    nodes, order = _point_box_index(boxes)
+    candidate_indices = Int[]
     for i in lost
         p = pts[i]
-        candidate_indices = findall(boxes) do box
-            all(d -> (slack = sqrt(eps()) * (box[d][2] - box[d][1]); box[d][1] - slack <= p[d] <= box[d][2] + slack), eachindex(box))
-        end
+        empty!(candidate_indices)
+        _point_candidates!(candidate_indices, nodes, order, boxes, p, length(nodes))
         isempty(candidate_indices) && continue
-        candidates = search_cells[candidate_indices]
+        # Keep the same candidate order as the original cellset, including on ties.
+        candidates = search_cells[sort!(candidate_indices)]
         found = Ferrite.PointEvalHandler(
             grid, [p]; cellset = candidates, search_nneighbors = Ferrite.getnnodes(grid), warn = false
         )

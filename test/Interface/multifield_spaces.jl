@@ -83,7 +83,53 @@ end
         @test sol(0.01, 0.5, ys; dv = U) ≈ zeros(length(ys)) atol = 1.0e-9
         @test sol(0.01, 0.5, ys; dv = W) ≈ fill(1.5, length(ys)) atol = 1.0e-9
         @test sol(0.01, 0.5, ys; dv = Dx(W)) ≈ ones(length(ys)) atol = 1.0e-9
+        # Alternate calls over the same points, including both the interface and off-region cells.
+        xs = [0.25, 0.5, 0.75]
+        for _ in 1:2
+            values = @test_logs (:warn, r"assigned to cells where field :w is not defined") sol(0.01, xs, ys; dv = W)
+            gradients = sol(0.01, xs, ys; dv = Dx(W))
+            @test values[1:2, :] ≈ repeat([1.25, 1.5], 1, length(ys)) atol = 1.0e-9
+            @test gradients[1:2, :] ≈ ones(2, length(ys)) atol = 1.0e-9
+            @test all(isnan, values[3, :]) && all(isnan, gradients[3, :])
+            @test sol(0.01, xs, ys; dv = U) ≈ zeros(3, length(ys)) atol = 1.0e-9
+        end
         @test isnan(sol(0.01, 0.75, 0.2; dv = Dx(W), outside = :error))
         @test_throws DomainError sol(0.01, 1.5, 0.2; dv = W, outside = :error)
+    end
+end
+
+# Count box queries instead of wall-clock time so this also runs on slow CI hosts.
+struct CountingPoint{P}
+    point::P
+    reads::Base.RefValue{Int}
+end
+
+function Base.getindex(p::CountingPoint, d)
+    p.reads[] += 1
+    return p.point[d]
+end
+
+@testset "restricted lookup prunes distant cell boxes" begin
+    for n in (16, 64)
+        boxes = [((i / n, (i + 1) / n), (j / n, (j + 1) / n))
+            for i in 0:(n ÷ 2 - 1) for j in 0:(n - 1)]
+        nodes, order = FiniteElementMethod._point_box_index(boxes)
+        candidates = Int[]
+        # There are equally many on-region and off-region cell midpoints.
+        for i in 0:(n - 1), j in 0:(n - 1)
+            p = CountingPoint(((i + 0.5) / n, (j + 0.5) / n), Ref(0))
+            empty!(candidates)
+            FiniteElementMethod._point_candidates!(candidates, nodes, order, boxes, p, length(nodes))
+            if i < n ÷ 2
+                @test candidates == [i * n + j + 1]
+            else
+                @test isempty(candidates)
+                @test p.reads[] <= 2
+            end
+        end
+        # Bounds must include all cells meeting at a shared node.
+        empty!(candidates)
+        FiniteElementMethod._point_candidates!(candidates, nodes, order, boxes, (0.5, 0.5), length(nodes))
+        @test sort(candidates) == findall(box -> FiniteElementMethod._in_point_box(box, (0.5, 0.5)), boxes)
     end
 end
