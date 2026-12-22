@@ -111,8 +111,10 @@ end
 
 @testset "restricted lookup prunes distant cell boxes" begin
     for n in (16, 64)
-        boxes = [((i / n, (i + 1) / n), (j / n, (j + 1) / n))
-            for i in 0:(n ÷ 2 - 1) for j in 0:(n - 1)]
+        boxes = [
+            ((i / n, (i + 1) / n), (j / n, (j + 1) / n))
+                for i in 0:(n ÷ 2 - 1) for j in 0:(n - 1)
+        ]
         nodes, order = FiniteElementMethod._point_box_index(boxes)
         candidates = Int[]
         # There are equally many on-region and off-region cell midpoints.

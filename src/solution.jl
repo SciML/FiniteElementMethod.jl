@@ -101,10 +101,12 @@ function _build_point_boxes!(nodes, order, boxes, cells)
         push!(nodes, _PointBoxNode(box, cells, 0, 0))
     else
         _, axis = findmax(map(b -> b[2] - b[1], box))
-        sort!(view(order, cells); by = i -> begin
-            lo, hi = boxes[i][axis]
-            lo + (hi - lo) / 2
-        end)
+        sort!(
+            view(order, cells); by = i -> begin
+                lo, hi = boxes[i][axis]
+                lo + (hi - lo) / 2
+            end
+        )
         mid = (first(cells) + last(cells)) ÷ 2
         left = _build_point_boxes!(nodes, order, boxes, first(cells):mid)
         right = _build_point_boxes!(nodes, order, boxes, (mid + 1):last(cells))
