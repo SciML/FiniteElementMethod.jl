@@ -164,6 +164,15 @@ end
     nonzeros(tiny)[i] = 1.0e-13
     FiniteElementMethod.add_term!(scaled, tiny, ω -> 1.0e13)
     @test_throws "nonsymmetric" s_parameter_sensitivities(scaled, [SLAB_F], [(:eps_r, "slab")])
+    # A huge symmetric entry in the same block must not hide an asymmetric pair either.
+    padded = copy(model.blocks.sigma)
+    nonzeros(padded) .= 0
+    nonzeros(padded)[i] = 1.0
+    k = first(free_dofs(scaled.ch))
+    padded[k, k] = 1.0e13
+    hidden = slab_model(slab_grid(3.0), MaxwellMaterial(; eps_r = 2.2))
+    FiniteElementMethod.add_term!(hidden, padded, _ -> 1.0)
+    @test_throws "nonsymmetric" s_parameter_sensitivities(hidden, [SLAB_F], [(:eps_r, "slab")])
     u = zeros(ComplexF64, ndofs(model.dh))
     @test_throws "nonsymmetric" s_parameter_sensitivities(model, [SLAB_F], [(:eps_r, "slab")])
     @test_throws "nonsymmetric" adjoint_gradient(model, SLAB_F, u, zeros(ndofs(model.dh)), [(:eps_r, "slab")])

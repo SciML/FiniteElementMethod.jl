@@ -5,13 +5,13 @@
 const _PARAMETER_KINDS = (:eps_r, :eps_r_imag, :mu_r, :sigma)
 
 # The adjoint of a port is its forward field only for a symmetric A, but `add_term!` takes any block with the
-# model's sparsity pattern. Only the free dofs count: the constrained rows and columns are replaced by the identity,
-# so a large entry on a constrained dof must not hide the asymmetry of the operator that is solved.
+# model's sparsity pattern. Only the free dofs count: the constrained rows and columns are replaced by the identity.
+# Each pair of entries is compared on its own scale, so that no large entry elsewhere hides the asymmetry of one.
 function _check_symmetric(model)
     free = setdiff(axes(model.blocks.curlcurl, 1), model.ch.prescribed_dofs)
     for (k, term) in pairs(model.terms)
         B = term.block[free, free]
-        norm(B - transpose(B), 1) <= 1.0e-12 * norm(B, 1) ||
+        all(((i, j, v),) -> abs(v - B[j, i]) <= 1.0e-12 * max(abs(v), abs(B[j, i])), zip(findnz(B)...)) ||
             throw(ArgumentError(lazy"term $k of the model has a nonsymmetric block, so A is not symmetric and the adjoint needs transpose(A); the sensitivities support symmetric terms only"))
     end
     return nothing
@@ -140,7 +140,8 @@ at no linear solve beyond [`solve_sweep`](@ref). `dA/dp` is assembled once per p
 set, including the absorbing boundary's `sqrt(εc/μr)` on those cells. A cell set adjacent to a wave port is
 rejected: the port's mode, excitation and normalisation depend on its material, and are taken as fixed.
 Terms added with [`FiniteElementMethod.add_term!`](@ref) are taken as independent of the parameters, and must have
-symmetric blocks (an `ArgumentError` otherwise).
+symmetric blocks: each `B[i, j]` and `B[j, i]` on the free dofs must agree to a relative `1e-12` (an
+`ArgumentError` otherwise).
 
 The absorbing boundary's `sqrt(εc/μr)` has no derivative where `εc = εr - iσ/(ωε0)` is zero (a lossless
 epsilon-near-zero material at its crossing): `:eps_r`, `:eps_r_imag` and `:sigma` of a set with such a cell on an

@@ -42,11 +42,13 @@ as a [`MaxwellSweep`](@ref). Each frequency recombines the nonzero values of one
 [`maxwell_operator!`](@ref), applies the PEC constraints, and solves for all port excitations at once with
 `solver(A, B, cache)` (see [`FiniteElementMethod.umfpack_solver`](@ref)), which may keep its factorisation
 between frequencies in `cache`. `fields = true` keeps the solutions (`ndofs × nports` complex values per
-frequency). An empty `omegas` gives an empty sweep.
+frequency). An empty `omegas` gives an empty sweep. Frequencies must be real and are rounded to `Float64`
+before solving.
 """
 function solve_sweep(model::MaxwellModel, omegas; fields::Bool = false, solver = umfpack_solver)
     isempty(model.ports) && throw(ArgumentError("the model has no wave ports"))
-    omegas = _frequency.(collect(omegas))
+    # Solve at the Float64 values the sweep records, which its cutoff check and sensitivities then see too.
+    omegas = Float64[_real_frequency(_frequency(ω)) for ω in omegas]
     bad = findfirst(ω -> !(isfinite(ω) && ω > 0), omegas)
     bad === nothing || throw(ArgumentError(lazy"wave ports need finite positive frequencies, got ω = $(omegas[bad])"))
     np = length(model.ports)

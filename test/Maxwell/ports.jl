@@ -427,3 +427,51 @@ end
     @test sweep.fields[1] ≈ U
     @test sweep.S[:, :, 1] ≈ FiniteElementMethod.s_parameters(model, ω, U)
 end
+
+@testset "the default polarisation of a rotated guide is the same at both ends" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 0.4, 1.0))
+    # Rotated by 45° about x: the y and z components of the polarisation tie up to roundoff.
+    for i in eachindex(grid.nodes)
+        x = grid.nodes[i].x
+        grid.nodes[i] = Node(Vec(x[1], x[2] + x[3], x[3] - x[2]))
+    end
+    function S(; kwargs...)
+        ports = [WavePort(face; a_direction = (1, 0, 0), kwargs...) for face in ("bottom", "top")]
+        model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, eps0 = 1.0, mu0 = 1.0)
+        return solve_sweep(model, [2.0]).S
+    end
+    @test S() ≈ S(; e_direction = (0, 1, -1))
+end
+
+@testset "a sweep solves at the Float64 frequency it records" begin
+    model = wr90(5.0, 10.0)
+    ωc = model.ports[1].kc / sqrt(model.mu0 * model.eps0)
+    ω = 1.2ωc
+    @test solve_sweep(model, [big(ω) * (1 + big"1e-30")]).S == solve_sweep(model, [ω]).S
+    # Above cutoff as a BigFloat, but at it once rounded.
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    ports = [WavePort("bottom"; a_direction = (1, 0, 0)), WavePort("top"; a_direction = (1, 0, 0))]
+    unit = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, eps0 = 1.0, mu0 = 1.0)
+    @test_throws "cutoff of wave port 1" solve_sweep(unit, [big(unit.ports[1].kc) * (1 + big"1e-30")])
+end
+
+@testset "wave ports take a real frequency of any number type" begin
+    model = wr90(5.0, 10.0)
+    @test maxwell_operator(model, F10 + 0.0im) == maxwell_operator(model, F10)
+    @test solve_sweep(model, [F10 + 0.0im]).S == solve_sweep(model, [F10]).S
+    @test_throws "need a real frequency" maxwell_operator(model, F10 + 1.0im)
+    @test_throws "need a real frequency" solve_sweep(model, [F10 + 1.0im])
+end
+
+@testset "the cutoff guard allows for the roundoff of cutoff_frequency" begin
+    model = wr90(5.0, 10.0)
+    ω = 2π * FiniteElementMethod.cutoff_frequency(model, 1)
+    @test_throws "cutoff of wave port 1" solve_sweep(model, [ω])
+    @test_throws "cutoff of wave port 1" FiniteElementMethod.port_excitations(model, ω)
+end
+
+@testset "the absorbing admittance is a square root at complex frequencies" begin
+    for (eps_r, mu_r) in ((-1.0, 1.0), (1.0, -1.0), (-4.0, 1.0)), ω in (1.0 + 1.0im, -1.0 + 1.0im, 1.0im)
+        @test FiniteElementMethod._admittance(complex(eps_r), mu_r, ω)^2 ≈ eps_r / mu_r
+    end
+end
