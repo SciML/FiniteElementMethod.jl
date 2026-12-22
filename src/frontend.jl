@@ -372,21 +372,40 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
 end
 
 function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
-    kernels = emit_kernels(wf)
-    # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
+    # `fused_terms` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
     dynamic_keys = Set((t.eq, t.kind, piece) for (t, piece) in terms if t.kind === :source && t.timedep)
-    timedep = [(eq, kind, piece) in dynamic_keys for (eq, kind, piece, _) in fused_terms(wf)]
-    static = Tuple(k for (k, td) in zip(kernels, timedep) if !td)
-    dynamic = Tuple(k for (k, td) in zip(kernels, timedep) if td)
+    # A dynamic kernel `Σ g(t) h(x)` becomes the kernels of its `h`, kept by `g` in `modes`.
+    static, inseparable, modes = Any[], Any[], Pair{Num, Vector{Any}}[]
+    for (eq, kind, piece, integrand) in fused_terms(wf)
+        parts = (eq, kind, piece) in dynamic_keys ? separate_time(integrand, wf) : [Num(1) => integrand]
+        parts === nothing && (push!(inseparable, kernel(eq, kind, piece, integrand, wf)); continue)
+        for (g, h) in parts
+            i = isequal(g, 1) ? 0 : findfirst(((g2, _),) -> isequal(g, g2), modes)
+            i === nothing && (push!(modes, g => Any[]); i = length(modes))
+            push!(i == 0 ? static : last(modes[i]), kernel(eq, kind, piece, h, wf))
+        end
+    end
+    dynamic = Tuple(inseparable)
     pieces = Dict(bc.piece => space.pieces[bc.piece.name] for bc in wf.analysis.natural)
     ctx = AssemblyContext(space.dh, space.fields, space.cellvalues, space.facetvalues, pieces)
     n = Ferrite.ndofs(space.dh)
     M, K, F = copy(space.pattern), copy(space.pattern), zeros(n)
-    assemble_linear!(M, K, F, ctx, static, pvals; t = t0)
-    load = isempty(dynamic) ? F : (out, t) -> (assemble_sources!(out, _fresh_values(ctx), dynamic, pvals, t); out .+= F)
-    nonlinear = any(k -> k.kind === :nonlinear, kernels) ?
-        FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern), pvals) : nothing
+    assemble_linear!(M, K, F, ctx, Tuple(static), pvals; t = t0)
+    load = if isempty(dynamic) && isempty(modes)
+        F
+    else
+        Fs = [assemble_sources!(zeros(n), ctx, Tuple(ks), pvals, t0) for (_, ks) in modes]
+        gs = compile_tuple(first.(modes), (wf.analysis.slots.T, wf.analysis.slots.P))
+        function (out, t)
+            isempty(dynamic) ? fill!(out, 0) : assemble_sources!(out, _fresh_values(ctx), dynamic, pvals, t)
+            out .+= F
+            foreach((g, Fg) -> out .+= g .* Fg, gs(t, pvals), Fs)
+            return out
+        end
+    end
+    nonlinear = any(k -> k.kind === :nonlinear, static) ?
+        FEMNonlinear(NonlinearOperator(_fresh_values(ctx), static; pattern = space.pattern), pvals) : nothing
     coords = _dof_coordinates(space)
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
     ops = FEMOperators(

@@ -197,6 +197,40 @@ function compile_coeffs(kind, ex, s, test; expression = Val(false))
     return CellCoeffs(compile_tuple(exs, (s.X, s.T, s.N, s.P, test.hK); zero = StructuralZero(), expression, cse), fields)
 end
 
+const MAX_TIME_MODES = 8
+
+# `integrand` as `Σ g(T, P) h(X, N, P, V, W)`, a vector of `(g, h)` with distinct `g`, or `nothing` when it is not such a sum
+# or needs more than `MAX_TIME_MODES` terms. The driver assembles each `h` once and only evaluates the `g`s at a new time.
+function separate_time(integrand, wf::WeakForm)
+    s = wf.analysis.slots
+    parts = separate(Symbolics.unwrap(integrand), [s.T], [s.X; s.N; wf.test.V; wf.test.W; hessian_slots(s); wf.test.hK])
+    parts === nothing && return nothing
+    merged = Pair{Num, Num}[]
+    for (g, h) in parts
+        i = findfirst(((g2, _),) -> isequal(g, g2), merged)
+        i === nothing ? push!(merged, g => h) : (merged[i] = g => last(merged[i]) + h)
+    end
+    return length(merged) > MAX_TIME_MODES ? nothing : merged
+end
+
+# At most one factor of a product may be a sum of several parts: multiplying out `(t - x) * (t + x)` would cancel.
+function separate(ex, time, space)
+    depends(ex, time) || return [(Num(1), Num(ex))]
+    depends(ex, space) || return [(Num(ex), Num(1))]
+    op = SU.operation(ex)
+    op in (+, *, /) || return nothing
+    parts = [separate(Symbolics.unwrap(a), time, space) for a in SU.arguments(ex)]
+    any(isnothing, parts) && return nothing
+    op === (+) && return reduce(vcat, parts)
+    if op === (/)
+        length(parts[2]) == 1 || return nothing
+        gd, hd = only(parts[2])
+        return [(g / gd, h / hd) for (g, h) in parts[1]]
+    end
+    count(p -> length(p) > 1, parts) <= 1 || return nothing
+    return reduce((a, b) -> [(g1 * g2, h1 * h2) for (g1, h1) in a for (g2, h2) in b], parts)
+end
+
 # `f` is compiled only when the driver will call it: without `coeffs`, or for `:nonlinear` terms.
 function kernel(eq, kind, piece, integrand, wf::WeakForm; coeffs = true, expression = Val(false))
     slots = kernel_slots(wf)
