@@ -5,7 +5,7 @@ include(joinpath(@__DIR__, "..", "shared", "references.jl"))
 using AllocCheck: check_allocs
 using FiniteElementMethod: NonlinearOperator, residual!, assemble_linear!, assemble_nonlinear!, LinearOp, NonlinearOp, _split, _kernels!,
     _facet_groups!, _start_cell!, _flat_equations, lower_vector_ops,
-    FEMDiscretization, MeshDomain, boundarypieces, rectangle_grid
+    FEMDiscretization, MeshDomain, boundarypieces, rectangle_grid, operators as pde_operators
 using ModelingToolkit: PDESystem, @named
 using Symbolics: Grad
 
@@ -251,7 +251,7 @@ end
         )
         return pdesys
     end
-    assembled(pdesys) = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω))
+    assembled(pdesys) = pde_operators(pdesys, FEMDiscretization(Ω))
     seed = sum(∇(V)) - Dx(V) - Dy(V)
     shared = map((8, 12, 16)) do n
         lazy, hand = assembled(model(repeated(layer, seed, n))), assembled(model(repeated(layer, 0.0, n)))

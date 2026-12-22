@@ -62,10 +62,8 @@ function _rewrite_term(ex, state)
     all(splat(===), zip(newargs, args)) && return ex
     # Applied anew rather than rebuilt, so that nested derivatives in one variable merge as in a hand-written term.
     op isa Differential && return _is_array_valued(ex) ? _symbolic(map(op, _components(only(newargs))), ex) : op(only(newargs))
-    # A gradient can cancel, which leaves a function of numbers; written by hand, such a term is a number.
-    all(SymbolicUtils.isconst, newargs) && !(op isa SymbolicUtils.BasicSymbolic) &&
-        return _symbolic(op(map(SymbolicUtils.unwrap_const, newargs)...), ex)
-    rebuilt = SymbolicUtils.maketerm(typeof(ex), op, newargs, SymbolicUtils.metadata(ex))
+    # `fold`, because a gradient can cancel and leave a function of numbers, which is a number when written by hand.
+    rebuilt = substitute(ex, Dict(zip(args, newargs)); fold = Val(true), filterer = Returns(true))
     _is_array_valued(ex) || !any(_is_array_valued, newargs) || return _symbolic(SymbolicUtils.scalarize(rebuilt), ex)
     return rebuilt
 end
