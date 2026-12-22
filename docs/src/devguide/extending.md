@@ -5,9 +5,10 @@ CurrentModule = FiniteElementMethod
 ```
 
 Each section below names what to change for one kind of extension and points to code on
-`master` that already does it. Every user-visible restriction is also declared in
+`master` that already does it. The principal user-facing restrictions are listed in
 `PDEBase.supported_conditions` in `src/discretization.jl` and on the
 [Boundary conditions and limitations](@ref) page; update both with the code.
+Interpolation-specific and internal limitations are listed in this guide.
 
 ## Working below the front end
 
@@ -52,24 +53,25 @@ p = [1.5]
 linear = assemble_linear(ctx, kernels, p)
 n = Ferrite.ndofs(dh)
 r = residual!(zeros(n), NonlinearOperator(ctx, kernels), ones(n), p, 0.0)
-(size(linear.K), sum(linear.M), r[1])
+@assert sum(linear.M) ≈ 4 && sum(r) ≈ 4
+(size(linear.K), sum(linear.M), sum(r))
 ```
 
-`sum(linear.M)` is 4 up to round-off, the area of `[-1, 1]²`, the default domain of
-`generate_grid`, and `r` is the nonlinear residual `∫ u³ v` of each test function `v` at
-`u = 1`. The unit tests of the WeakForm, Kernels and Assembly
+The shape functions sum to one, so `sum(linear.M)` is the area of `[-1, 1]²`, the default domain
+of `generate_grid`, and `sum(r)`, the nonlinear residual `∫ u³ v` summed over the test
+functions `v` at `u = 1`, is that area too. The unit tests of the WeakForm, Kernels and Assembly
 groups work this way, with the test-only analysis in `test/shared/strongform_seam.jl`.
 
 ## A new element or interpolation
 
-A field's interpolation is any Ferrite interpolation given in `spaces`; `_space` in
-`src/frontend.jl` defaults to `Lagrange{RefShape, 1}()` on the reference shape of the mesh's
-cells, and [`FEMSpace`](@ref) reads the order of each interpolation (`_order`) for the default
-quadrature order `2p`. The Taylor–Hood pair on the [Discretization](@ref) page is the example
-of fields of different orders. The constraints a new interpolation must meet are in the code:
+A field's interpolation is a Ferrite interpolation given in `spaces` (see
+[Multi-field systems, unequal orders and regions](@ref) for the defaults). `_space` in
+`src/frontend.jl` and [`FEMSpace`](@ref), which reads the order of each interpolation
+(`_order`) for the quadrature order, put these constraints on a new one:
 
-  - it is on the reference shape of the mesh cells (checked in `_space`), and the mesh has one
-    cell type (checked in the `PDEBase.interface_errors` method in `src/frontend.jl`);
+  - it is on the reference shape of the mesh cells and Ferrite implements its
+    `getnbasefunctions` (both checked in `_space`), and the mesh has one cell type (checked in
+    the `PDEBase.interface_errors` method in `src/frontend.jl`);
   - it is scalar-valued: the kernel slots hold one scalar value per field, and the assembly
     reads `Ferrite.function_value` and `Ferrite.shape_value` of each field as a scalar
     (`_field_value`, `_test_basis` in `src/assembly.jl`);
@@ -78,10 +80,9 @@ of fields of different orders. The constraints a new interpolation must meet are
     coordinate functions (`_dof_coordinates`), and `_space` rejects periodic conditions on a
     field whose interpolation is not `Ferrite.Lagrange`.
 
-The geometry is not a choice of the discretization: cells are mapped with
-`Ferrite.geometric_interpolation` of the mesh's cell type, so a mesh of `QuadraticTriangle`
-cells is mapped isoparametrically with no code here. A new cell type from another mesh package
-needs a conversion method; the Meshes.jl extension has one per supported polytope, such as
+The geometry is not a choice of the discretization (see [Curved meshes](@ref)). A new cell type
+from another mesh package needs a conversion method; the Meshes.jl extension has one per
+supported polytope, such as
 
 ```julia
 function _cell(::Type{<:Meshes.Triangle}, (i, j, k), x)
@@ -94,9 +95,11 @@ end
 
 New PDE terms enter through PDEBase: the strong-form analysis decides what is mass, flux and
 remainder, and [`weak_form`](@ref) and [`classify`](@ref) then handle any expression in the
-slots. A term with a registered function needs a derivative rule, since the kernels are
-differentiated symbolically: `assert_differentiated` in `src/kernels.jl` rejects a term whose
-derivative Symbolics leaves unevaluated.
+slots. The kernels are differentiated symbolically with respect to the state slots, so a
+registered function used in a differentiated, state-dependent expression needs a derivative
+rule: `assert_differentiated` in `src/kernels.jl` rejects a derivative that Symbolics leaves
+unevaluated. A coefficient that depends only on the coordinates needs no rule inside a
+divergence; outside one, PDEBase's analysis has to differentiate it and rejects it without one.
 
 A new test space is a subtype of [`AbstractTestSpace`](@ref) with a method of `test_weight`,
 which returns `nothing` (plain Galerkin testing) or `(τ, weight)`, the extra test function
@@ -135,7 +138,9 @@ becomes a [`FacetTerm`](@ref) and a facet kernel on that piece; `_operators` pas
 sets of the pieces to the [`AssemblyContext`](@ref).
 
 A condition that PDEBase does not parse is taken out of the boundary conditions before PDEBase
-sees them. Periodic conditions are the example, and they touch every layer:
+parses them. Periodic conditions are the example: after PDEBase's compatibility, variable-mapping
+and interface checks, `_split_periodic` removes the pairs, before `_boundary_map` and
+`StrongForm.analyse`. They touch every layer:
 
 | Step | Where |
 |:---- |:----- |
@@ -185,57 +190,30 @@ and `[extensions]` in `Project.toml` (with a `[compat]` entry), the extension mo
 meshes from the new source work with no further code.
 
 Boundary pieces are the facet sets of the grid, so a source must name the boundary parts it
-wants as pieces. Gmsh meshes need no conversion: `FerriteGmsh.togrid` already returns a
-`Ferrite.Grid` with a facet set per physical group of boundary dimension, and the FerriteGmsh
-extension `ext/FiniteElementMethodFerriteGmshExt.jl` defines nothing.
+wants as pieces. Gmsh meshes need no conversion, since `FerriteGmsh.togrid` already returns a
+`Ferrite.Grid`, and the FerriteGmsh extension `ext/FiniteElementMethodFerriteGmshExt.jl`
+defines nothing.
 
 ## A new problem type or solver hook
 
-`_lower` in `src/frontend.jl` returns everything a problem needs as a `NamedTuple`: the
-[`FEMOperators`](@ref) `ops`, the unknown vector `u0`, the time span, the [`FEMMetadata`](@ref)
-`md`, the array unknowns and the parameter values. It has three consumers, and a new problem
-type is a fourth: [`numeric_dae_problem`](@ref) for the `DAEProblem`, [`operators`](@ref) for
-the raw matrices, and `_steady_problem` for the `NonlinearProblem`:
+`_lower` in `src/frontend.jl` returns what a problem needs as a `NamedTuple`, among it the
+[`FEMOperators`](@ref) `ops`, the unknown vector `u0`, the time span `tspan`, the
+[`FEMMetadata`](@ref) `md`, the array unknowns and the parameter values. `discretize` calls
+`_lower`; it then calls `_steady_problem(parts)`, or passes the individual fields to
+[`numeric_dae_problem`](@ref). [`operators`](@ref) is the other direct caller of `_lower`.
 
-```julia
-function _steady_problem(parts; kwargs...)
-    (; ops) = parts
-    t0 = first(parts.tspan)
-    F = load!(zeros(length(parts.u0)), ops.load, t0)
-    N = ops.nonlinear
-    syms = [q for (q, _) in parts.parameters]
-    assembled = [v for (_, v) in parts.parameters]
-    check_parameters(p) = isempty(syms) || check_assembled_values(syms, assembled, p)
-    function f!(res, u, p)
-        check_parameters(p)
-        mul!(res, ops.K, u)
-        res .-= F
-        N === nothing || add_nonlinear!(res, N, u, t0)
-        return nothing
-    end
-    function jac!(J, u, p)
-        check_parameters(p)
-        check_pattern(J, ops.K, "the Jacobian")
-        copyto!(nonzeros(J), nonzeros(ops.K))
-        N === nothing || add_nonlinear_jacobian!(J, N, u, t0)
-        return nothing
-    end
-    f = SciMLBase.NonlinearFunction{true}(f!; jac = jac!, jac_prototype = copy(ops.K), sys = isempty(syms) ? nothing : SteadyParameters(syms))
-    return SciMLBase.NonlinearProblem{true}(f, parts.u0, isempty(syms) ? SciMLBase.NullParameters() : copy(assembled), parts.md; kwargs...)
-end
-```
+`_steady_problem` in `src/frontend.jl` is the short example of a new problem type: it builds the
+residual `K u + N(u) - F` and its Jacobian as closures over `ops`, checks the parameter values
+in both, and returns a `NonlinearProblem`. Passing `md` as the problem's `problem_type` is what
+makes `solve` return a solution in the `PDESystem`'s variables: SciMLBase's `wrap_sol` calls the
+`PDETimeSeriesSolution` or `PDENoTimeSolution` constructor that `src/solution.jl` defines for a
+[`FEMMetadata`](@ref). The residual and Jacobian must call `check_assembled_values` (or, through
+`numeric_dae_problem`, `assembled_parameter_check`), so that a changed `PDESystem` parameter
+fails instead of the old operators being used.
 
-Passing `md` as the problem's `problem_type` is what makes `solve` return a solution in the
-`PDESystem`'s variables: SciMLBase's `wrap_sol` calls the `PDETimeSeriesSolution` or
-`PDENoTimeSolution` constructor that `src/solution.jl` defines for a [`FEMMetadata`](@ref). The
-residual and Jacobian must call `check_assembled_values` (or, through `numeric_dae_problem`,
-`assembled_parameter_check`), so that a `remake` with new parameter values fails instead of
-using the old operators.
-
-The solver-facing hooks of the existing problems are keywords. Keywords given to
-`FEMDiscretization` are stored in `disc.kwargs` and passed to the problem before those of the
-`discretize` call; `_RESERVED_KWARGS` and `_DERIVED_KWARGS` in `src/discretization.jl` list the
-ones the discretization sets itself. [`numeric_dae_problem`](@ref) takes the initialisation
-algorithm (`default_initializealg()`, `BrownFullBasicInit` with a ForwardDiff Newton solve)
-and `du0` (by default [`consistent_du0`](@ref)), and `_abstol` adds the per-row `abstol` of
+How keywords reach the problem is stated on the [Extension contract](@ref) page;
+`_RESERVED_KWARGS` and `_DERIVED_KWARGS` in `src/discretization.jl` list the ones the
+discretization sets itself. [`numeric_dae_problem`](@ref) takes the initialisation algorithm
+(`default_initializealg()`, `BrownFullBasicInit` with a ForwardDiff Newton solve) and `du0` (by
+default [`consistent_du0`](@ref)), and `_abstol` adds the per-row `abstol` of
 `algebraic_abstol`.

@@ -4,12 +4,11 @@
 CurrentModule = FiniteElementMethod
 ```
 
-## Test layout
+## Test groups
 
-`test/runtests.jl` is two lines: it loads SciMLTesting and calls `run_tests()`, which picks the
-group from the `GROUP` environment variable and runs every `*.jl` file of the group's folder in
-its own `@safetestset`. `test/test_groups.toml` declares the groups and the Julia versions the CI
-matrix runs each one on; `test/README.md` describes the mechanism and how to add a group.
+[`test/README.md`](https://github.com/SciML/FiniteElementMethod.jl/blob/master/test/README.md)
+describes how the groups are discovered, run and added; `test/test_groups.toml` declares them.
+What each one covers:
 
 | Group | Folder | What it tests |
 |:----- |:------ |:------------- |
@@ -28,49 +27,37 @@ matrix runs each one on; `test/README.md` describes the mechanism and how to add
 | `Perf` | `test/Perf/` | time and allocation gates against hand-written Ferrite loops |
 | `MOLComparison`, `Library` | `test/MOLComparison/`, `test/Library/` | comparisons with MethodOfLines.jl and PDESystemLibrary.jl, in their own environments; not part of the default run (`in_all = false`) |
 
-Code that several groups share lives in `test/shared/`, which is not a group. It holds the
-helpers (`frontend.jl`, `interface_helpers.jl`, `convergence.jl`, the meshes in `annulus.jl`
-and `lshape.jl`), the hand-written Ferrite references of the Integration group
-(`references.jl`), and `strongform_seam.jl`, a test-only stand-in for PDEBase's strong-form
-analysis that the WeakForm, Kernels and Assembly groups call directly. The test files of
-the Convergence, Library and MOLComparison groups, and all but `readme.jl` of the Frontend
-group, are wrappers that `include` their bodies from `test/shared/*_tests/`. `test/Interface/README.md` sets the conventions of the
-Interface cases: one narrated testset per case, an exact or manufactured solution, unsupported
-inputs in `rejections.jl` with the error text.
-
-Run one group from the package directory as `test/README.md` shows, with the group's name in
-`GROUP`:
-
-```sh
-GROUP=Core julia --project=. -e 'using Pkg; Pkg.test()'
-GROUP=QA julia --project=. -e 'using Pkg; Pkg.test()'
-```
-
-An unset `GROUP` runs `Core` and every declared group except `QA` and the `in_all = false`
-groups.
+Shared code in `test/shared/` includes the helpers (`frontend.jl`, `interface_helpers.jl`,
+`convergence.jl`, the meshes in `annulus.jl` and `lshape.jl`), the hand-written Ferrite
+references of the Integration group (`references.jl`), and `strongform_seam.jl`, the test-only
+stand-in for PDEBase's strong-form analysis. The test files of the Convergence, Library and
+MOLComparison groups, and all but `readme.jl` of the Frontend group, are wrappers that
+`include` their bodies from `test/shared/*_tests/`. `test/Interface/README.md` sets the
+conventions of the Interface cases.
 
 ## Conventions
 
 ### Naming and errors
 
 Types are `CamelCase` and functions `snake_case`; a function that writes into an argument ends
-in `!`, and internal helpers start with `_`. The operators are `M`, `K`, `F`, `N` and `J`, the
-dofs with Dirichlet data are `prescribed` and the others `free`, and a periodic tie is a pair
-`mirror => master`. Gradient and Hessian slots are field-major: `G[(f - 1) * dim + d]`.
+in `!`, and internal helpers generally start with `_`, though not all do (`classify`,
+`check_state`). The operators are `M`, `K`, `F`, `N` and `J`, the dofs with Dirichlet data are
+`prescribed` and the others `free`, and a periodic tie is a pair `mirror => master`. Gradient
+and Hessian slots are field-major: `G[(f - 1) * dim + d]`.
 
-Input that the discretization cannot handle raises an `ArgumentError` that names what is wrong
-and, where there is one, what to write instead, in most cases before the operators are
-assembled; the
-[Extension contract](@ref) page lists the checks. Tests assert the message text, so a changed
-message is a changed test.
+Input that the discretization cannot handle generally raises an `ArgumentError` that names what
+is wrong and, where there is one, what to write instead; some paths, such as those inside
+PDEBase's strong-form analysis, raise `ErrorException`. The [Extension contract](@ref) page
+lists the checks. Tests assert the error type and message text, so a changed message is a
+changed test.
 
-Internal functions have docstrings too, and the [API](@ref) page collects them. Comments state
-constraints the code cannot show; several cite sections of a design specification
-(`spec §6.5`) that is not part of the repository.
+Many internal functions have docstrings, but not all; the [API](@ref) page lists selected ones.
+Comments state constraints the code cannot show; several cite sections of a design
+specification (`spec §6.5`) that is not part of the repository.
 
 ### Allocation discipline
 
-The assembly driver does not allocate per cell. The loops over kernels, fields and values in
+The assembly driver is written not to allocate per cell. The loops over kernels, fields and values in
 `src/assembly.jl` recurse over tuples and `Val`s instead of taking closures, because a closure
 that captures arrays is heap-allocated whenever the compiler declines to inline it; the
 equation of a kernel is a compile-time `Val`, so the values of that field have a concrete type;
@@ -78,23 +65,26 @@ and a [`StructuralZero`](@ref) entry of a coefficient tuple is dropped at compil
 element routines `_linear_element!` and `_nonlinear_element!` write only the element buffers
 they are passed, so that a device kernel could call them as the host driver does.
 
-Two test files enforce this. `test/Assembly/element.jl` calls the element routines on views
-into 3D buffers and checks both `AllocCheck.check_allocs` and `@allocated` against zero.
-`test/Perf/perf.jl` checks the cell loop with `check_allocs` (its "gate 2: no per-cell
-allocation") and compares assembly and residual times with hand-written Ferrite loops; its time
-gates are skipped under coverage instrumentation.
+Two test files check this. `test/Assembly/element.jl` calls the element routines on views into
+3D buffers and checks both `AllocCheck.check_allocs` and `@allocated` against zero. The "gate 2:
+no per-cell allocation" testset of `test/Perf/perf.jl` checks that the allocations of a whole
+pass stay within a fixed overhead as the cell count grows, and runs `check_allocs` on selected
+stages of the cell loop (`_kernels!`, `_facet_groups!`, `_start_cell!`), leaving out Ferrite's
+scatter. `perf.jl` also gates timings: its ratio gates are skipped under coverage
+instrumentation, but its loose bound on the first call is not.
 
 ### Element types and automatic differentiation
 
 Assembly is generic in the element type: `test/Assembly/float32.jl` assembles into `Float32`
-storage and compares with `Float64`. Jacobians are not computed by automatic differentiation:
-the nonlinear kernels carry a symbolic tangent, and the Jacobian is assembled from it.
-ForwardDiff enters in two places. The default initialisation solves with a ForwardDiff Newton
+storage and compares with `Float64`. The assembled and DAE Jacobians are not computed by
+automatic differentiation: the nonlinear kernels carry a symbolic tangent, and the Jacobian is
+assembled from it. ForwardDiff enters in two places. The default initialisation solves with a
+ForwardDiff Newton
 method, so [`FEMNonlinear`](@ref) accepts first-order `ForwardDiff.Dual` states and pushes their
 partials through the analytic tangent, and `load!` has a `Dual` method. [`dirichlet_rates`](@ref)
-differentiates time-dependent Dirichlet data with ForwardDiff for the default `du0`. Any other
-state type, such as nested `Dual`s, raises an `ArgumentError` (`check_state` in
-`src/numeric_dae.jl`).
+differentiates time-dependent Dirichlet data with ForwardDiff for the default `du0`. With
+nonlinear terms, any other state type, such as nested `Dual`s, raises an `ArgumentError`
+(`check_state` in `src/numeric_dae.jl`).
 
 ### Comments on upstream behaviour
 

@@ -54,7 +54,9 @@ The Ferrite side of PDEBase's mesh-domain interface (`_meshdim`, `_facetset_name
 `_cellset_names`, `_contains_point`; the `PDEBase` methods that call them are in
 `discretization.jl`). [`rectangle_grid`](@ref) wraps `Ferrite.generate_grid` on a box and renames
 its facet sets to the face names of a DomainSets box. [`check_facetsets`](@ref) validates the facet
-sets that conditions refer to: they must exist, be disjoint and lie on the boundary.
+sets that conditions refer to: they must exist, be disjoint and lie on the boundary. On simplex
+and 2D grids it can often prove that in one pass over the cells (`_none_shared`), and it builds
+Ferrite's `ExclusiveTopology` only when that pass does not settle it.
 [`ferrite_grid`](@ref) is the conversion hook for meshes from other packages, and
 [`add_boundary_pieces!`](@ref) turns lower-dimensional submeshes into facet sets by matching
 their nodes to the parent mesh (`_match_nodes`, `_submesh_facets`).
@@ -86,7 +88,8 @@ default); the sparsity pattern; and the periodic ties. [`field_range`](@ref),
 the space, the time and spatial variables, one [`FieldInfo`](@ref) per field, the boundary
 pieces, the `PDESystem` and the Dirichlet elimination. The constructors
 `SciMLBase.PDETimeSeriesSolution(sol, md::FEMMetadata)` and `PDENoTimeSolution(sol, md)` evaluate
-every field at the mesh vertices; `getindex` and the call methods on the aliases
+every field at the grid nodes (including the mid-side nodes of quadratic cells);
+`getindex` and the call methods on the aliases
 `FEMTimeSolution` and `FEMSteadySolution` serve `sol[u(t, x, y)]`, traces `sol[u(t, Γ)]`, first
 derivatives through an L2 projection (`_nodal_gradients`), point evaluation through Ferrite's
 `PointEvalHandler` (`_locate`, cached in [`FEMInterpolant`](@ref)) and observed expressions
@@ -122,8 +125,9 @@ compiles the Dirichlet data and [`emit_strong`](@ref) the strong residual.
 The generic assembly driver. [`AssemblyContext`](@ref) holds the `DofHandler`, the field names,
 the per-field values and the facet sets of the boundary pieces. [`assemble_linear!`](@ref) and
 `assemble_nonlinear!` make one pass over the cells of each `SubDofHandler` (`_assemble!`,
-`_assemble_cells!`): each cell is reinitialised once, every volume kernel and every facet kernel
-whose piece contains one of the cell's facets adds into one element scratch, which is assembled
+`_assemble_cells!`): the `CellValues` are reinitialised at most once per cell (not at all when
+there are no volume kernels), and every volume kernel and every facet kernel whose piece
+contains one of the cell's facets adds into one element scratch, which is assembled
 once. [`_split`](@ref) validates the kernels and groups them by piece; `_fuse` groups the linear
 kernels of one equation into a [`LinearBlock`](@ref). The element routines are
 `_linear_element!` and `_nonlinear_element!`.
@@ -132,8 +136,10 @@ kernels of one equation into a [`LinearBlock`](@ref). The element routines are
 
 [`NonlinearOperator`](@ref) preallocates the residual, the Jacobian and the element scratch of
 the `:nonlinear` kernels, with [`residual!`](@ref), [`jacobian!`](@ref) and
-[`residual_jacobian!`](@ref); `independent_copy` and `_fresh_values` give a copy that shares no
-mutable state. [`LinearCache`](@ref) and its [`update!`](@ref) reassemble only the linear
+[`residual_jacobian!`](@ref). `independent_copy` (with `_fresh_values`) gives each caller its
+own assembly scratch, Jacobian and quadrature values; the mesh and facet bookkeeping (the
+`DofHandler` and facet sets) stay shared.
+[`LinearCache`](@ref) and its [`update!`](@ref) reassemble only the linear
 operators whose terms depend on a changed time or parameter value; the `discretize` path does
 not use it.
 
@@ -167,8 +173,9 @@ operators from a hand-built analysis), [`workload_discretize`](@ref) (`PDESystem
 `Ferrite.Grid` and reorders the nodes of cells with a negative orientation (`_cell`).
 
 `ext/FiniteElementMethodFerriteGmshExt.jl` loads with FerriteGmsh.jl and defines nothing. Gmsh
-meshes reach the package as the `Ferrite.Grid` that `FerriteGmsh.togrid` returns, whose physical
-groups become facet sets and cell sets.
+meshes reach the package as the `Ferrite.Grid` that `FerriteGmsh.togrid` returns: physical
+groups of boundary dimension (one below the mesh's) become facet sets, groups of cell dimension
+become cell sets, and groups of other dimensions, such as points on a 2D mesh, are dropped.
 
 ## Other directories
 
