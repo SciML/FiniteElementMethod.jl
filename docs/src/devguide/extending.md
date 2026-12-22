@@ -98,8 +98,11 @@ remainder, and [`weak_form`](@ref) and [`classify`](@ref) then handle any expres
 slots. The kernels are differentiated symbolically with respect to the state slots, so a
 registered function used in a differentiated, state-dependent expression needs a derivative
 rule: `assert_differentiated` in `src/kernels.jl` rejects a derivative that Symbolics leaves
-unevaluated. A coefficient that depends only on the coordinates needs no rule inside a
-divergence; outside one, PDEBase's analysis has to differentiate it and rejects it without one.
+unevaluated. A coefficient that depends only on the coordinates needs a rule only where
+something differentiates it: none in a Galerkin reaction term `a(x) u` or inside a divergence,
+but one where it multiplies a second derivative outside a divergence, and, under SUPG with a
+nonzero streamline velocity, one inside `∂ₓ(a(x) ∂ₓu)`, since SUPG tests the expanded strong
+residual.
 
 A new test space is a subtype of [`AbstractTestSpace`](@ref) with a method of `test_weight`,
 which returns `nothing` (plain Galerkin testing) or `(τ, weight)`, the extra test function

@@ -84,11 +84,14 @@ the `FEMMetadata` to the `PDETimeSeriesSolution` and `PDENoTimeSolution` constru
 
 ## Kernels
 
-Each kernel is a function of the quadrature-point slots `f(U, G, Ud, V, W, X, T, N, P)`: the
+An integrand is written in the quadrature-point slots `(U, G, Ud, V, W, X, T, N, P)`: the
 field values `U` (one scalar per field), their gradients `G` (field-major, `G[(f - 1) * dim + d]`),
 their time derivatives `Ud`, the test function `V` and its gradient `W`, the point `X`, the time
 `T`, the outward normal `N` (zero in volume kernels, see `_normal` in `assembly.jl`) and the
-parameter values `P`. The [`KernelSpec`](@ref) docstring states the calling convention.
+parameter values `P`. A `:nonlinear` kernel is compiled to a function `f` of all of these. By
+default a linear kernel has `f === nothing` and carries `coeffs(X, T, N, P)` instead, which also
+takes the element size when it is a [`CellCoeffs`](@ref). The [`KernelSpec`](@ref) docstring
+states the calling convention.
 
 The kind of a term decides where it goes. [`classify`](@ref) splits an integrand into
 `:source` terms (no state slot), `:bilinear` terms (every derivative with respect to a state
@@ -127,17 +130,18 @@ Nothing calls `mtkcompile`, and no residual code is generated from a symbolic sy
 
 The two paths meet in the compiled kernels, which the assembly driver calls at every quadrature
 point, and in the `System` that [`fem_system`](@ref) builds: one array unknown and one block
-equation per field, whose equations call the registered array functions `fem_apply`, `fem_load`
+equation per field that has unknowns (with `dirichlet = :eliminate`, a fully prescribed field
+has none, and its `FieldInfo.unknown` is `nothing`), whose equations call the registered array functions `fem_apply`, `fem_load`
 and `fem_nonlinear` on the operators. Those equations serve symbolic indexing and are never
 evaluated, but the `System`'s parameter container is used numerically. The operators are its
 non-tunable parameters `Mop`, `Kop`, `Fop` and `Nop`, wrapped in [`FEMOp`](@ref),
 [`FEMLoad`](@ref) and [`FEMNonlinear`](@ref), and the residual and Jacobian closures read them
 from `p` with `getp`. Two kinds of parameter therefore behave differently:
 
-  - Replacing an operator parameter is supported, as `test/DAE/numeric_dae.jl` does with
-    `remake(prob; p = [sys.Kop => FiniteElementMethod.FEMOp(K2)], ...)`. The replacement is used
-    as it is, so it needs the sparsity pattern of the original and the rows that
-    [`FEMOperators`](@ref) writes for Dirichlet and periodic conditions.
+  - Replacing an operator parameter is supported, as `test/DAE/numeric_dae.jl` does: it builds
+    `ops2` with [`FEMOperators`](@ref) from the new stiffness, which writes the Dirichlet and
+    periodic rows, and calls `remake(prob; p = [sys.Kop => FiniteElementMethod.FEMOp(ops2.K)], ...)`.
+    The replacement is used as it is and needs the sparsity pattern of the original.
   - The parameters of the `PDESystem` are substituted into the operators at assembly. A
     problem in which one has been changed throws an `ArgumentError` when it is solved
     (`assembled_parameter_check` in `numeric_dae.jl`).
