@@ -21,12 +21,18 @@ The result of [`solve_sweep`](@ref): `omegas`, the scattering matrices `S[:, :, 
 port, a generalized traveling-wave coefficient below cutoff) and `fields`, either
 `nothing` or, per frequency, the matrix whose column `j` is the edge-dof vector with port `j` driven (wrap it
 with `MaxwellSolution(model, omegas[k], fields[k][:, j])`).
+
+`operator` records the [`MaxwellTerm`](@ref)s of the model that [`solve_sweep`](@ref) solved, so that
+[`s_parameter_sensitivities`](@ref) can refuse the fields of another model or of an operator changed since; a sweep
+constructed from `omegas`, `S` and `fields` alone has `nothing` there and cannot be reused.
 """
 struct MaxwellSweep
     omegas::Vector{Float64}
     S::Array{ComplexF64, 3}
     fields::Union{Nothing, Vector{Matrix{ComplexF64}}}
+    operator::Union{Nothing, Vector{MaxwellTerm}}
 end
+MaxwellSweep(omegas, S, fields) = MaxwellSweep(omegas, S, fields, nothing)
 
 """
     solve_sweep(model::MaxwellModel, omegas; fields = false, solver = umfpack_solver)
@@ -42,22 +48,24 @@ function solve_sweep(model::MaxwellModel, omegas; fields::Bool = false, solver =
     isempty(model.ports) && throw(ArgumentError("the model has no wave ports"))
     omegas = _frequency.(collect(omegas))
     bad = findfirst(ω -> !(isfinite(ω) && ω > 0), omegas)
-    bad === nothing || throw(ArgumentError("wave ports need finite positive frequencies, got ω = $(omegas[bad])"))
+    bad === nothing || throw(ArgumentError(lazy"wave ports need finite positive frequencies, got ω = $(omegas[bad])"))
     np = length(model.ports)
     S = zeros(ComplexF64, np, np, length(omegas))
     kept = fields ? Matrix{ComplexF64}[] : nothing
-    isempty(omegas) && return MaxwellSweep(omegas, S, kept)
+    # Each model has its own blocks, so the terms identify the model as well as its operator.
+    operator = copy(model.terms)
+    isempty(omegas) && return MaxwellSweep(omegas, S, kept, operator)
     A = maxwell_operator(model, first(omegas))
     prescribed = model.ch.prescribed_dofs
     cache = nothing
     for (k, ω) in pairs(omegas)
         maxwell_operator!(A, model, ω)
-        Ferrite.apply!(A, model.ch)
+        _apply_pec!(A, ComplexF64[], model)
         B = port_excitations(model, ω)
         B[prescribed, :] .= 0  # the PEC constraints are homogeneous
         U, cache = solver(A, B, cache)
         S[:, :, k] .= s_parameters(model, ω, U)
         fields && push!(kept, copy(U))
     end
-    return MaxwellSweep(omegas, S, kept)
+    return MaxwellSweep(omegas, S, kept, operator)
 end

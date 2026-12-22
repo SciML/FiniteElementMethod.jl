@@ -391,3 +391,39 @@ end
     @test FiniteElementMethod.s_parameters(model, ω, U) == FiniteElementMethod.s_parameters(model, 300.0, U)
     @test solve_sweep(model, [ω]).S == solve_sweep(model, [300.0]).S
 end
+
+@testset "wave ports and absorbing sets must lie on the boundary" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 4), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    addfacetset!(grid, "mid", x -> x[3] ≈ 1.0)  # both facet indices of each interior triangle
+    below(f) = sum(x -> x[3], getcoordinates(grid, f[1])) / 4 < 1
+    addfacetset!(grid, "mid_below", Set(filter(below, collect(getfacetset(grid, "mid")))))
+    walls = ["left", "right", "front", "back"]
+    port(name) = WavePort(name; a_direction = (1, 0, 0))
+    build(; kwargs...) = MaxwellModel(grid; pec = walls, eps0 = 1.0, mu0 = 1.0, kwargs...)
+    for name in ("mid_below", "mid")
+        @test_throws "facet set :$name is not on the boundary" build(ports = [port("bottom"), port(name)])
+        @test_throws "facet set :$name is not on the boundary" build(ports = [port("bottom")], absorbing = [name])
+    end
+    @test build(ports = [port("bottom"), port("top")]) isa MaxwellModel
+    @test build(ports = [port("bottom")], absorbing = ["top"]) isa MaxwellModel
+end
+
+@testset "a sweep keeps a nonzero PEC diagonal when every diagonal entry of A(ω) is zero" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    ports = [WavePort("bottom"; a_direction = (1, 0, 0)), WavePort("top"; a_direction = (1, 0, 0))]
+    model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, eps0 = 1.0, mu0 = 1.0)
+    ω = 1.0  # below cutoff, where A is real
+    A0 = maxwell_operator(model, ω)
+    minus_diagonal = copy(model.blocks.curlcurl)
+    nonzeros(minus_diagonal) .= 0
+    foreach(i -> minus_diagonal[i, i] = -real(A0[i, i]), axes(A0, 1))
+    FiniteElementMethod.add_term!(model, minus_diagonal, Returns(1.0 + 0.0im))
+    @test all(iszero, diag(maxwell_operator(model, ω)))
+    A = driven_problem(model, ω, x -> (0.0, 0.0, 0.0)).A  # the constrained matrix
+    B = FiniteElementMethod.port_excitations(model, ω)
+    B[model.ch.prescribed_dofs, :] .= 0
+    U = Matrix(A) \ B
+    sweep = solve_sweep(model, [ω]; fields = true)
+    @test sweep.fields[1] ≈ U
+    @test sweep.S[:, :, 1] ≈ FiniteElementMethod.s_parameters(model, ω, U)
+end

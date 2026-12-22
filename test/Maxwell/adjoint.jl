@@ -219,3 +219,57 @@ end
     gradient(ω) = adjoint_gradient(model, ω, u, 2 .* u, params)
     @test gradient(Float16(300)) == gradient(300.0)
 end
+
+@testset "derivative assembly leaves the model's CellValues alone" begin
+    model = slab_model(slab_grid(3.0), MaxwellMaterial(; eps_r = 2.2))
+    cv = model.cellvalues
+    reinit!(cv, first(CellIterator(model.dh)))  # a lead cell, unlike the slab cells assembled below
+    state() = ([getdetJdV(cv, q) for q in 1:getnquadpoints(cv)], [shape_curl(cv, q, i) for q in 1:getnquadpoints(cv), i in 1:getnbasefunctions(cv)])
+    before = state()
+    params = [(:eps_r, "slab"), (:mu_r, "slab")]
+    sweep = solve_sweep(model, [SLAB_F]; fields = true)
+    serial = [s_parameter_sensitivities(model, sweep, [p]).dS for p in params]
+    @test state() == before
+    # Simultaneous calls on one model agree with the serial ones (overlapping only with several threads).
+    for _ in 1:5
+        tasks = [Threads.@spawn(s_parameter_sensitivities(model, sweep, [p]).dS) for p in params]
+        @test fetch.(tasks) == serial
+    end
+end
+
+@testset "a retained sweep is reused only with the operator that solved it" begin
+    grid = slab_grid(3.0)
+    model = slab_model(grid, MaxwellMaterial(; eps_r = 2.2))
+    params = [(:eps_r, "slab")]
+    sweep = solve_sweep(model, [SLAB_F]; fields = true)
+    @test s_parameter_sensitivities(model, sweep, params).dS ≈ s_parameter_sensitivities(model, [SLAB_F], params).dS
+    stale = "not solved with this model's current operator"
+    other = slab_model(grid, MaxwellMaterial(; eps_r = 3.0))
+    @test_throws stale s_parameter_sensitivities(other, sweep, params)
+    FiniteElementMethod.add_term!(model, copy(model.blocks.eps_real), Returns(-1.0e3 + 0.0im))
+    @test_throws stale s_parameter_sensitivities(model, sweep, params)
+    @test_throws stale s_parameter_sensitivities(model, MaxwellSweep(sweep.omegas, sweep.S, sweep.fields), params)
+    fresh = solve_sweep(model, [SLAB_F]; fields = true)
+    @test s_parameter_sensitivities(model, fresh, params).S == fresh.S
+end
+
+@testset "the absorbing boundary's derivative at zero permittivity is an error, not NaN" begin
+    grid = slab_grid(3.0; abc = true)
+    top = first(getfacetset(grid, "top"))
+    addcellset!(grid, "enz", [top[1]])
+    model(eps_r) = MaxwellModel(
+        grid; materials = Dict("enz" => MaxwellMaterial(; eps_r)), pec = SLAB_WALLS, absorbing = ["top"],
+        ports = [WavePort("bottom"; a_direction = (1, 0, 0))], length_scale = 1.0e-3,
+    )
+    enz = model(0.0)
+    sweep = solve_sweep(enz, [SLAB_F]; fields = true)
+    @test all(isfinite, sweep.S)
+    u = sweep.fields[1][:, 1]
+    for kind in (:eps_r, :eps_r_imag, :sigma)
+        message = "with respect to $kind of cell set \"enz\" does not exist at ω = $SLAB_F"
+        @test_throws message s_parameter_sensitivities(enz, sweep, [(kind, "enz")])
+        @test_throws message adjoint_gradient(enz, SLAB_F, u, 2 .* u, [(kind, "enz")])
+        @test all(isfinite, s_parameter_sensitivities(model(1.0e-3), [SLAB_F], [(kind, "enz")]).dS)
+    end
+    @test all(isfinite, s_parameter_sensitivities(enz, sweep, [(:mu_r, "enz")]).dS)
+end

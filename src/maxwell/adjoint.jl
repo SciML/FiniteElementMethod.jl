@@ -12,7 +12,7 @@ function _check_symmetric(model)
     for (k, term) in pairs(model.terms)
         B = term.block[free, free]
         norm(B - transpose(B), 1) <= 1.0e-12 * norm(B, 1) ||
-            throw(ArgumentError("term $k of the model has a nonsymmetric block, so A is not symmetric and the adjoint needs transpose(A); the sensitivities support symmetric terms only"))
+            throw(ArgumentError(lazy"term $k of the model has a nonsymmetric block, so A is not symmetric and the adjoint needs transpose(A); the sensitivities support symmetric terms only"))
     end
     return nothing
 end
@@ -22,7 +22,7 @@ end
 function _region_block(model, cells, curl::Bool, weight)
     block = copy(model.blocks.curlcurl)
     asm = Ferrite.start_assemble(block)
-    cv = model.cellvalues
+    cv = _values_copy(model.cellvalues)
     n = Ferrite.getnbasefunctions(cv)
     Ke = zeros(n, n)
     for cc in Ferrite.CellIterator(model.dh, collect(cells))
@@ -42,11 +42,17 @@ function _region_block(model, cells, curl::Bool, weight)
     return dropzeros!(block)
 end
 
-# d sqrt(εc/μr) / dp for the material `m`, with εc = εr - iσ/(ωε0).
-function _abc_admittance_derivative(kind, m, ω, eps0)
+# d sqrt(εc/μr) / dp for the material `m` of cells of the set `name`, with εc = εr - iσ/(ωε0). On the branch cut of
+# `_admittance` it is the derivative of the lossy-side limit.
+function _abc_admittance_derivative(kind, name, m, ω, eps0)
     εc = m.eps_r - im * m.sigma / (ω * eps0)
     y = _admittance(εc, m.mu_r, ω)
     kind === :mu_r && return -y / (2 * m.mu_r)
+    iszero(εc) && throw(
+        ArgumentError(
+            lazy"the derivative of the absorbing boundary's sqrt(εc/μr) with respect to $kind of cell set $(repr(name)) does not exist at ω = $ω: εc = εr - iσ/(ωε0) is zero there"
+        )
+    )
     dεc = kind === :eps_r ? 1.0 + 0.0im : kind === :eps_r_imag ? 1.0im : -im / (ω * eps0)
     return y / (2εc) * dεc
 end
@@ -54,15 +60,14 @@ end
 # dA/dp as MaxwellTerms, for p the parameter `kind` of every cell of the cell set `name` shifted together.
 function _parameter_terms(model, (kind, name))
     kind in _PARAMETER_KINDS ||
-        throw(ArgumentError("unknown material parameter $(repr(kind)); use one of $(_PARAMETER_KINDS)"))
+        throw(ArgumentError(lazy"unknown material parameter $(repr(kind)); use one of $(_PARAMETER_KINDS)"))
     name = String(name)
     _check_cellset(model.grid, name)
     cells = Ferrite.getcellset(model.grid, name)
     for data in model.ports, (cell, _) in Ferrite.getfacetset(model.grid, data.port.facetset)
         cell in cells && throw(
             ArgumentError(
-                "cell set $(repr(name)) touches wave port $(repr(data.port.facetset)), whose mode depends on its material; " *
-                    "sensitivities need the ports in fixed material"
+                lazy"cell set $(repr(name)) touches wave port $(repr(data.port.facetset)), whose mode depends on its material; sensitivities need the ports in fixed material"
             )
         )
     end
@@ -87,7 +92,7 @@ function _parameter_terms(model, (kind, name))
             terms, MaxwellTerm(
                 dropzeros!(block),
                 # 0 at ω = 0, as the forward absorbing coefficient is, where εc = εr - iσ/(ωε0) is 0/0 for σ = 0.
-                ω -> iszero(ω) ? 0.0im : im * ω * sqrt(mu0 * eps0) * length_scale * _abc_admittance_derivative(kind, m, ω, eps0)
+                ω -> iszero(ω) ? 0.0im : im * ω * sqrt(mu0 * eps0) * length_scale * _abc_admittance_derivative(kind, name, m, ω, eps0)
             )
         )
     end
@@ -122,7 +127,9 @@ respect to the material parameters `params`, as [`MaxwellSensitivities`](@ref). 
 `(kind, cellset)`: `kind` is `:eps_r` (the real part of `εr`), `:eps_r_imag` (its imaginary part, `-ε''`),
 `:mu_r` or `:sigma`, and the derivative is with respect to that parameter of every cell of the named cell set
 shifted by the same amount (the set need not be one of the `materials` keys). The second method reuses the
-fields of a sweep run with `fields = true`.
+fields of a sweep run with `fields = true` by this `model`, whose operator must be unchanged since: another model,
+or a term added with [`FiniteElementMethod.add_term!`](@ref) after the sweep, is an `ArgumentError`. Changes inside
+a coefficient function (data it captures) or to the values of a block cannot be detected; solve again after one.
 
 These are the exact derivatives of the discrete S-parameters. Since `A(ω)` is complex symmetric, the adjoint
 field of port `i` is the forward field `uᵢ` with port `i` driven, so
@@ -134,6 +141,12 @@ set, including the absorbing boundary's `sqrt(εc/μr)` on those cells. A cell s
 rejected: the port's mode, excitation and normalisation depend on its material, and are taken as fixed.
 Terms added with [`FiniteElementMethod.add_term!`](@ref) are taken as independent of the parameters, and must have
 symmetric blocks (an `ArgumentError` otherwise).
+
+The absorbing boundary's `sqrt(εc/μr)` has no derivative where `εc = εr - iσ/(ωε0)` is zero (a lossless
+epsilon-near-zero material at its crossing): `:eps_r`, `:eps_r_imag` and `:sigma` of a set with such a cell on an
+absorbing facet are then an `ArgumentError`, while `:mu_r` is unaffected (its boundary derivative is zero there).
+For a lossless material with `εc/μr < 0`, on the branch cut of the square root, the derivative is that of the
+lossy-side limit; in `:eps_r_imag` and `:sigma` it is one-sided, towards increasing loss.
 """
 function s_parameter_sensitivities(model::MaxwellModel, omegas, params; solver = umfpack_solver)
     params = _normalise_params(params)
@@ -149,6 +162,11 @@ function s_parameter_sensitivities(model::MaxwellModel, sweep::MaxwellSweep, par
         throw(ArgumentError("the sweep's fields do not match the dofs and ports of the model"))
     params = _normalise_params(params)
     _check_symmetric(model)
+    sweep.operator == model.terms || throw(
+        ArgumentError(
+            "the sweep's fields were not solved with this model's current operator (another model, or terms changed since); run solve_sweep with fields = true again"
+        )
+    )
     terms = [_parameter_terms(model, param) for param in params]
     return _s_parameter_sensitivities(model, sweep, params, terms)
 end
@@ -195,7 +213,7 @@ function adjoint_gradient(model::MaxwellModel, ω::Real, u::AbstractVector, dJ_d
     terms = [_parameter_terms(model, param) for param in _normalise_params(params)]
     ω = _frequency(ω)
     A = maxwell_operator(model, ω)
-    Ferrite.apply!(A, model.ch)
+    _apply_pec!(A, ComplexF64[], model)
     rhs = conj.(ComplexF64.(dJ_du))
     rhs[model.ch.prescribed_dofs] .= 0
     λ, _ = solver(A, reshape(rhs, :, 1), cache)
