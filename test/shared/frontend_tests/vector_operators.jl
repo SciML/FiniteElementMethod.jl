@@ -415,6 +415,22 @@ same_operators(a, b) = a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u
         end
     end
 
+    @testset "conditions given by a generator or a one-shot iterator" begin
+        U, Ω = u(x, y), square()
+        pieces = sides(Ω)
+        function system(rhs, bcs)
+            @named pdesys = PDESystem([0 ~ rhs + 1], bcs, [(x, y) ∈ Ω], [x, y], [U], [])
+            return operators(pdesys, FEMDiscretization(Ω; boundary_check = :error))
+        end
+        for rhs in (Dx(Dx(U)) + Dy(Dy(U)), Laplacian(X)(U))
+            ref = system(rhs, [u(Γ) ~ x for Γ in pieces])
+            for bcs in ((u(Γ) ~ x for Γ in pieces), Iterators.Stateful([u(Γ) ~ x for Γ in pieces]), [(u(Γ) ~ x for Γ in pieces)])
+                result = system(rhs, bcs)
+                @test same_operators(result, ref) && result.prescribed == ref.prescribed
+            end
+        end
+    end
+
     @testset "operators inside the components of a literal vector are lowered" begin
         U = u(x, y)
         g = Grad(X)

@@ -115,9 +115,13 @@ function _scalar_equations(eq::Equation, state = VectorLowering())
 end
 
 _flat_equations(eq::Equation) = [eq]
-_flat_equations(value) = throw(ArgumentError(lazy"$(repr(value)) is not an equation; write equations and conditions with `~`"))
-# Appended in place: a `reduce(vcat, ...)` with an `init` copies the accumulated prefix at every equation.
-_flat_equations(eqs::Union{AbstractArray, Tuple}) = mapfoldl(_flat_equations, append!, eqs; init = Equation[])
+function _flat_equations(eqs)
+    # A number iterates itself and a string its characters, which do too.
+    (eqs isa Union{Number, AbstractChar, AbstractString, Pair} || !applicable(iterate, eqs)) &&
+        throw(ArgumentError(lazy"$(repr(eqs)) is not an equation; write equations and conditions with `~`"))
+    # Appended in place: a `reduce(vcat, ...)` with an `init` copies the accumulated prefix at every equation.
+    return mapfoldl(_flat_equations, append!, eqs; init = Equation[])
+end
 
 # For each flattened equation of `eqs`, the scalar equations it became.
 _lowered_groups(eqs, state = VectorLowering()) = [_scalar_equations(eq, state) for eq in _flat_equations(eqs)]
@@ -139,7 +143,8 @@ function _lowered_system(pdesys)
     for eq in Iterators.flatten((eqs, bcs)), side in (eq.lhs, eq.rhs)
         _walk(ex -> _is_vector_op(ex) && push!(ops, SymbolicUtils.operation(ex)), side, seen)
     end
-    flat = all(e -> e isa Equation, pdesys.eqs) && all(e -> e isa Equation, pdesys.bcs)
+    # Any other iterable, such as a generator, may give its equations only once, and `eqs` and `bcs` hold them now.
+    flat = all(list -> list isa Union{AbstractArray, Tuple} && all(e -> e isa Equation, list), (pdesys.eqs, pdesys.bcs))
     isempty(ops) && flat && !any(e -> _is_array_valued(e.lhs) || _is_array_valued(e.rhs), Iterators.flatten((eqs, bcs))) &&
         return pdesys, [i:i for i in eachindex(eqs)]
     # Symbolics differentiates by any variable without complaint, which would leave a stray `Differential` for PDEBase.
