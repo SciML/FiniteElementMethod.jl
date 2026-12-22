@@ -447,7 +447,9 @@ function fem_system(ops::FEMOperators, iv; unknowns = nothing, metadata = nothin
         eqs = [fem_load(Fop, ri, iv) ~ linear(ri) + fem_nonlinear(Nop, ri, iv, state) for ri in ranges]
     end
     md = metadata === nothing ? [] : [ProblemTypeCtx => metadata]
-    sys = complete(System(eqs, iv, us, ps; name, metadata = md))
+    # Without the `Initial` parameters of MTK's initialization system, which is never built here: they are one symbolic term
+    # per degree of freedom, which took most of the construction time.
+    sys = complete(System(eqs, iv, us, ps; name, metadata = md); add_initial_parameters = false)
     for (u, r) in zip(us, ranges)
         variable_index(sys, u) == r || error("System reordered the unknowns: $u is at $(variable_index(sys, u)), expected $r")
     end
