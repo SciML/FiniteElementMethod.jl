@@ -264,7 +264,8 @@ Symbolics.@register_derivative weighted(a, u, g) 3 Symbolics.unwrap(Num(1))
     s = StateSlots(1, 2, 0)
     (; V) = TestSlots(2)
     U, G, X = s.U[1], s.G[1], s.X[1]
-    kind(ex) = only(c.kind for c in classify(V * ex, s, TestSlots(2)))
+    # The value of a registered head at a zero state is a source, after the bilinear part.
+    kind(ex) = first(classify(V * ex, s, TestSlots(2))).kind
     @test kind(twice(U)) == :bilinear
     @test kind(weighted(0.0, U, G)) == :bilinear
     @test kind(weighted(U, U, 0.0)) == :nonlinear
@@ -290,17 +291,33 @@ shifted(u) = 2u + 1
 @register_symbolic shifted(u)
 Symbolics.@register_derivative shifted(u) 1 Symbolics.unwrap(Num(2))
 
+positive(u) = u > 0 ? u : throw(DomainError(u))
+@register_symbolic positive(u)
+Symbolics.@register_derivative positive(u) 1 Symbolics.unwrap(Num(1))
+
 @testset "the value of an affine term at a zero state is a source" begin
     s = StateSlots(1, 2, 0)
     (; V) = TestSlots(2)
     U, G, X, T = s.U[1], s.G[1], s.X[1], s.T
     split(ex) = classify(V * ex, s, TestSlots(2))
     @test matches(split(shifted(U)), Dict(:bilinear => 2U * V, :source => V))
-    # A registered call cannot be seen to be zero at a zero state, so its (zero) value there is a source.
     @test matches(split(twice(ifelse(X < 0.5, U, 2U))), Dict(:bilinear => ifelse(X < 0.5, 2, 4) * U * V, :source => Num(0)))
     @test matches(split(weighted(X, U, T)), Dict(:bilinear => X * U * V, :source => T * V))
     for switch in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
-        @test matches(split(switch(X < 0.5, U + 1, U)), Dict(:bilinear => U * V, :source => ifelse(X < 0.5, 1, 0) * V))
+        classes = split(switch(X < 0.5, U + 1, 3U))
+        @testset "$switch at X = $x" for (x, slope, offset) in ((0.25, 1, 1), (0.75, 3, 0))
+            there = [(; c.kind, integrand = Num(substitute(c.integrand, Dict(X => x); fold = Val(true)))) for c in classes]
+            @test matches(there, Dict(:bilinear => slope * U * V, :source => Num(offset * V)))
+        end
+    end
+    # No registered function is called while classifying: `positive(0.0)` throws, in a branch that X < 0 never takes.
+    classes = split(Symbolics.ifelse_branching(X > 0, positive(U), U))
+    @test isequal(only(c.integrand for c in classes if c.kind === :bilinear), U * V)
+    # Branches with the same slope leave the condition's dependencies to the source.
+    for (reaction, slope) in ((ifelse(T > 0, U + 1, U), 1), (ifelse(T > 0, U / X + 1, U / X), 1 / X), (ifelse(T > 0, 1.0U + 1, U), 1))
+        classes = split(reaction)
+        @test [(c.kind, c.timedep) for c in classes] == [(:bilinear, false), (:source, true)]
+        @test numeq(classes[1].integrand, slope * U * V)
     end
     # A time-dependent offset leaves the bilinear part time-independent.
     classes = split(ifelse(X < 0.5, U + T, 2U))

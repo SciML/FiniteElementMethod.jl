@@ -297,7 +297,7 @@ end
 # A reaction `-g(u)` whose Symbolics derivative is zero (sign, floor, ceil) is still nonlinear. At a uniform state u = c
 # with du = 0 the residual at an interior node of a P1 line mesh is g(c) h, whatever g is.
 @testset "reaction with a zero symbolic derivative is assembled as g(u), not as a stiffness matrix" begin
-    function interior_residual(g, c; nel = 10)
+    function interior_residual(g, c; nel = 10, at = 0.0)
         Ω = MeshDomain(Ferrite.generate_grid(Ferrite.Line, (nel,), Ferrite.Vec(0.0), Ferrite.Vec(1.0)))
         lo, hi = boundarypiece.(Ω, (:left, :right))
         eq = Dt(u(t, x)) ~ -g(u(t, x))
@@ -306,7 +306,7 @@ end
         prob = discretize(pdesys, FEMDiscretization(Ω, t; boundary_check = :off))
         n = length(prob.u0)
         res = zeros(n)
-        prob.f(res, zeros(n), fill(float(c), n), prob.p, 0.0)
+        prob.f(res, zeros(n), fill(float(c), n), prob.p, at)
         return res[n ÷ 2] * nel
     end
     gs = [sign, floor, ceil, v -> v^2, abs, v -> min(v, 1.5), v -> ifelse(v > 1.5, 1.0, 0.0)]
@@ -314,6 +314,10 @@ end
         for c in (1.0, 2.0)
             @test interior_residual(g, c) ≈ g(c) atol = 1.0e-10
         end
+    end
+    # The offset is time-dependent, the slope is not.
+    for (at, expected) in ((0.0, 2.0), (0.1, 3.0))
+        @test interior_residual(v -> ifelse(t > 0.05, v + 1, v), 2.0; at) ≈ expected atol = 1.0e-10
     end
     # Zero at every small state, so the term is not collinear in u only outside the values a finite sample would try.
     for (c, expected) in ((1.0, 0.0), (60.0, 1.0))

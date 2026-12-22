@@ -17,6 +17,9 @@ Symbolics.@register_derivative twice(u) 1 Symbolics.unwrap(Num(2))
 shifted(u) = 2u + 1
 @register_symbolic shifted(u)
 Symbolics.@register_derivative shifted(u) 1 Symbolics.unwrap(Num(2))
+positive(u) = u > 0 ? u : throw(DomainError(u))
+@register_symbolic positive(u)
+Symbolics.@register_derivative positive(u) 1 Symbolics.unwrap(Num(1))
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
 heat = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))
 
@@ -156,6 +159,8 @@ end
             @test sum(got.F) ≈ sumF
             @test got.K ≈ ref.K && got.F ≈ ref.F
         end
+        # x > 0 on the whole mesh, so `positive` is never called.
+        @test ops(Symbolics.ifelse_branching(x < 0, positive(U), U)).K ≈ ops(U).K
     end
 
     @testset "a state-free coefficient may use any head, wherever the mesh sits" begin
