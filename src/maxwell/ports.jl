@@ -187,7 +187,7 @@ function _wave_port(port::WavePort, dh, pattern, cell_materials, length_scale, c
     iszero(imag(material.eps_r)) ||
         throw(ArgumentError("port $(repr(port.facetset)) is in a lossy material (complex eps_r); the S-parameter power normalisation of a wave port assumes a lossless one"))
     real(material.eps_r) > 0 && material.mu_r > 0 || throw(
-        ArgumentError("port $(repr(port.facetset)) is in a material with eps_r = $(material.eps_r) and mu_r = $(material.mu_r); a wave port needs a positive real permittivity and a positive permeability")
+        ArgumentError(lazy"port $(repr(port.facetset)) is in a material with eps_r = $(material.eps_r) and mu_r = $(material.mu_r); a wave port needs a positive real permittivity and a positive permeability")
     )
 
     e(x) = ê * sin(π * (dot(x, â) - ξ0) / a)
@@ -317,7 +317,8 @@ end
     s_parameters(model::MaxwellModel, ω, U)
 
 The scattering matrix from the solutions `U[:, j]` with port `j` driven by [`port_excitations`](@ref):
-`Sᵢⱼ = (pᵢᵀ uⱼ / Pᵢ - δᵢⱼ) sqrt(Pᵢ Zⱼ / (Pⱼ Zᵢ)) exp(iβᵢdᵢ + iβⱼdⱼ)`, with `Pᵢ = ∮ e⋅e dS`, the TE10 wave
+`Sᵢⱼ = (pᵢᵀ uⱼ / Pᵢ - δᵢⱼ) sqrt(Pᵢ Zⱼ / (Pⱼ Zᵢ)) exp(iβᵢdᵢ + iβⱼdⱼ)`, with `Pᵢ` the discrete TE10 trace norm
+`pᵢᵀ Bᵢ⁻¹ pᵢ` over the free port dofs (`model.ports[i].norm`), the TE10 wave
 impedance `Zᵢ = ωμ0μr / βᵢ` and the de-embedding distances `dᵢ`. At exactly a port's cutoff `βᵢ = 0`, `Zᵢ` is
 infinite and the S-parameters are undefined, so this throws an `ArgumentError`. The wave coefficients are power
 waves for propagating ports only; below cutoff they are generalized traveling-wave coefficients (see [`WavePort`](@ref)).
