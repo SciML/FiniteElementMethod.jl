@@ -187,17 +187,19 @@ parameter sets) with respect to the material parameters `params` (as for
 
     dJ/dp = -Re(λᵀ (dA/dp) u).
 
-The solve is `solver(A, B, cache)` on the constrained `A(ω)`; to reuse an existing factorisation `F` of it, pass
+The solve is `solver(A, B, cache)` on the constrained system of [`driven_problem`](@ref), which has one unknown per wave
+port after the edge dofs; to reuse an existing factorisation `F` of its matrix, pass
 `solver = (A, B, F) -> (F \\ B, F)` and `cache = F`.
 """
 function adjoint_gradient(model::MaxwellModel, ω::Real, u::AbstractVector, dJ_du::AbstractVector, params; solver = umfpack_solver, cache = nothing)
     _check_symmetric(model)
     terms = [_parameter_terms(model, param) for param in _normalise_params(params)]
     ω = _frequency(ω)
-    A = maxwell_operator(model, ω)
+    A = _combine_terms!(_cell_matrix(model), model, ω)
     Ferrite.apply!(A, model.ch)
     rhs = conj.(ComplexF64.(dJ_du))
     rhs[model.ch.prescribed_dofs] .= 0
-    λ, _ = solver(A, reshape(rhs, :, 1), cache)
-    return Float64[-real(dot(conj(vec(λ)), _derivative_times(param_terms, ω, u))) for param_terms in terms]
+    X, _ = solver(_bordered(A, model, ω), _bordered_load(reshape(rhs, :, 1), model), cache)
+    λ = X[eachindex(rhs), 1]
+    return Float64[-real(dot(conj(λ), _derivative_times(param_terms, ω, u))) for param_terms in terms]
 end

@@ -21,6 +21,11 @@ function wr90(h, len; top = :port, kwargs...)
     )
 end
 
+function solve_driven_load(model, ω, load)
+    prob = driven_problem(model, ω; load)
+    return MaxwellSolution(model, ω, prob.A \ prob.b)
+end
+
 phase_deg(z) = rad2deg(angle(z))
 wrap_deg(x) = mod(x + 180, 360) - 180
 
@@ -151,6 +156,45 @@ end
     @test abs(E[1][2]) ≈ abs(1 + sweep.S[1, 1, 2]) rtol = 0.05  # incident plus reflected at the port face
     @test abs(E[2][2]) / abs(E[1][2]) ≈ sin(π / 8) rtol = 0.1
     @test_throws "no wave ports" solve_sweep(MaxwellModel(generate_grid(Tetrahedron, (1, 1, 1))), [1.0])
+end
+
+@testset "the solves equal those with the explicit rank-one port terms, on the cell sparsity" begin
+    model = wr90(3.0, 12.0)
+    n = ndofs(model.dh)
+    free = setdiff(1:n, model.ch.prescribed_dofs)
+    bare = wr90(3.0, 12.0; top = :pec)  # only for its blocks: the terms without a port
+    load = [i in model.ch.prescribed_dofs ? 0.0im : cispi(i / 7) for i in 1:n]
+    for ω in (0.5F10, F10, 2π * FiniteElementMethod.cutoff_frequency(model, 1))
+        # A(ω) formed densely from the blocks and the mode profiles, reduced to the free dofs.
+        k2 = FiniteElementMethod.MU0 * FiniteElementMethod.EPS0 * model.length_scale^2
+        A = complex(Matrix(bare.blocks.curlcurl - k2 * ω^2 * bare.blocks.eps_real))
+        for (j, data) in pairs(model.ports)
+            β = FiniteElementMethod.propagation_constant(model, j, ω)
+            A .+= im * β * model.length_scale / data.norm .* data.profile .* transpose(data.profile)
+        end
+        @test maxwell_operator(model, ω) ≈ A rtol = 1.0e-12
+        @test maxwell_operator!(maxwell_operator(model, F10), model, ω) == maxwell_operator(model, ω)
+        u = zeros(ComplexF64, n)
+        u[free] = A[free, free] \ load[free]
+        @test solve_driven_load(model, ω, load).u ≈ u rtol = 1.0e-9
+        ω == F10 || ω == 0.5F10 || continue  # the S-parameters are undefined at cutoff
+        U = zeros(ComplexF64, n, 2)
+        U[free, :] = A[free, free] \ FiniteElementMethod.port_excitations(model, ω)[free, :]
+        sweep = solve_sweep(model, [ω]; fields = true)
+        @test size(sweep.fields[1]) == (n, 2)
+        @test sweep.fields[1] ≈ U rtol = 1.0e-9
+        @test sweep.S[:, :, 1] ≈ FiniteElementMethod.s_parameters(model, ω, U) rtol = 1.0e-9
+    end
+    # Stored entries: every block has the cell pattern, and the factorised matrix adds each profile twice.
+    fine = wr90(1.0, 3.0)
+    cells = nnz(allocate_matrix(fine.dh))
+    @test all(term -> nnz(term.block) == cells, fine.terms)
+    factorised = Int[]
+    recording(A, B, cache) = (push!(factorised, nnz(A)); FiniteElementMethod.umfpack_solver(A, B, cache))
+    solve_sweep(fine, [0.9F10, F10]; solver = recording)
+    profiles = sum(data -> count(!iszero, data.profile[setdiff(1:ndofs(fine.dh), fine.ch.prescribed_dofs)]), fine.ports)
+    @test factorised == fill(cells + 2profiles + 2, 2)
+    @test nnz(driven_problem(fine, F10; load = zeros(ndofs(fine.dh))).A) == cells + 2profiles + 2
 end
 
 @testset "port rim must be PEC" begin

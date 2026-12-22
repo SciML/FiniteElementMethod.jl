@@ -32,10 +32,11 @@ end
     solve_sweep(model::MaxwellModel, omegas; fields = false, solver = umfpack_solver)
 
 The scattering matrix of the [`WavePort`](@ref)s of `model` at each angular frequency in `omegas` (rad/s),
-as a [`MaxwellSweep`](@ref). Each frequency recombines the nonzero values of one operator matrix with
-[`maxwell_operator!`](@ref), applies the PEC constraints, and solves for all port excitations at once with
-`solver(A, B, cache)` (see [`FiniteElementMethod.umfpack_solver`](@ref)), which may keep its factorisation
-between frequencies in `cache`. `fields = true` keeps the solutions (`ndofs × nports` complex values per
+as a [`MaxwellSweep`](@ref). Each frequency recombines the nonzero values of one operator matrix, applies the PEC
+constraints, and solves for all port excitations at once with `solver(A, B, cache)` (see
+[`FiniteElementMethod.umfpack_solver`](@ref)), which may keep its factorisation between frequencies in `cache`. `A` and
+`B` are the system of [`driven_problem`](@ref), with one unknown per port after the edge dofs; its pattern is the same at
+every frequency. `fields = true` keeps the solutions (`ndofs × nports` complex values per
 frequency). An empty `omegas` gives an empty sweep.
 """
 function solve_sweep(model::MaxwellModel, omegas; fields::Bool = false, solver = umfpack_solver)
@@ -47,17 +48,18 @@ function solve_sweep(model::MaxwellModel, omegas; fields::Bool = false, solver =
     S = zeros(ComplexF64, np, np, length(omegas))
     kept = fields ? Matrix{ComplexF64}[] : nothing
     isempty(omegas) && return MaxwellSweep(omegas, S, kept)
-    A = maxwell_operator(model, first(omegas))
+    A = _cell_matrix(model)
     prescribed = model.ch.prescribed_dofs
     cache = nothing
     for (k, ω) in pairs(omegas)
-        maxwell_operator!(A, model, ω)
+        _combine_terms!(A, model, ω)
         Ferrite.apply!(A, model.ch)
         B = port_excitations(model, ω)
         B[prescribed, :] .= 0  # the PEC constraints are homogeneous
-        U, cache = solver(A, B, cache)
+        X, cache = solver(_bordered(A, model, ω), _bordered_load(B, model), cache)
+        U = X[axes(B, 1), :]  # without the port unknowns
         S[:, :, k] .= s_parameters(model, ω, U)
-        fields && push!(kept, copy(U))
+        fields && push!(kept, U)
     end
     return MaxwellSweep(omegas, S, kept)
 end

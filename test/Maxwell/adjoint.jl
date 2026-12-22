@@ -122,10 +122,8 @@ end
         @info "dJ/d$kind" grad[l] fd
         @test grad[l] ≈ fd rtol = 1.0e-6
     end
-    # The same through a supplied factorisation of the constrained operator.
-    A = maxwell_operator(model, SLAB_F)
-    apply!(A, model.ch)
-    F = lu(A)
+    # The same through a supplied factorisation of the constrained system.
+    F = lu(driven_problem(model, SLAB_F; load = zeros(ndofs(model.dh))).A)
     @test adjoint_gradient(model, SLAB_F, u, 2 .* u, params; solver = (A, B, F) -> (F \ B, F), cache = F) ≈ grad
 end
 

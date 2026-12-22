@@ -25,10 +25,10 @@ sol = solve_driven(model, 2π * 5.0e9, x -> [0.0, 0.0, exp(-sum(abs2, x .- 0.5) 
 field_values(sol, [Vec(0.5, 0.5, 0.5)]).E
 ```
 
-The system matrix is a sum of real sparse blocks on one sparsity pattern, each with a complex coefficient
-that is a function of `ω`, so a frequency sweep only recombines nonzero values with
-[`maxwell_operator!`](@ref), and further terms (boundary conditions, ports) are added as blocks with
-`FiniteElementMethod.add_term!`.
+The system matrix is a sum of real sparse blocks on one sparsity pattern, that of the cells, each with a complex
+coefficient that is a function of `ω`, so a frequency sweep only recombines nonzero values, and further terms such as
+boundary conditions are added as blocks with `FiniteElementMethod.add_term!`. A wave port is not a block: the model
+stores its mode profile, and the linear system carries one extra unknown per port.
 
 ## Wave ports, absorbing boundaries and frequency sweeps
 
@@ -58,7 +58,8 @@ are then generalized traveling-wave coefficients with the same normalisation, st
 individual incident or outgoing power, and `S` is not power conserving.
 
 A wave port is a single-mode TE10 termination: its admittance acts on the TE10 amplitude of the trace only (a rank-one
-term that couples all the dofs of the port face), and the evanescent higher modes see the natural (magnetic-wall)
+term that couples all the dofs of the port face, applied through one extra unknown per port so that the factorised matrix
+keeps the cell sparsity), and the evanescent higher modes see the natural (magnetic-wall)
 boundary at the port plane, so they are reflected, not absorbed, and a lossless single-mode structure conserves
 power. Keep about one decay length `1 / sqrt(kc² - k²)` of the first evanescent mode (`kc = 2π/a` for TE20, `π/b` for
 TE01) of uniform lead between a discontinuity and the port, otherwise `S` depends on the lead length. Wave ports need positive frequencies; a

@@ -72,14 +72,15 @@ sparse blocks on one sparsity pattern, each with a complex coefficient that is a
 mesh (so `Im(εr) = -ε''` gives the `+iω²μ0ε0L² ε''` loss term). The absorbing boundary adds
 `+i k0 L ∮ sqrt(εc/μr) (n × Nᵢ)⋅(n × Nⱼ) dS` (`k0 = ω sqrt(μ0 ε0)`, material of the adjacent cell) and each
 wave port `+i (β(ω)/μr) L p pᵀ / norm`, the rank-one term of the TE10 projection of its face (see [`WavePort`](@ref) and
-[`FiniteElementMethod.WavePortData`](@ref)), whose dof pairs widen the cell-based sparsity pattern. These blocks are
-symmetric: `A` is complex symmetric, not Hermitian, and terms added later preserve symmetry when their blocks are
-symmetric.
+[`FiniteElementMethod.WavePortData`](@ref)). That term couples every pair of dofs of the port face, so it is not a block:
+the model stores the vector `p`, and the solves keep the cell sparsity by carrying one extra unknown per port (see
+[`driven_problem`](@ref)). The blocks are symmetric: `A` is complex symmetric, not Hermitian, and terms added later
+preserve symmetry when their blocks are symmetric.
 
 Fields: `grid`, `dh`, `ch` (zero `AffineConstraint`s on the PEC edge dofs), `cellvalues`, `materials` (one
 per cell), `pec`, `eps0`, `mu0`, `length_scale`, `blocks` (the volume blocks `curlcurl`, `eps_real`,
 `eps_imag` and `sigma` above), `absorbing`, `ports` (the [`FiniteElementMethod.WavePortData`](@ref) in the
-order given) and `terms`, the [`MaxwellTerm`](@ref)s that [`maxwell_operator!`](@ref)
+order given) and `terms`, the [`MaxwellTerm`](@ref)s of everything but the ports, that [`maxwell_operator!`](@ref)
 combines; [`FiniteElementMethod.add_term!`](@ref) appends further blocks, such as boundary terms.
 """
 struct MaxwellModel{G, DH, CH, CV}
@@ -126,8 +127,7 @@ function MaxwellModel(
     Ferrite.close!(ch)
     cv = Ferrite.CellValues(Ferrite.QuadratureRule{RefTetrahedron}(quadrature), ip)
 
-    pattern = _sparsity_pattern(dh, [_wave_port_dofs(port, dh) for port in ports])
-    blocks = _assemble_blocks(pattern, dh, cv, cell_materials)
+    blocks = _assemble_blocks(Ferrite.allocate_matrix(dh), dh, cv, cell_materials)
     L2 = float(length_scale)^2
     k2 = mu0 * eps0 * L2
     terms = [
@@ -138,7 +138,6 @@ function MaxwellModel(
     ]
     isempty(absorbing) || append!(terms, _absorbing_terms(dh, blocks.curlcurl, absorbing, cell_materials, mu0, eps0, L))
     port_data = WavePortData[_wave_port(port, dh, blocks.curlcurl, cell_materials, L, ch.prescribed_dofs) for port in ports]
-    append!(terms, [_port_term(data, mu0 * eps0, L) for data in port_data])
     return MaxwellModel(
         grid, dh, ch, cv, cell_materials, pec, float(eps0), float(mu0), L, blocks, terms, absorbing, port_data
     )
@@ -202,21 +201,6 @@ function _pec_dofs(dh, grid, pec)
     return sort!(collect(dofs))
 end
 
-# The cell pattern of `dh` plus every pair of edge dofs within each port face: a wave port couples its whole face.
-function _sparsity_pattern(dh, port_dofs)
-    pattern = Ferrite.allocate_matrix(dh)
-    isempty(port_dofs) && return pattern
-    rows, cols, _ = findnz(pattern)
-    for dofs in port_dofs, i in dofs, j in dofs
-        push!(rows, i)
-        push!(cols, j)
-    end
-    n = Ferrite.ndofs(dh)
-    pattern = sparse(rows, cols, ones(length(rows)), n, n)
-    fill!(nonzeros(pattern), 0.0)
-    return pattern
-end
-
 function _assemble_blocks(pattern, dh, cv, cell_materials)
     mats = (curlcurl = pattern, eps_real = copy(pattern), eps_imag = copy(pattern), sigma = copy(pattern))
     assemblers = map(Ferrite.start_assemble, mats)
@@ -256,10 +240,9 @@ _same_pattern(A, B) = A.colptr == B.colptr && rowvals(A) == rowvals(B)
     add_term!(model::MaxwellModel, block, coefficient)
 
 Append the term `coefficient(ω) * block` to the system matrix of `model`. `block` must have the sparsity
-pattern of `model.blocks`, which a wave port widens beyond that of `Ferrite.allocate_matrix(model.dh)`: make it as a copy
-of `model.blocks.curlcurl` with its values zeroed, or with `tangential_mass` for a boundary term. The block need not
-be symmetric, and the system matrix stays complex symmetric only if it is. `coefficient` receives `ω` promoted to
-at least `Float64`.
+pattern of `model.blocks`, that of `Ferrite.allocate_matrix(model.dh)`: make it as a copy of `model.blocks.curlcurl`
+with its values zeroed, or with `tangential_mass` for a boundary term. The block need not be symmetric, and
+the system matrix stays complex symmetric only if it is. `coefficient` receives `ω` promoted to at least `Float64`.
 """
 function add_term!(model::MaxwellModel, block::SparseMatrixCSC{Float64, Int}, coefficient)
     _same_pattern(block, model.blocks.curlcurl) ||
@@ -272,9 +255,19 @@ end
     maxwell_operator!(A, model::MaxwellModel, ω)
 
 Overwrite the nonzero values of the complex sparse matrix `A`, which must have the sparsity pattern of
-`model.blocks`, with `Σₖ cₖ(ω) Bₖ` over the [`MaxwellTerm`](@ref)s of `model`. No constraints are applied.
+[`maxwell_operator`](@ref)`(model, ω)`, with that operator: `Σₖ cₖ(ω) Bₖ` over the [`MaxwellTerm`](@ref)s of `model`,
+plus the rank-one terms of its wave ports. No constraints are applied.
 """
 function maxwell_operator!(A::SparseMatrixCSC{<:Complex}, model::MaxwellModel, ω::Number)
+    isempty(model.ports) && return _combine_terms!(A, model, ω)
+    full = maxwell_operator(model, ω)
+    _same_pattern(A, full) || throw(ArgumentError("A must have the sparsity pattern of maxwell_operator(model, ω)"))
+    copyto!(nonzeros(A), nonzeros(full))
+    return A
+end
+
+# Σₖ cₖ(ω) Bₖ over the terms, without the ports.
+function _combine_terms!(A, model, ω)
     _same_pattern(A, model.blocks.curlcurl) ||
         throw(ArgumentError("A must have the sparsity pattern of the model's blocks"))
     ω = _frequency(ω)
@@ -292,9 +285,45 @@ end
 The system matrix `A(ω)` of [`MaxwellModel`](@ref), without the PEC constraints, as a new
 `SparseMatrixCSC{ComplexF64}` on the pattern of `model.blocks`. The volume operator is complex symmetric.
 Additional terms preserve symmetry when their blocks are symmetric.
+
+With wave ports the matrix also stores every pair of dofs of each port face, a dense block that is expensive on a fine
+port. No solve of this package forms it; [`driven_problem`](@ref) gives the equivalent sparse system.
 """
 function maxwell_operator(model::MaxwellModel, ω::Number)
-    pattern = model.blocks.curlcurl
-    A = SparseMatrixCSC(size(pattern)..., copy(pattern.colptr), copy(rowvals(pattern)), zeros(ComplexF64, nnz(pattern)))
-    return maxwell_operator!(A, model, ω)
+    A = _combine_terms!(_cell_matrix(model), model, ω)
+    isempty(model.ports) && return A
+    rows, cols, vals = findnz(A)
+    for data in model.ports
+        γ = _port_coefficient(model, data, ω)
+        face = findall(!iszero, data.profile)
+        for j in face, i in face
+            push!(rows, i)
+            push!(cols, j)
+            push!(vals, γ * data.profile[i] * data.profile[j])
+        end
+    end
+    return sparse(rows, cols, vals, size(A)...)
 end
+
+# A complex zero matrix on the pattern of the blocks.
+function _cell_matrix(model)
+    pattern = model.blocks.curlcurl
+    return SparseMatrixCSC(size(pattern)..., copy(pattern.colptr), copy(rowvals(pattern)), zeros(ComplexF64, nnz(pattern)))
+end
+
+# The constrained `A` of the terms with the wave ports, which add Σⱼ γⱼ pⱼ pⱼᵀ. Storing that would couple each port face
+# densely, so each port gets an unknown yⱼ = sⱼ pⱼᵀ u with sⱼ = sqrt(γⱼ) instead,
+#     [A  P S; S Pᵀ  -I] [u; y] = [b; 0],
+# whose elimination of y gives (A + P S² Pᵀ) u = b. The matrix stays complex symmetric, and unlike a low-rank update of
+# A⁻¹ it does not need A itself to be regular. `P` is zero on the constrained dofs, as their rows and columns are.
+function _bordered(A, model, ω)
+    isempty(model.ports) && return A
+    np = length(model.ports)
+    P = reduce(hcat, [data.profile for data in model.ports])
+    P[model.ch.prescribed_dofs, :] .= 0
+    PS = sparse(P) * Diagonal([sqrt(_port_coefficient(model, data, ω)) for data in model.ports])
+    return [A PS; sparse(transpose(PS)) sparse(-one(ComplexF64) * I, np, np)]
+end
+
+# The load `b`, a vector or one column per right-hand side, with the zeros of the port unknowns of `_bordered`.
+_bordered_load(b, model) = isempty(model.ports) ? b : [b; zeros(eltype(b), length(model.ports), size(b)[2:end]...)]
