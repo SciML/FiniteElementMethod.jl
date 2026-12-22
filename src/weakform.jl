@@ -110,6 +110,14 @@ function state_slots(slots)
     return S
 end
 
+# `fma(a, b, c)` as `a * b + c`, so that it is split into terms like any other sum of products.
+function expand_fma_call(ex)
+    SU.iscall(ex) && SU.operation(ex) === fma || return nothing
+    a, b, c = SU.arguments(ex)
+    return a * b + c
+end
+const expand_fma = SU.Rewriters.Postwalk(SU.Rewriters.PassThrough(expand_fma_call))
+
 function affine_in(term, S)
     all(s -> !depends(Symbolics.derivative(term, s), S), S) || return false
     return arithmetic_in(term, S; extended = true)
@@ -118,12 +126,13 @@ end
 """
     classify(integrand, slots, test)
 
-Split the expanded `integrand` into additive terms and bucket each as `:source` (no state slot),
-`:bilinear` (every derivative with respect to a state slot is state-free and the term is affine in the state: every
-part that depends on the state is built from `+`, `*`, `/`, the elementwise-linear heads `LINEAR_HEADS` and an
-`ifelse` on a state-free condition between such parts; any other head applied to the state, such as `sign`,
-`floor` or `ceil` whose derivative is zero, makes it nonlinear, which is always correct if not always the cheapest) or
-`:nonlinear`. State slots
+Split the expanded `integrand` (with `fma(a, b, c)` as `a * b + c`) into additive terms and bucket each as `:source`
+(no state slot), `:bilinear` (every derivative with respect to a state slot is state-free and the term is affine in the
+state: every part that depends on the state is built from `+`, `*`, `/`, the elementwise-linear heads `LINEAR_HEADS`, an
+`ifelse` on a state-free condition between such parts, and any other function of such parts whose derivative rule is
+state-free and not zero in every state slot; a function such as `sign`, `floor` or `ceil`, whose derivative is zero,
+makes it nonlinear) or `:nonlinear`. A registered function is taken at its derivative rule: with a nonzero
+constant derivative it is bilinear as a whole, even if it jumps or is nonzero at a zero state. State slots
 are the declared `slots.U`, `slots.G` and `slots.H` (if present). Returns `(kind, integrand, timedep,
 paramdep)` named tuples, one per non-empty bucket, where `timedep` means the bucket contains `slots.T`
 and `paramdep` that it contains a parameter slot of `slots.P`.
@@ -131,7 +140,7 @@ and `paramdep` that it contains a parameter slot of `slots.P`.
 function classify(integrand, slots, test)
     S = state_slots(slots)
     buckets = Dict(:bilinear => Num(0), :source => Num(0), :nonlinear => Num(0))
-    for term in addterms(Symbolics.unwrap(Symbolics.expand(integrand)))
+    for term in addterms(Symbolics.unwrap(Symbolics.expand(expand_fma(Symbolics.unwrap(integrand)))))
         kind = !depends(term, S) ? :source :
             affine_in(term, S) ? :bilinear : :nonlinear
         buckets[kind] += term

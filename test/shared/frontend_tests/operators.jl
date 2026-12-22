@@ -8,9 +8,12 @@ include(joinpath(@__DIR__, "..", "frontend.jl"))
 
 using ModelingToolkit: t_nounits as t
 using SparseArrays: nnz
-using Symbolics: Symbolics
+using Symbolics: Symbolics, @register_symbolic
 
 @variables x y u(..)
+twice(u) = 2u
+@register_symbolic twice(u)
+Symbolics.@register_derivative twice(u) 1 Symbolics.unwrap(Num(2))
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
 heat = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))
 
@@ -114,6 +117,23 @@ end
         @test stiffness(real(U)) ≈ stiffness(U)
         for g in (sign, floor, ceil)
             @test_throws "operators returns linear operators only" stiffness(g(U))
+        end
+    end
+
+    @testset "fma and a registered function with a constant derivative stay linear" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (2, 2)))
+        U = u(t, x, y)
+        disc = FEMDiscretization(Ω, t; boundary_check = :off)
+        stiffness(reaction) = FiniteElementMethod.operators(heat_system(Ω, Equation[]; eq = Dt(U) ~ -reaction), disc).K
+        K_ref = stiffness(2U)
+        @test sum(K_ref) ≈ 2                        # ∫ 2 dΩ
+        @test stiffness(twice(U)) ≈ K_ref
+        @test_throws "operators returns linear operators only" stiffness(twice(floor(U)))
+        # `fma` has a symbolic method from Symbolics 7.51 on.
+        if pkgversion(Symbolics) >= v"7.51"
+            @test stiffness(fma(2.0, U, 0.0)) ≈ K_ref
+            @test stiffness(fma(2.0, U, 1.0)) ≈ K_ref
+            @test_throws "operators returns linear operators only" stiffness(fma(2.0, floor(U), 0.0))
         end
     end
 

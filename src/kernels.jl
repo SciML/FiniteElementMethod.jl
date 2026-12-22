@@ -145,17 +145,25 @@ end
 # Whether every call of `ex` that depends on `syms` is a `+`, `*` or `/`, so that `ex` is affine in them once its
 # derivatives are free of them. With `extended`, the elementwise-linear heads `LINEAR_HEADS` count too, and so does an
 # `ifelse` (or `Symbolics.ifelse_eager` or `ifelse_branching`) whose condition is free of `syms` and whose branches pass
-# the same walk (a coordinate-dependent switch between affine terms). Any other head applied to `syms` is not
-# known to be affine; a part of `ex` that is free of `syms` may use any head.
+# the same walk (a coordinate-dependent switch between affine terms), and any other head whose arguments pass the walk
+# and whose derivatives pass `constant_rule`. A part of `ex` that is free of `syms` may use any head.
 const IFELSE_HEADS = (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
 const LINEAR_HEADS = (+, -, *, /, deg2rad, rad2deg, real, conj, float, identity)
+
+# Whether the derivatives of the call `ex` with respect to `syms` are known, free of `syms` and not all zero. All zero
+# is what a step function such as `sign` or `floor` has.
+function constant_rule(ex, syms)
+    ds = [Symbolics.unwrap(Symbolics.derivative(ex, s)) for s in syms if depends(ex, [s])]
+    return all(d -> find_differential(d) === nothing && !depends(d, syms), ds) && !all(SU._iszero, ds)
+end
 
 function arithmetic_in(ex, syms; extended = false)
     ex = Symbolics.unwrap(ex)
     (SymbolicUtils.iscall(ex) && depends(ex, syms)) || return true
     op, args = SymbolicUtils.operation(ex), SymbolicUtils.arguments(ex)
     extended && op in IFELSE_HEADS && return !depends(args[1], syms) && all(a -> arithmetic_in(a, syms; extended), args[2:3])
-    return op in (extended ? LINEAR_HEADS : (+, *, /)) && all(a -> arithmetic_in(a, syms; extended), args)
+    all(a -> arithmetic_in(a, syms; extended), args) || return false
+    return extended ? op in LINEAR_HEADS || constant_rule(ex, syms) : op in (+, *, /)
 end
 
 """

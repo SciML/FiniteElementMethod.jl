@@ -245,3 +245,45 @@ end
     @test kind(sqrt(X - 100) * deg2rad(U)) == :bilinear
     @test kind(sinpi(1 / 3) * U * abs2(X)) == :bilinear
 end
+
+twice(u) = 2u
+@register_symbolic twice(u)
+Symbolics.@register_derivative twice(u) 1 Symbolics.unwrap(Num(2))
+jump(u) = u > 1 ? 1.0 : 0.0
+@register_symbolic jump(u)
+Symbolics.@register_derivative jump(u) 1 Symbolics.unwrap(Num(0.0))
+unruled(u) = 2u
+@register_symbolic unruled(u)
+weighted(a, u, g) = a * u + g
+@register_symbolic weighted(a, u, g)
+Symbolics.@register_derivative weighted(a, u, g) 1 u
+Symbolics.@register_derivative weighted(a, u, g) 2 a
+Symbolics.@register_derivative weighted(a, u, g) 3 Symbolics.unwrap(Num(1))
+
+@testset "a registered head is bilinear when its derivative rule is state-free and not all zero" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, G, X = s.U[1], s.G[1], s.X[1]
+    kind(ex) = only(c.kind for c in classify(V * ex, s, TestSlots(2)))
+    @test kind(twice(U)) == :bilinear
+    @test kind(weighted(X, U, 0.0)) == :bilinear
+    @test kind(weighted(0.0, U, G)) == :bilinear
+    @test kind(twice(ifelse(X < 0.5, U, 2U))) == :bilinear
+    @test kind(weighted(U, U, 0.0)) == :nonlinear
+    @test kind(unruled(U)) == :nonlinear
+    @test kind(jump(U)) == :nonlinear
+    @testset "$g" for g in (sign, floor, ceil, jump)
+        @test kind(twice(g(U))) == :nonlinear
+        @test kind(weighted(2.0, g(U), G)) == :nonlinear
+        @test kind(weighted(0.0, g(U), G)) == :nonlinear
+    end
+    # `fma` has a symbolic method from Symbolics 7.51 on.
+    if pkgversion(Symbolics) >= v"7.51"
+        @test kind(fma(2.0, U, 0.0)) == :bilinear
+        @test kind(fma(X, U, 0.0)) == :bilinear
+        @test kind(fma(0.0, U, G)) == :bilinear
+        @test matches(classify(V * fma(X, U, 1.0), s, TestSlots(2)), Dict(:bilinear => V * X * U, :source => V))
+        @test kind(fma(U, U, 0.0)) == :nonlinear
+        @test kind(fma(2.0, floor(U), 0.0)) == :nonlinear
+    end
+end
