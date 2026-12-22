@@ -38,8 +38,11 @@ include(joinpath(@__DIR__, "..", "lshape.jl"))
         Dx, Dy = Differential(x), Differential(y)
         expanded = [Dt(u(t, x, y)) ~ Dx(k * Dx(u(t, x, y))) + Dy(k * Dy(u(t, x, y))) + 1]
         @named hand = PDESystem(expanded, bcs, domains, [t, x, y], [u(t, x, y)], [k => 2.0, α => 5.0])
-        a, b = FiniteElementMethod.operators(pdesys, disc), FiniteElementMethod.operators(hand, disc)
-        @test a.M ≈ b.M && a.K ≈ b.K && a.F ≈ b.F && a.u0 ≈ b.u0
+        hand_prob = discretize(hand, disc)
+        @test prob.u0 == hand_prob.u0
+        state = sin.(eachindex(prob.u0))
+        residual(prob) = (r = zero(state); prob.f(r, cos.(eachindex(state)), state, prob.p, 0.3); r)
+        @test residual(prob) ≈ residual(hand_prob)
     end
     tsolve = @elapsed sol = solve(prob, DFBDF())
     @info "API example" ndofs = length(prob.u0) tbuild tsolve
