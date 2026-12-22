@@ -116,7 +116,7 @@ struct MaxwellSensitivities
     dS::Array{ComplexF64, 4}
 end
 
-_normalise_params(params) = Tuple{Symbol, String}[(Symbol(kind), String(name)) for (kind, name) in params]
+_normalise_params(params) = Tuple{Symbol, String}[(Symbol(kind), String(name)) for (kind, name) in vec(collect(params))]
 
 """
     s_parameter_sensitivities(model::MaxwellModel, omegas, params; solver = umfpack_solver)

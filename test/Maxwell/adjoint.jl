@@ -282,3 +282,10 @@ end
     end
     @test all(isfinite, s_parameter_sensitivities(enz, sweep, [(:mu_r, "enz")]).dS)
 end
+
+@testset "a matrix of parameters is flattened" begin
+    model = slab_model(slab_grid(3.0), MaxwellMaterial(; eps_r = 2.2))
+    sens = s_parameter_sensitivities(model, [SLAB_F], [(:eps_r, "slab") (:sigma, "slab")])
+    @test sens.params == [(:eps_r, "slab"), (:sigma, "slab")]
+    @test sens.dS == s_parameter_sensitivities(model, [SLAB_F], sens.params).dS
+end

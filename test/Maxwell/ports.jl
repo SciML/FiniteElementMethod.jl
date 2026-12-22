@@ -493,3 +493,20 @@ end
     @test solve_sweep(model, Float64[]).operator === nothing
     @test solve_sweep(model, [F10]; fields = true).operator == model.terms
 end
+
+@testset "the tangential mass of a thin tetrahedron does not cancel" begin
+    function diagonal(h)
+        nodes = Node.([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, h)])
+        grid = Grid([Tetrahedron((1, 2, 3, 4))], nodes)
+        addfacetset!(grid, "base", x -> x[3] == 0)
+        return diag(FiniteElementMethod.tangential_mass(MaxwellModel(grid), ["base"]))
+    end
+    @test count(>(0.1), diagonal(1.0)) == 3
+    @test diagonal(1.0e-10) ≈ diagonal(1.0)
+end
+
+@testset "a port direction must be finite and nonzero" begin
+    for a_direction in ((0, 0, 0), (Inf, 0, 0), (NaN, 0, 0))
+        @test_throws "a_direction of port \"bottom\" must be finite and nonzero" wr90(5.0, 10.0; a_direction)
+    end
+end

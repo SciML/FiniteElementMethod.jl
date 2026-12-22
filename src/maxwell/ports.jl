@@ -91,7 +91,8 @@ function _tangential_mass(dh, pattern, names, weight)
             dS = Ferrite.getdetJdV(fv, q)
             for i in 1:n, j in 1:n
                 Ni, Nj = Ferrite.shape_value(fv, q, i), Ferrite.shape_value(fv, q, j)
-                Be[i, j] += (dot(Ni, Nj) - dot(nq, Ni) * dot(nq, Nj)) * dS
+                # Not Ni⋅Nj - (nq⋅Ni)(nq⋅Nj), which cancels where the normal parts dwarf the traces (thin cells).
+                Be[i, j] += dot(cross(nq, Ni), cross(nq, Nj)) * dS
             end
         end
         Ferrite.assemble!(asm, Ferrite.celldofs(fc), Be .*= weight(Ferrite.cellid(fc)))
@@ -139,6 +140,8 @@ end
 
 function _port_frame(port, normal)
     a_dir = port.a_direction
+    isfinite(norm(a_dir)) && !iszero(norm(a_dir)) ||
+        throw(ArgumentError(lazy"a_direction of port $(repr(port.facetset)) must be finite and nonzero, got $a_dir"))
     abs(dot(a_dir, normal)) <= 1.0e-8 * norm(a_dir) ||
         throw(ArgumentError("a_direction of port $(repr(port.facetset)) is not in the port plane"))
     â = a_dir / norm(a_dir)
