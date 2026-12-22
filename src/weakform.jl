@@ -130,12 +130,12 @@ end
 const simplify_calls = SU.Rewriters.Postwalk(SU.Rewriters.PassThrough(simplify_call))
 
 # The part of the affine `term` linear in the state `S` and its value at a zero state. When the latter is known to be
-# zero, `term` is kept as it is; otherwise the linear part is built from the derivatives, so that it is free of what
+# zero, that part is `term` itself; otherwise the linear part is built from the derivatives, so that it is free of what
 # only the offset has. The offset may hold calls of registered functions at zero: they are left for the assembly, which
 # reaches only the branches the mesh takes.
 function split_affine(term, S)
     offset = simplify_calls(Symbolics.unwrap(Symbolics.substitute(term, Dict(s => 0.0 for s in S); fold = Val(false))))
-    SU._iszero(offset) && return term, Num(0)
+    SU._iszero(offset) && return simplify_calls(term), Num(0)
     return sum(simplify_calls(Symbolics.unwrap(Symbolics.derivative(term, s))) * s for s in S if depends(term, [s])), offset
 end
 
@@ -145,10 +145,11 @@ end
 Split the expanded `integrand` into additive terms and bucket each as `:source` (no state slot), `:bilinear` (every
 derivative with respect to a state slot is state-free and the term is affine in the state: every part that depends on
 the state is built from `+`, `*`, `/`, the linear heads `LINEAR_HEADS`, an `ifelse` on a state-free condition between
-such parts, and any other function of such parts whose derivative rule is state-free and not zero in every state slot;
-a function such as `sign`, `floor` or `ceil`, whose derivative is zero, makes it nonlinear) or `:nonlinear`. The value
-of an affine term at a zero state goes to `:source` and only its linear part to `:bilinear`. A registered function is
-taken at its derivative rule: one that jumps but declares a nonzero constant derivative counts as affine. State slots
+such parts, and any other function of such parts from outside Base whose derivative rule is finite, state-free and not
+zero in every state slot; a function such as `sign` or `floor`, whose derivative is zero, makes it nonlinear) or
+`:nonlinear`. The value of an affine term at a zero state goes to `:source` and only its linear part to `:bilinear`. A
+registered function is taken at its derivative rule: one that jumps but declares a nonzero constant derivative counts
+as affine. State slots
 are the declared `slots.U`, `slots.G` and `slots.H` (if present). Returns `(kind, integrand, timedep,
 paramdep)` named tuples, one per non-empty bucket, where `timedep` means the bucket contains `slots.T`
 and `paramdep` that it contains a parameter slot of `slots.P`.

@@ -252,6 +252,9 @@ Symbolics.@register_derivative twice(u) 1 Symbolics.unwrap(Num(2))
 jump(u) = u > 1 ? 1.0 : 0.0
 @register_symbolic jump(u)
 Symbolics.@register_derivative jump(u) 1 Symbolics.unwrap(Num(0.0))
+nanruled(u) = sin(u)
+@register_symbolic nanruled(u)
+Symbolics.@register_derivative nanruled(u) 1 Symbolics.unwrap(Num(NaN))
 unruled(u) = 2u
 @register_symbolic unruled(u)
 weighted(a, u, g) = a * u + g
@@ -271,6 +274,12 @@ Symbolics.@register_derivative weighted(a, u, g) 3 Symbolics.unwrap(Num(1))
     @test kind(weighted(U, U, 0.0)) == :nonlinear
     @test kind(unruled(U)) == :nonlinear
     @test kind(jump(U)) == :nonlinear
+    @test kind(nanruled(U)) == kind(nanruled(X * U)) == :nonlinear
+    # Base functions that jump, whatever derivative Symbolics gives them.
+    u = Symbolics.unwrap(U)
+    @testset "$(Symbolics.wrap(wrapped))" for wrapped in (rem2pi(u, RoundNearest), mod2pi(u), mod(u, 2.0), rem(u, 2.0))
+        @test kind(Symbolics.wrap(wrapped)) == :nonlinear
+    end
     @testset "$g" for g in (sign, floor, ceil, jump)
         @test kind(twice(g(U))) == :nonlinear
         @test kind(weighted(2.0, g(U), G)) == :nonlinear
@@ -313,6 +322,7 @@ Symbolics.@register_derivative positive(u) 1 Symbolics.unwrap(Num(1))
     # No registered function is called while classifying: `positive(0.0)` throws, in a branch that X < 0 never takes.
     classes = split(Symbolics.ifelse_branching(X > 0, positive(U), U))
     @test isequal(only(c.integrand for c in classes if c.kind === :bilinear), U * V)
+    @test [(c.kind, c.timedep) for c in split(ifelse(T > 0, U, U))] == [(:bilinear, false)]
     # Branches with the same slope leave the condition's dependencies to the source.
     for (reaction, slope) in ((ifelse(T > 0, U + 1, U), 1), (ifelse(T > 0, U / X + 1, U / X), 1 / X), (ifelse(T > 0, 1.0U + 1, U), 1))
         classes = split(reaction)

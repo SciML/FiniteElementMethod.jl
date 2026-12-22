@@ -315,6 +315,7 @@ end
             @test interior_residual(g, c) ≈ g(c) atol = 1.0e-10
         end
     end
+    @test interior_residual(v -> ifelse(t > 0.05, v, v), 2.0) ≈ 2 atol = 1.0e-10
     # The offset is time-dependent, the slope is not.
     for (at, expected) in ((0.0, 2.0), (0.1, 3.0))
         @test interior_residual(v -> ifelse(t > 0.05, v + 1, v), 2.0; at) ≈ expected atol = 1.0e-10

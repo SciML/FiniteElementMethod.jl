@@ -150,11 +150,22 @@ end
 const IFELSE_HEADS = (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
 const LINEAR_HEADS = (+, -, *, /, fma, deg2rad, rad2deg, real, conj, float, identity)
 
-# Whether the derivatives of the call `ex` with respect to `syms` are known, free of `syms` and not all zero. All zero
-# is what a step function such as `sign` or `floor` has.
+# Whether `ex` has a constant that is NaN or infinite, such as the derivative of `besselj` with respect to its order.
+function has_nonfinite(ex)
+    if SU.isconst(ex)
+        value = SU.unwrap_const(ex)
+        return value isa Number && !isfinite(value)
+    end
+    return SU.iscall(ex) && any(has_nonfinite, SU.arguments(ex))
+end
+
+# Whether the derivatives of the call `ex` with respect to `syms` are known, finite, free of `syms` and not all zero.
+# All zero is what a step function such as `sign` or `floor` has. The linear functions of Base are in `LINEAR_HEADS`; any
+# other one with such a derivative jumps (`rem2pi` has derivative 1).
 function constant_rule(ex, syms)
+    Base.moduleroot(parentmodule(typeof(SU.operation(ex)))) === Base && return false
     ds = [Symbolics.unwrap(Symbolics.derivative(ex, s)) for s in syms if depends(ex, [s])]
-    return all(d -> find_differential(d) === nothing && !depends(d, syms), ds) && !all(SU._iszero, ds)
+    return all(d -> find_differential(d) === nothing && !depends(d, syms) && !has_nonfinite(d), ds) && !all(SU._iszero, ds)
 end
 
 function arithmetic_in(ex, syms; extended = false)
