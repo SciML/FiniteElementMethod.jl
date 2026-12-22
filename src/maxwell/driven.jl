@@ -47,6 +47,16 @@ function maxwell_rhs(model::MaxwellModel, ω::Number, J)
     return b
 end
 
+# Eliminate the homogeneous PEC constraints from `A` and the load `b` (empty to leave the load to the caller). Ferrite's
+# diagonal for the constrained dofs is the mean absolute diagonal of `A`, which is zero when every diagonal entry is.
+function _apply_pec!(A, b, model)
+    Ferrite.apply!(A, b, model.ch, true)
+    for d in model.ch.prescribed_dofs
+        iszero(A[d, d]) && (A[d, d] = 1)
+    end
+    return A
+end
+
 """
     driven_problem(model::MaxwellModel, ω, J)
 
@@ -56,16 +66,16 @@ Ferrite's `apply!`: the constrained rows and columns are zeroed with a nonzero d
 absolute diagonal, or one where that is zero). PEC elimination
 preserves symmetry when the input operator is symmetric. Its solution `u` are the edge dofs of `E`; wrap them with
 `MaxwellSolution(model, ω, u)` to evaluate the field.
+
+A model with wave ports has one more unknown per port after the edge dofs, a multiple of the port's TE10 amplitude, which
+applies the port as a matched termination without storing its dense coupling of the port face. `MaxwellSolution` drops it.
 """
 function driven_problem(model::MaxwellModel, ω::Real, J)
     ω = _frequency(ω)
-    A = maxwell_operator(model, ω)
+    A = _combine_terms!(_cell_matrix(model), model, ω)
     b = maxwell_rhs(model, ω, J)
-    Ferrite.apply!(A, b, model.ch)
-    for d in setdiff(axes(A, 1), Ferrite.free_dofs(model.ch))
-        iszero(A[d, d]) && (A[d, d] = 1)
-    end
-    return SciMLBase.LinearProblem(A, b)
+    _apply_pec!(A, b, model)
+    return SciMLBase.LinearProblem(_bordered(A, model, ω), _bordered_load(b, model))
 end
 
 """
@@ -79,13 +89,10 @@ copied before the PEC constraints are applied.
 function driven_problem(model::MaxwellModel, ω::Real; load::AbstractVector{<:Number})
     length(load) == Ferrite.ndofs(model.dh) ||
         throw(ArgumentError("load has $(length(load)) entries but the model has $(Ferrite.ndofs(model.dh)) dofs"))
-    A = maxwell_operator(model, float(ω))
+    A = _combine_terms!(_cell_matrix(model), model, ω)
     b = Vector{ComplexF64}(load)
-    Ferrite.apply!(A, b, model.ch)
-    for d in setdiff(axes(A, 1), Ferrite.free_dofs(model.ch))
-        iszero(A[d, d]) && (A[d, d] = 1)
-    end
-    return SciMLBase.LinearProblem(A, b)
+    _apply_pec!(A, b, model)
+    return SciMLBase.LinearProblem(_bordered(A, model, ω), _bordered_load(b, model))
 end
 
 """
@@ -93,15 +100,19 @@ end
 
 The electric field of a [`MaxwellModel`](@ref) at angular frequency `omega`: `u` is the complex vector of
 `Nedelec` edge dofs in the order of `model.dh`. `omega` may be any real number, such as the frequency given to
-[`driven_problem`](@ref); it is stored as `Float64`, and `u` as `Vector{ComplexF64}`. Evaluate the field at points
+[`driven_problem`](@ref); it is stored as `Float64`, and `u` as `Vector{ComplexF64}` without the trailing port unknowns
+of a `driven_problem` solution. Evaluate the field at points
 with [`field_values`](@ref).
 """
 struct MaxwellSolution{M <: MaxwellModel}
     model::M
     omega::Float64
     u::Vector{ComplexF64}
+    function MaxwellSolution(model::M, omega::Real, u) where {M <: MaxwellModel}
+        n = Ferrite.ndofs(model.dh)
+        return new{M}(model, omega, length(u) == n + length(model.ports) ? u[1:n] : u)
+    end
 end
-MaxwellSolution(model::M, omega::Real, u) where {M <: MaxwellModel} = MaxwellSolution{M}(model, Float64(omega), u)
 
 """
     solve_driven(model::MaxwellModel, ω, J)

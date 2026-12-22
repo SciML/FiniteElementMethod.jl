@@ -473,3 +473,38 @@ end
     @test discretize(maxwell_system(Ω; ps = [p => 2^53], a0 = p, a2 = 1.0), maxwell_disc(Ω, 1.0)) isa LinearProblem
     @test discretize(maxwell_system(Ω; ps = [p => big"0.5"], a0 = p), maxwell_disc(Ω, 1.0)) isa LinearProblem
 end
+
+@testset "a change of tangential basis on a sloped face is the same perfect conductor" begin
+    function sheared(a, b)
+        grid = unit_cube(2)
+        for i in eachindex(grid.nodes)
+            x = grid.nodes[i].x
+            grid.nodes[i] = Node(Vec(x[1], x[2], x[3] + a * x[1] + b * x[2]))
+        end
+        Ω = MeshDomain(grid)
+        Γ = boundarypiece(Ω, :top)
+        n, Eb = facet_normal(Γ), [E(t, Γ)[c] for c in 1:3]
+        assembled(bcs) = discretize(maxwell_system(Ω; bcs, f = [1.0, 2.0, 3.0]), maxwell_disc(Ω, 2.0))
+        return n, Eb, cross(n, Eb), assembled
+    end
+    # The coefficient of E₃ in 0.2r₁ + 0.3r₂ cancels to roundoff.
+    n, Eb, r, assembled = sheared(0.2, 0.3)
+    canonical = assembled(r .~ 0)
+    for scale in (1, 1.0e13)
+        prob = assembled([scale * (0.2r[1] + 0.3r[2]) ~ 0, r[2] ~ 0])
+        @test prob.A == canonical.A && prob.b == canonical.b
+    end
+    # A redundant third equation whose coefficients all cancel to roundoff changes nothing.
+    prob = assembled([r .~ 0; r[3] - 0.2r[1] - 0.3r[2] ~ 0])
+    @test prob.A == canonical.A && prob.b == canonical.b
+    # Roundoff is no second tangential condition, and a normal component within roundoff is not dropped.
+    vanishing = 0.2n[1] + 0.3n[2] + 0.13n[3]
+    @test_throws "constrain 1 of the two tangential components" assembled([r[2] ~ 0, vanishing * r[1] ~ 0])
+    @test_throws "cannot be distinguished from rounding error" assembled([r[2] ~ 0, 1.0e16 * vanishing * Eb[1] + r[1] ~ 0])
+    @test_throws "cannot be distinguished from rounding error" assembled([r .~ 0; vanishing * dot(n, Eb) ~ 0])
+    # The same beside a derivative that vanishes on the face (n₁ = 0): the coefficient of E₁ in r₁ + r₃ - 0.3r₂ cancels.
+    n, Eb, r, assembled = sheared(0.0, 0.3)
+    canonical = assembled(r .~ 0)
+    prob = assembled([r[1] + r[3] - 0.3r[2] ~ 0, r[2] ~ 0, n[1] * Dt(Eb[3]) ~ 0])
+    @test prob.A == canonical.A && prob.b == canonical.b
+end
