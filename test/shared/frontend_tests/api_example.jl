@@ -58,7 +58,9 @@ include(joinpath(@__DIR__, "..", "lshape.jl"))
         # The algebraic rows u_d - sin(t) are solved exactly by a Newton step with a current W.
         # OrdinaryDiffEq reuses W across step-size changes and then rescales the Newton step
         # ("relaxed Newton"), which leaves those rows off by about the solver tolerance.
-        @test maximum(abs, trace .- sin.(sol.t)) <= 1.0e-5
+        # 1.0e-4 is a solver-tolerance bound: measured 2.5e-5 on OrdinaryDiffEqCore 4.21.0 / BDF 2.4.17
+        # (2.0e-6 on 4.20.0 / 2.4.15).
+        @test maximum(abs, trace .- sin.(sol.t)) <= 1.0e-4
         fresh = solve(prob, DFBDF(nlsolve = NLNewton(new_W_dt_cutoff = 0)))
         @test maximum(abs, fresh[u(t, Γ_in)] .- sin.(fresh.t)) <= 1.0e-12
     end

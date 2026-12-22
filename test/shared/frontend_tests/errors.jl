@@ -182,6 +182,17 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         ) lower([heat], [dirichlet(Ω); ic], Ω; spaces = Dict(v => Lagrange{RefTriangle, 2}()))
     end
 
+    @testset "unsupported line interpolation" begin
+        Ω = MeshDomain(rectangle_grid(Ferrite.Line, (2,)))
+        left, right = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+        @named pdesys = PDESystem(
+            [Dx(Dx(u(x))) ~ 0], [u(left) ~ 0, u(right) ~ 0], [(x,) ∈ Ω], [x], [u(x)], []
+        )
+        ip = Lagrange{RefLine, 3}()
+        disc = FEMDiscretization(Ω; spaces = Dict(u => ip))
+        @test_throws ArgumentError("Ferrite does not implement the interpolation $ip for field u") SciMLBase.discretize(pdesys, disc)
+    end
+
     @testset "mixed cell types need a space per variable" begin
         nodes = [Node(Vec(0.0, 0.0)), Node(Vec(1.0, 0.0)), Node(Vec(0.0, 1.0)), Node(Vec(2.0, 0.0)), Node(Vec(1.0, 1.0))]
         grid = Grid(Ferrite.AbstractCell[Triangle((1, 2, 3)), Quadrilateral((2, 4, 5, 3))], nodes)
