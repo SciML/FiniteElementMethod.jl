@@ -208,6 +208,26 @@ end
     end
 end
 
+@testset "the port profile takes only the tangential trace" begin
+    # One unit sheet under cells of height h: its edge traces, so its profile, do not depend on h or on an accepted
+    # tilt of the direction out of the plane.
+    sheet(h, tilt) = MaxwellModel(
+        generate_grid(Tetrahedron, (1, 1, 1), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, h));
+        ports = [LumpedPort("bottom"; direction = (0, 1, tilt))], eps0 = 1.0, mu0 = 1.0
+    )
+    control = sheet(1.0, 0.0)
+    g = control.ports[1].profile
+    U = ones(ComplexF64, ndofs(control.dh), 1)
+    for h in (1.0e-5, 1.0e-9), tilt in (0.0, 5.0e-9)
+        model = sheet(h, tilt)
+        @test model.ports[1].profile ≈ g rtol = 1.0e-12
+        @test model.ports[1].block ≈ control.ports[1].block rtol = 1.0e-12
+        @test FiniteElementMethod.port_excitations(model, 3.0) ≈ FiniteElementMethod.port_excitations(control, 3.0) rtol = 1.0e-12
+        @test FiniteElementMethod.port_voltage(model, 1, vec(U)) ≈ FiniteElementMethod.port_voltage(control, 1, vec(U)) rtol = 1.0e-12
+        @test FiniteElementMethod.s_parameters(model, 3.0, U) ≈ FiniteElementMethod.s_parameters(control, 3.0, U) rtol = 1.0e-12
+    end
+end
+
 @testset "lumped port arguments" begin
     grid = generate_grid(Tetrahedron, (2, 2, 2))
     # The reference impedance of a power wave is finite and positive, through either constructor.

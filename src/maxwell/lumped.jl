@@ -7,7 +7,8 @@
 A lumped port on the planar facet set `facetset` of a [`MaxwellModel`](@ref): a rectangular sheet of length
 `l` along `direction` (in the sheet plane, from one conductor to the other) and width `w` across it,
 bridging a gap. The sheet may lie on the boundary or inside the mesh; a facet listed from both of its cells
-counts once.
+counts once. A `direction` is accepted if the cosine of its angle to the sheet normal is at most `1e-8`, and
+is then projected into the sheet plane.
 
 The port carries a uniform sheet current `I / w` along `direction`, so the gap voltage is the sheet average
 of the line integral of `E` along `direction`, `V = (1/w) ∮ E⋅l̂ dS` (positive when the start of `direction`
@@ -74,7 +75,7 @@ function _lumped_port_geometry(port::LumpedPort, dh)
     normal = nothing
     nodes = Ferrite.Vec{3, Float64}[]
     area = 0.0
-    l̂ = port.direction / norm(port.direction)
+    d̂ = port.direction / norm(port.direction)
     for (cell, local_facet) in facets
         x = Ferrite.getcoordinates(grid, cell)
         Ferrite.reinit!(fv, Ferrite.getcells(grid, cell), x, local_facet)
@@ -87,12 +88,15 @@ function _lumped_port_geometry(port::LumpedPort, dh)
             area += dS
             # l̂ is tangential, so only the edges of this facet contribute.
             for i in local_dofs[local_facet]
-                profile[dofs[i]] += dot(l̂, Ferrite.shape_value(fv, q, i)) * dS
+                # Tangential traces, as in `_tangential_mass`: the normal part of a thin cell's basis would swamp d̂⋅Nᵢ.
+                profile[dofs[i]] += dot(cross(nq, d̂), cross(nq, Ferrite.shape_value(fv, q, i))) * dS
             end
         end
         append!(nodes, x[i] for i in _TET_FACET_NODES[local_facet])
     end
-    abs(dot(l̂, normal)) <= 1.0e-8 || throw(ArgumentError("direction of port $(repr(port.facetset)) is not in the port plane"))
+    abs(dot(d̂, normal)) <= 1.0e-8 || throw(ArgumentError("direction of port $(repr(port.facetset)) is not in the port plane"))
+    projected = d̂ - dot(d̂, normal) * normal
+    l̂ = projected / norm(projected)
     t̂ = cross(normal, l̂)
     # Relative to a sheet node: projections of absolute coordinates far from the origin lose the sheet to roundoff.
     nodes .-= Ref(first(nodes))
