@@ -369,10 +369,17 @@ end
 @inline _entries(t::Tuple, ::Val{0}, ::Val{N}) where {N} = (first(t), _entries(Base.tail(t), Val(0), Val(N - 1))...)
 @inline _entries(t::Tuple, ::Val{F}, n::Val) where {F} = _entries(Base.tail(t), Val(F - 1), n)
 
-# Σ_w c[offset + w] ψ[w], and per trial slot s the trial coefficient Σ_w c[(s - 1) * NW + w] ψ[w].
-@inline _test_contract(c, ψ::NTuple{NW}, offset = 0) where {NW} = _sum(ntuple(@inline(w -> c[offset + w] * ψ[w]), Val(NW)))
-@inline function _trial_coeffs(c, ψ::NTuple{NW}, ::Val{NS}) where {NW, NS}
-    return ntuple(@inline(s -> _test_contract(c, ψ, (s - 1) * NW)), Val(NS))
+# Contract a source against the test basis.
+@inline _test_contract(c, ψ::NTuple{NW}) where {NW} = _sum(ntuple(@inline(w -> c[w] * ψ[w]), Val(NW)))
+
+# A trial column can mix numbers and StructuralZero. Emit literal indices so that
+# accessing this heterogeneous tuple never depends on inlining nested closures.
+@generated function _trial_coeffs(c, ψ::NTuple{NW}, ::Val{NS}) where {NW, NS}
+    columns = map(1:NS) do s
+        terms = [:(c[$((s - 1) * NW + w)] * ψ[$w]) for w in 1:NW]
+        :(_sum(($(terms...),)))
+    end
+    return :(($(columns...),))
 end
 
 
