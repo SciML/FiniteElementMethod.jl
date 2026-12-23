@@ -61,8 +61,16 @@ A wave port is a single-mode TE10 termination: its admittance acts on the TE10 a
 term that couples all the dofs of the port face), and the evanescent higher modes see the natural (magnetic-wall)
 boundary at the port plane, so they are reflected, not absorbed, and a lossless single-mode structure conserves
 power. Keep about one decay length `1 / sqrt(kc² - k²)` of the first evanescent mode (`kc = 2π/a` for TE20, `π/b` for
-TE01) of uniform lead between a discontinuity and the port, otherwise `S` depends on the lead length. Wave ports need positive frequencies; a
-zero or negative `ω` is rejected, since a real system has `S(-ω) = conj(S(ω))`.
+TE01) of uniform lead between a discontinuity and the port, otherwise `S` depends on the lead length. The sweeps, port excitations and
+S-parameters need positive real frequencies; a zero or negative `ω` is rejected there, since a real system has
+`S(-ω) = conj(S(ω))`.
+
+[`maxwell_operator`](@ref) also takes a non-real `ω`, for example for resonance searches (a negative real `ω` is still
+rejected). With fields varying as `exp(+iωt)`, a port continues `β` analytically from the real axis, with
+`β² = k² - kc²`: `β = sqrt(β²)` where `Re β² ≥ 0` (propagating) and `β = -i sqrt(-β²)` where `Re β² < 0`
+(evanescent). In the causal half-plane `Im ω < 0` this is the root with `Im β < 0`, which decays away from the port.
+In `Im ω > 0` a propagating mode keeps `Re β` of the sign of `Re ω` and grows away from the port (a leaky mode), and
+the branch cut is the curve `Re β² = 0`.
 
 A port must lie in an ordinary passive material: a complex `eps_r`, a nonzero conductivity, a non-positive `eps_r`
 or a non-positive `mu_r` at a port is rejected, because the power-wave normalisation above holds for a real wave
