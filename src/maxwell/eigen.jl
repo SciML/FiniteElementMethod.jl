@@ -207,8 +207,8 @@ Returns `(; frequency, Q, omega, modes)`: `omega` the complex angular frequencie
 `frequency = Re(ω) / 2π` in Hz, `Q = Re(ω) / (2 Im(ω))` (`Inf` for a lossless model; with `exp(+iωt)` a passive
 mode has `Im(ω) > 0` and decays as `exp(-Im(ω) t)`), and `modes` the [`MaxwellSolution`](@ref)s at
 `Re(ω)`, with zeros on the PEC dofs, scaled to `∫ Re(εr) |E|² = 1` over the mesh (mesh units; to a unit dof
-norm where that integral is not positive) with the largest dof real. Conductivity and terms added with
-[`FiniteElementMethod.add_term!`](@ref) make the problem nonlinear in `ω` and are rejected, and so is any material
+norm where that integral is not positive) with the largest dof real. Conductivity, wave ports, absorbing boundaries and
+terms added with [`FiniteElementMethod.add_term!`](@ref) are not supported and are rejected, and so is any material
 with `real(εr) ≤ 0` or `μr ≤ 0` (the gradient projection needs a definite mass form; loss as `Im(εr)` is fine). A problem too
 small for a Krylov space of dimension `krylovdim` is solved densely, and `nev` may not exceed the number of
 modes outside the gradient null space.
@@ -231,7 +231,7 @@ function maxwell_eigenmodes(
         )
     )
     length(model.terms) == 4 ||
-        throw(ArgumentError("maxwell_eigenmodes supports only the volume terms of MaxwellModel, not terms added with add_term!"))
+        throw(ArgumentError("maxwell_eigenmodes supports only the volume terms of MaxwellModel, not wave ports, absorbing boundaries or terms added with add_term!"))
     (; blocks, eps0, mu0, length_scale) = model
     scale = mu0 * eps0 * length_scale^2  # λ = scale ω²
     lossy = !all(iszero, nonzeros(blocks.eps_imag))

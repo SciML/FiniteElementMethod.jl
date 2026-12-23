@@ -401,6 +401,19 @@ end
     u = prob.A \ prob.b
     @test all(iszero, u[pec])
     @test A[free, free] * u[free] ≈ FiniteElementMethod.maxwell_rhs(model, 2.0, J)[free]
+    # The field adjoint of J = Σ|u|² on the same operator, against central differences of the driven solve.
+    addcellset!(model.grid, "all", x -> true)
+    function objective(eps_r)
+        shifted = MaxwellModel(
+            model.grid; materials = Dict("all" => MaxwellMaterial(; eps_r)), pec = ["left"], eps0 = 1.0, mu0 = 1.0
+        )
+        FiniteElementMethod.add_term!(shifted, minus_diagonal, Returns(1.0 + 0.0im))
+        p = driven_problem(shifted, 2.0, J)
+        return sum(abs2, p.A \ p.b)
+    end
+    δ = 1.0e-5
+    grad = adjoint_gradient(model, 2.0, u, 2 .* u, [(:eps_r, "all")])
+    @test only(grad) ≈ (objective(1 + δ) - objective(1 - δ)) / 2δ rtol = 1.0e-6
 end
 
 @testset "point evaluation finds points the nearest-node search misses" begin

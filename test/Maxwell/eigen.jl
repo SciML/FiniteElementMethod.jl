@@ -369,6 +369,13 @@ end
     addcellset!(grid, "all", x -> true)
     conductor = MaxwellModel(grid; pec = CUBE_FACES, materials = Dict("all" => MaxwellMaterial(; sigma = 1.0)))
     @test_throws "conductivity" maxwell_eigenmodes(conductor; nev = 1, target_frequency = 1.0e9)
+    absorber = MaxwellModel(box_grid(2); pec = ["left", "right", "bottom", "top", "front"], absorbing = ["back"])
+    @test_throws "absorbing boundaries" maxwell_eigenmodes(absorber; nev = 1, target_frequency = 1.0e9)
+    guide = MaxwellModel(
+        box_grid(2); pec = ["left", "right", "front", "back"],
+        ports = [WavePort("bottom"; a_direction = (1, 0, 0))]
+    )
+    @test_throws "wave ports" maxwell_eigenmodes(guide; nev = 1, target_frequency = 1.0e9)
     # Without KrylovKit the eigensolver hook has only its fallback, which names the package to load.
     @test_throws "KrylovKit" FiniteElementMethod._eigsolve(nothing, identity, zeros(2), 1)
 end
