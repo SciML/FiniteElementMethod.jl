@@ -18,10 +18,14 @@ Physical groups, which become the facet and cell sets of the grid:
 
 The element size is `h_fine` on the strip and in the source ball, grows by `growth` per unit distance from
 them (a size `h_fine + growth d` at distance `d`) and is `h` elsewhere.
+
+It runs its own Gmsh session, so Gmsh must not already be initialized.
 """
 function antenna_grid(;
         outer_radius, huygens_radius, h, h_fine = h, strip = nothing, source_radius = nothing, growth = 0.3
     )
+    gmsh.isInitialized() == 0 ||
+        throw(ArgumentError("antenna_grid needs a fresh Gmsh session: call Gmsh.finalize() first"))
     Gmsh.initialize()
     try
         gmsh.option.setNumber("General.Terminal", 0)
@@ -42,20 +46,22 @@ function antenna_grid(;
             occ.rotate([(2, r) for r in rects], 0, 0, 0, 1, 0, 0, π / 2)
             append!(tools, [(2, r) for r in rects])
         end
-        occ.fragment([(3, occ.addSphere(0, 0, 0, outer_radius))], tools)
+        # `pieces[i]` lists what became of input `i`: the outer ball, then each of `tools`.
+        _, pieces = occ.fragment([(3, occ.addSphere(0, 0, 0, outer_radius))], tools)
         occ.synchronize()
 
-        # Classify the surfaces by their bounding boxes rather than by OCC's tag numbering.
+        # The strip surfaces are classified by their bounding boxes rather than by OCC's tag numbering.
         surfaces = [tag for (_, tag) in gmsh.model.getEntities(2)]
         box(tag) = gmsh.model.getBoundingBox(2, tag)
-        extent(tag) = maximum(abs, box(tag))
         tol = 1.0e-4 * outer_radius
-        sphere(r) = filter(t -> abs(extent(t) - r) < 1.0e-2 * r && abs(box(t)[2]) > tol, surfaces)
-        gmsh.model.addPhysicalGroup(2, sphere(outer_radius), -1, "outer")
-        gmsh.model.addPhysicalGroup(2, sphere(huygens_radius), -1, "huygens")
+        flat = strip === nothing ? Int[] : filter(t -> abs(box(t)[2]) < tol && abs(box(t)[5]) < tol, surfaces)
+        # The spheres are the boundaries of the balls' pieces (less the strip inside them), however close their
+        # radii are.
+        sphere(i) = setdiff([abs(tag) for (_, tag) in gmsh.model.getBoundary(pieces[i], true, false, false)], flat)
+        gmsh.model.addPhysicalGroup(2, sphere(1), -1, "outer")
+        gmsh.model.addPhysicalGroup(2, sphere(2), -1, "huygens")
         fine_curves = Int[]
         if strip !== nothing
-            flat = filter(t -> abs(box(t)[2]) < tol && abs(box(t)[5]) < tol, surfaces)
             gap_surface = filter(t -> box(t)[6] < strip.gap / 2 + tol && box(t)[3] > -strip.gap / 2 - tol, flat)
             gmsh.model.addPhysicalGroup(2, setdiff(flat, gap_surface), -1, "strip")
             gmsh.model.addPhysicalGroup(2, gap_surface, -1, "gap")
@@ -64,9 +70,7 @@ function antenna_grid(;
             end
         end
         if source_radius !== nothing
-            volumes = [tag for (_, tag) in gmsh.model.getEntities(3)]
-            ball = filter(t -> maximum(abs, gmsh.model.getBoundingBox(3, t)) < 1.1 * source_radius, volumes)
-            gmsh.model.addPhysicalGroup(3, ball, -1, "source")
+            gmsh.model.addPhysicalGroup(3, last.(pieces[3]), -1, "source")
         end
         gmsh.model.addPhysicalGroup(3, [tag for (_, tag) in gmsh.model.getEntities(3)], -1, "domain")
 
@@ -136,7 +140,7 @@ function gmsh_grid()
     facets_of = Dict{Vector{Int}, Vector{Ferrite.FacetIndex}}()
     for (i, cell) in pairs(cells), (k, local_nodes) in pairs(TET_FACETS)
         facet = map(j -> cell.nodes[j], local_nodes)
-        push!(get!(facets_of, sort!(collect(facet)), Ferrite.FacetIndex[]), Ferrite.FacetIndex(i, k))
+        push!(get!(() -> Ferrite.FacetIndex[], facets_of, sort!(collect(facet))), Ferrite.FacetIndex(i, k))
     end
     facetsets = Dict{String, Set{Ferrite.FacetIndex}}()
     for (name, triangles) in FerriteGmsh.toboundary(2)

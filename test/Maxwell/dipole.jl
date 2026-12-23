@@ -29,6 +29,10 @@ end
     @test r.pattern_err_half_wave < 0.5
 end
 
+@testset "dipole DOF limit" begin
+    @test_throws r"\d+ edge dofs, above max_dofs = 10" run_dipole(:coarse; max_dofs = 10)
+end
+
 if get(ENV, "FEM_MAXWELL_DIPOLE", "0") == "1"
     @testset "full strip dipole" begin
         r = report("full dipole", run_dipole(:full))

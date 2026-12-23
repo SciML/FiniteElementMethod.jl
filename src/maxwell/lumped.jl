@@ -49,12 +49,11 @@ end
 
 # The facets of a set with each geometric facet once, whichever of its two cells lists it.
 function _unique_facets(grid, facets)
-    seen = Set{Vector{Int}}()
+    seen = Set{NTuple{3, Int}}()
     unique_facets = Ferrite.FacetIndex[]
     for facet in facets
         cell, local_facet = facet[1], facet[2]
-        cell_nodes = Ferrite.getcells(grid, cell).nodes
-        nodes = sort!([cell_nodes[i] for i in _TET_FACET_NODES[local_facet]])
+        nodes = _tet_facet_nodes(grid, cell, local_facet)
         nodes in seen && continue
         push!(seen, nodes)
         push!(unique_facets, Ferrite.FacetIndex(cell, local_facet))

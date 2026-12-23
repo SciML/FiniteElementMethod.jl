@@ -99,11 +99,16 @@ struct MaxwellModel{G, DH, CH, CV}
     ports::Union{Vector{WavePortData}, Vector{Union{WavePortData, LumpedPortData}}}
 end
 
+# The identity of a facet of a tetrahedron, whichever of its two cells names it: its node ids in order.
+function _tet_facet_nodes(grid, cell, local_facet)
+    nodes = Ferrite.getcells(grid, cell).nodes
+    a, b, c = (nodes[i] for i in _TET_FACET_NODES[local_facet])
+    lo, hi = min(a, b, c), max(a, b, c)
+    return (lo, a + b + c - lo - hi, hi)
+end
+
 function _facet_node_sets(grid, name)
-    return Set(
-        sort!([Ferrite.getcells(grid, cell).nodes[i] for i in _TET_FACET_NODES[local_facet]])
-            for (cell, local_facet) in Ferrite.getfacetset(grid, name)
-    )
+    return Set(_tet_facet_nodes(grid, cell, local_facet) for (cell, local_facet) in Ferrite.getfacetset(grid, name))
 end
 
 function MaxwellModel(

@@ -103,12 +103,14 @@ few elements across.
 [`far_field`](@ref) transforms the solution on a closed facet set inside the mesh, the Huygens surface, into
 the far field: Love's equivalent currents `J = n × H` and `M = -n × E` on its outward normal radiate into
 vacuum, and with `exp(+iωt)` the result is the pair `E_θ, E_φ` of `r e^{ikr} E` as `r → ∞`. The surface must
-enclose every source, port and conductor, lie in vacuum, touch no PEC facet and be star-shaped about its
-`center` (default: its centroid), which decides the outward side; a sphere or box between the antenna and an
+enclose every source, port and conductor, lie in vacuum, touch no PEC facet and be a single closed surface
+star-shaped about its `center` (default: its centroid), which decides the outward side; a sphere or box between the antenna and an
 absorbing boundary is the usual choice, and Gmsh physical groups name it. `H = (i/ωμ0) ∇ × E` is averaged
 over the cells on both sides of each facet. [`radiated_power`](@ref) integrates the Poynting flux through the
 surface (`method = :flux`) or the radiation intensity over the sphere (`method = :far_field`), and
 [`directivity`](@ref) is `4πU/P` with the far-field power, so it does not depend on the overall amplitude.
+For electrically large apertures or narrow lobes, increase `ntheta` and `nphi` until the integrated radiation
+power converges.
 
 The far field contains only the outgoing wave, while the flux and the port impedance also feel the wave the
 first-order absorbing sphere reflects back, about `1/(kR)²` in amplitude for a dipole field at radius `R`

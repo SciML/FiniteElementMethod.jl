@@ -29,7 +29,7 @@ function dipole_model(;
     dh = DofHandler(grid)
     add!(dh, :E, Nedelec{RefTetrahedron, 1}())
     close!(dh)
-    ndofs(dh) <= max_dofs || error("the dipole mesh has $(ndofs(dh)) edge dofs, above max_dofs = $max_dofs")
+    ndofs(dh) <= max_dofs || error(lazy"the dipole mesh has $(ndofs(dh)) edge dofs, above max_dofs = $max_dofs")
     return MaxwellModel(
         grid; pec = ["strip"], absorbing = ["outer"], ports = [LumpedPort("gap"; direction = (0, 0, 1), Z0 = 50.0)]
     )
@@ -60,7 +60,7 @@ function dipole_analysis(model; frequencies, length)
     sweep = solve_sweep(model, 2π .* frequencies)
     Z = [only(FiniteElementMethod.z_parameters(model, sweep.S[:, :, k])) for k in eachindex(frequencies)]
     k = findfirst(i -> sign(imag(Z[i])) != sign(imag(Z[i + 1])), 1:(Base.length(Z) - 1))
-    k === nothing && error("no resonance in the sweep: Im Z = $(imag.(Z))")
+    k === nothing && error(lazy"no resonance in the sweep: Im Z = $(imag.(Z))")
     t = imag(Z[k]) / (imag(Z[k]) - imag(Z[k + 1]))
     f_res = frequencies[k] + t * (frequencies[k + 1] - frequencies[k])
 
@@ -94,12 +94,18 @@ end
 "Strip dipole meshes (lengths in λ at f0): `coarse` (~2e4 dofs, for the Maxwell test group) and `full` (~1.4e5, 8 GB peak)."
 const DIPOLE_CASES = (
     coarse = (;
-        length = 0.48, radius = 5.0e-3, gap = 0.02, outer_radius = 0.6, huygens_radius = 0.4, h = 1 / 7,
-        h_wire = 0.0075, frequencies = DIPOLE_F0 .* (0.85:0.05:1.0),
+        mesh = (;
+            length = 0.48, radius = 5.0e-3, gap = 0.02, outer_radius = 0.6, huygens_radius = 0.4, h = 1 / 7,
+            h_wire = 0.0075,
+        ),
+        frequencies = DIPOLE_F0 .* (0.85:0.05:1.0),
     ),
     full = (;
-        length = 0.48, radius = 5.0e-3, gap = 0.01, outer_radius = 1.0, huygens_radius = 0.5, h = 1 / 12,
-        h_wire = 0.00125, growth = 0.4, frequencies = DIPOLE_F0 .* (0.91:0.015:0.97),
+        mesh = (;
+            length = 0.48, radius = 5.0e-3, gap = 0.01, outer_radius = 1.0, huygens_radius = 0.5, h = 1 / 12,
+            h_wire = 0.00125, growth = 0.4,
+        ),
+        frequencies = DIPOLE_F0 .* (0.91:0.015:0.97),
     ),
 )
 
@@ -109,8 +115,7 @@ const DIPOLE_CASES = (
 Build and analyse one of [`DIPOLE_CASES`](@ref) (`:coarse` or `:full`), with the build and analysis times.
 """
 function run_dipole(case::Symbol; max_dofs = 3.0e5)
-    frequencies = DIPOLE_CASES[case].frequencies
-    mesh = Base.structdiff(DIPOLE_CASES[case], (; frequencies))
+    (; mesh, frequencies) = DIPOLE_CASES[case]
     build = @elapsed model = dipole_model(; mesh..., max_dofs)
     analysis = @elapsed result = dipole_analysis(model; frequencies, mesh.length)
     return (; result..., build, analysis)
