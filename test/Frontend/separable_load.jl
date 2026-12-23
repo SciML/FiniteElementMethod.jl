@@ -64,6 +64,51 @@ on(s) = ifelse(t > s, 1.0, 0.0)
         @test iszero(residual(prob, 1.0e6))
     end
 
+    @testset "stored vectors and full assembly add on the same rows" begin
+        U = u(t, x, y)
+        left = boundarypiece(Ω, :left)
+        function both(volume, flux)
+            @named s = PDESystem(
+                [Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U)) + volume], [NormalDerivative(left)(u(t, left)) ~ flux, u(0, x, y) ~ 0.0],
+                [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [U], []
+            )
+            return discretize(s, FEMDiscretization(Ω, t; boundary_check = :off))
+        end
+        prob = both(sin(t) * x, cos(t + y))
+        for τ in times
+            volume, flux = (substitute(g, Dict(t => τ)) for g in (sin(t) * x, cos(t + y)))
+            @test residual(prob, τ) ≈ residual(both(volume, flux), 0.0) atol = 1.0e-13
+        end
+    end
+
+    @testset "stored integrals that overflow or underflow are not used" begin
+        U = u(t, x, y)
+        big = MeshDomain(Ferrite.generate_grid(Ferrite.Triangle, (1, 1), Ferrite.Vec(0.0, 0.0), Ferrite.Vec(1.0e6, 1.0e6)))
+        for (k, τ) in ((1.0e300, 1.0e-300), (1.0e-300, 1.0e300), (5.0e-324, 1.0e300))
+            @named s = PDESystem(
+                [Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U)) + κ * t], [u(0, x, y) ~ 0.0], [(x, y) ∈ big, t ∈ Interval(0.0, 1.0)], [t, x, y],
+                [U], [κ => k]
+            )
+            r = residual(discretize(s, FEMDiscretization(big, t; boundary_check = :off)), τ)
+            @test sum(r) ≈ -1.0e12 * (k * τ) rtol = 1.0e-12
+        end
+    end
+
+    @testset "a large field does not hide cancellation in another" begin
+        @variables v(..)
+        U, V = u(t, x, y), v(t, x, y)
+        lap(f) = Dx(Dx(f)) + Dy(Dy(f))
+        function fields(first_source, second_source)
+            @named s = PDESystem(
+                [Dt(U) ~ lap(U) + first_source, Dt(V) ~ lap(V) + second_source], [u(0, x, y) ~ 0.0, v(0, x, y) ~ 0.0],
+                [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [U, V], []
+            )
+            return discretize(s, FEMDiscretization(Ω, t; boundary_check = :off))
+        end
+        r = residual(fields(t - 1.0e15, 1.0e12 * t), 1.0e15)
+        @test r == residual(fields(0 * t, 1.0e12 * t), 1.0e15)
+    end
+
     @testset "a NaN or infinite factor reaches the rows that full assembly reaches" begin
         U = u(t, x, y)
         left = boundarypiece(Ω, :left)

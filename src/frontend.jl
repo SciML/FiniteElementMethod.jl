@@ -374,6 +374,11 @@ end
 # A row of the stored vectors that sums to less than this part of its terms is assembled in full instead.
 const MIN_MODE_SUM = 1.0e-5
 
+# Time factors, and the largest entry of a stored vector, are used only between these sizes: their products then
+# neither overflow nor underflow.
+const STORABLE_SIZES = (1.0e-100, 1.0e100)
+_storable(x) = STORABLE_SIZES[1] <= abs(x) <= STORABLE_SIZES[2]
+
 _mode_row(::Tuple{}, ::Tuple{}, i) = (0.0, 0.0)
 function _mode_row(factors::Tuple, Fs::Tuple, i)
     term = first(factors) * first(Fs)[i]
@@ -382,13 +387,13 @@ function _mode_row(factors::Tuple, Fs::Tuple, i)
 end
 
 # `out .+= Σ g Fg`. Returns `false` when the terms of some row cancel, since their rounding errors, made in separate
-# assemblies, do not cancel with them. Rows with terms below `negligible` are roundoff and are not looked at.
-function _add_modes!(out, factors, Fs, negligible)
+# assemblies, do not cancel with them. Each row is judged by its own terms, so that no other row can hide it.
+function _add_modes!(out, factors, Fs)
     accurate = true
     for i in eachindex(out)
         total, magnitude = _mode_row(factors, Fs, i)
         row = out[i] + total
-        accurate &= magnitude <= negligible || abs(row) >= MIN_MODE_SUM * (abs(out[i]) + magnitude)
+        accurate &= iszero(magnitude) || abs(row) >= MIN_MODE_SUM * (abs(out[i]) + magnitude)
         out[i] = row
     end
     return accurate
@@ -425,18 +430,18 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
     else
         full, unseparated = Tuple(dynamic), Tuple(rest)
         Fs = Tuple(assemble_sources!(zeros(n), ctx, Tuple(ks), pvals, t0) for (_, ks) in modes)
-        peaks = map(Fg -> maximum(abs, Fg), Fs)
+        # A vector that overflowed, or is so small (zero included) that it lost digits, is never used.
+        storable = all(Fg -> _storable(maximum(abs, Fg)), Fs)
         gs = compile_tuple(first.(modes), (wf.analysis.slots.T, wf.analysis.slots.P))
         function (out, t)
             factors = gs(t, pvals)
-            # A NaN or infinite factor would spread through the stored vectors to every row, and cancelling terms
-            # lose accuracy in them, so such a time is assembled in full.
-            separated = all(isfinite, factors)
+            # With a factor out of the storable range (NaN and Inf included), or cancelling terms, the stored vectors
+            # are less accurate than full assembly, so such a time is assembled in full.
+            separated = storable && all(g -> iszero(g) || _storable(g), factors)
             if separated
                 isempty(unseparated) ? fill!(out, 0) :
                     assemble_sources!(out, _fresh_values(ctx), unseparated, pvals, t)
-                negligible = sqrt(eps()) * sum(map((g, peak) -> abs(g) * peak, factors, peaks); init = 0.0)
-                separated = _add_modes!(out, factors, Fs, negligible)
+                separated = _add_modes!(out, factors, Fs)
             end
             separated || assemble_sources!(out, _fresh_values(ctx), full, pvals, t)
             out .+= F
