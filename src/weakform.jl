@@ -155,7 +155,8 @@ Streamline-upwind Petrov–Galerkin testing: the Galerkin form plus `τ (b·∇v
 cell, with the mass term tested by `v + τ b·∇v` too. `b` is the advection velocity, by default read from the
 analysis as the coefficient of the equation's own gradient in its remainder, `b_d = ∂R/∂(∂_d u)`, which must be
 free of the state (otherwise pass `b`, a vector of numbers or expressions). `τ` is a number, an expression, or a
-function `τ(hK, b)` of the element size `hK` and `b`, e.g. `(hK, b) -> hK / (2 * sqrt(sum(abs2, b)))`.
+function `τ(hK, b)` of the element size `hK` and `b`, e.g. `(hK, b) -> hK / (2 * sqrt(sum(abs2, b)))`; ordinary
+numbers in an explicit `b` reach `τ` with their types (`Int`, `Float32`, `Rational`, ...).
 An equation whose `b` is zero is tested with Galerkin. Boundary terms stay Galerkin. The stabilised terms need the Hessian slots `H` and `hK`, so the driver's
 `CellValues` must be built with `update_hessians = true`.
 """
@@ -170,13 +171,19 @@ SUPG(τ; b = nothing) = SUPG(τ, b)
 # terms are classified without it and scaled by it afterwards; it is free of the state and of the test slots.
 test_weight(::Galerkin, analysis, e, test) = nothing
 function test_weight(space::SUPG, analysis, e, test)
-    b = map(fold, space.b === nothing ? advection(analysis, e) : space.b)
-    # An equation without advection (b = 0) has no streamline weight; it stays Galerkin, whatever τ(hK, 0) is.
-    all(bd -> isequal(bd, 0), b) && return nothing
+    b = streamline_velocity(space, analysis, e)
+    b === nothing && return nothing
     τ = space.τ isa Function ? space.τ(test.hK, b) : space.τ
     depends(Num(τ), [state_slots(analysis.slots); test.V; test.W]) &&
         throw(ArgumentError("SUPG: τ = $τ depends on the state or the test function"))
     return τ, sum(b[d] * test.W[d] for d in 1:(analysis.dim))
+end
+
+# The folded advection velocity of equation `e`, or `nothing`: an equation without advection (b = 0) has no streamline
+# weight; it stays Galerkin, whatever τ(hK, 0) is.
+function streamline_velocity(space::SUPG, analysis, e)
+    b = map(fold, space.b === nothing ? advection(analysis, e) : space.b)
+    return all(bd -> isequal(bd, 0), b) ? nothing : b
 end
 
 # A constant expression as a number, so `sqrt(sum(abs2, b))` of a constant `b` folds.

@@ -5,7 +5,10 @@ include(joinpath(@__DIR__, "..", "shared", "references.jl"))
 using AllocCheck: check_allocs
 using OrdinaryDiffEqBDF: OrdinaryDiffEqBDF      # loads the extension whose first-solve latency is gated below
 using FiniteElementMethod: FiniteElementMethod, NonlinearOperator, residual!, assemble_linear!, assemble_nonlinear!, LinearOp, NonlinearOp, _split, _kernels!,
-    _facet_groups!, _start_cell!
+    _facet_groups!, _start_cell!, _flat_equations, lower_vector_ops,
+    FEMDiscretization, MeshDomain, boundarypieces, rectangle_grid, operators as pde_operators
+using ModelingToolkit: PDESystem, @named
+using Symbolics: Grad
 
 const TIME_GATE = 3.0     # spec §6.6 item 1: within 3× of the hand-written loop
 const NRUNS = 10
@@ -218,6 +221,55 @@ end
         @test isempty(check_allocs(_kernels!, map(typeof, (op, volume, cvs, xs, ranges, PV, 0.0))))
         @test isempty(check_allocs(_facet_groups!, map(typeof, (op, groups, counts, 1, fi, fvs, fvs, xs, ranges, PV, 0.0))))
         @test isempty(check_allocs(_start_cell!, map(typeof, (op, celldofs(first(CellIterator(SETUP.dh)))))))
+    end
+end
+
+# The front end flattens and lowers every equation list, so scalar equations must cost in proportion to their number:
+# copying the accumulated prefix at each equation allocates about 4× as much for twice the input.
+@testset "flattening and lowering scalar equations allocates linearly" begin
+    allocations(f, eqs) = (f(eqs); @allocated f(eqs))
+    small, large = fill(Dx(U) ~ 0, 1024), fill(Dx(U) ~ 0, 2048)
+    for f in (_flat_equations, lower_vector_ops)
+        a, b = allocations(f, small), allocations(f, large)
+        @info "bytes for 1024 and 2048 scalar equations" f small = a large = b
+        @test b < 3a
+    end
+end
+
+# A symbolic expression stores a repeated subexpression once, and the lowering must cost in proportion to what is stored:
+# each layer of `c = sin(c) + cos(c)` adds three terms but doubles the written-out tree.
+@testset "lowering shared and nested vector operators allocates in proportion to the stored graph" begin
+    V, ∇ = u(x, y), Grad([x, y])
+    repeated(f, c, n) = foldl((c, _) -> f(c), 1:n; init = c)
+    allocations(f, arg) = (f(arg); @allocated f(arg))
+    layer(c) = sin(c) + cos(c)
+
+    # The seed cancels once the gradient is written out, so the source is a number in the hand-written system.
+    Ω = MeshDomain(rectangle_grid(Triangle, (2, 2)))
+    function model(source)
+        @named pdesys = PDESystem(
+            [0 ~ Dx(Dx(V)) + Dy(Dy(V)) + source], [u(Γ) ~ 0 for Γ in boundarypieces(Ω)], [(x, y) ∈ Ω], [x, y], [V], []
+        )
+        return pdesys
+    end
+    assembled(pdesys) = pde_operators(pdesys, FEMDiscretization(Ω))
+    seed = sum(∇(V)) - Dx(V) - Dy(V)
+    shared = map((8, 12, 16)) do n
+        lazy, hand = assembled(model(repeated(layer, seed, n))), assembled(model(repeated(layer, 0.0, n)))
+        @test lazy.K ≈ hand.K && lazy.F ≈ hand.F
+        allocations(assembled, model(repeated(layer, seed, n)))
+    end
+    # A source that does not cancel, through the lowering alone.
+    kept = map(n -> allocations(lower_vector_ops, model(repeated(layer, ∇(V)[1], n))), (8, 12, 16))
+    # An element of an array over other axes than `1:n` is replaced during the lowering and restored after it.
+    @variables A(x, y)[0:1]
+    offset = map(n -> allocations(lower_vector_ops, model(repeated(layer, ∇(V)[1] + A[0], n))), (8, 12, 16))
+    nested(n) = repeated(c -> ∇(c)[1], V, n)
+    @test isequal(only(lower_vector_ops([0 ~ nested(40)])).rhs, repeated(Dx, V, 40))
+    gradients = map(n -> allocations(lower_vector_ops, [0 ~ nested(n)]), (40, 80, 160))
+    @info "bytes for shared and nested vector operators" shared kept offset gradients
+    for bytes in (shared, kept, offset, gradients), i in 1:2
+        @test bytes[i + 1] < 3bytes[i]
     end
 end
 
