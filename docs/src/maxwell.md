@@ -34,7 +34,7 @@ that is a function of `ω`, so a frequency sweep only recombines nonzero values 
 
 Rectangular-waveguide ports and first-order absorbing boundaries are model keywords. A [`WavePort`](@ref)
 on a planar boundary facet set launches and absorbs the TE10 mode of the rectangle it spans; `a_direction`
-names the broad wall. Facet sets in `absorbing` get the first-order Silver-Müller condition
+names the broad wall. Wave port and absorbing facet sets must lie on the exterior boundary. Facet sets in `absorbing` get the first-order Silver-Müller condition
 `n × (μr⁻¹ ∇ × E) = -i k0 sqrt(εc/μr) n × (n × E)` (`εc = εr - iσ/(ωε0)` of the adjacent material), exact for a plane wave at normal incidence (a TE10 wave
 reflects `Γ = (β - k0)/(β + k0)` from it). [`solve_sweep`](@ref) returns the scattering matrix at each
 angular frequency; it keeps one operator matrix and one factorisation pattern, and solves every port's
@@ -68,7 +68,7 @@ lead length. Wave ports need positive frequencies; a zero or negative `ω` is re
 A port must lie in an ordinary passive material: a complex `eps_r`, a nonzero conductivity, a non-positive `eps_r`
 or a non-positive `mu_r` at a port is rejected, because the power-wave normalisation above holds for a real wave
 impedance and the outward power of the TE10 mode is `Re(β/μr) > 0` only for positive `μr` and `εr`. Put loss behind the port, not in its face, and a
-facet cannot belong to two ports or to both a port and an `absorbing` set.
+facet cannot belong to two ports, to both a port and an `absorbing` set, or to both `pec` and an `absorbing` set.
 
 ## Lumped ports
 
@@ -141,7 +141,10 @@ derivatives of the discrete S-parameters, by the discrete adjoint: the system ma
 so the adjoint field of port `i` is the forward field with port `i` driven, and the sensitivities cost no
 linear solve beyond the sweep, only one sparse product per parameter and frequency. A parameter set may
 touch an absorbing boundary (its `sqrt(εc/μr)` is differentiated) but not a wave port, whose mode is taken
-in fixed material.
+in fixed material. A sweep passed back to `s_parameter_sensitivities` must come from the same model with an
+unchanged operator, including any data its coefficient functions capture. The absorbing boundary's `sqrt(εc/μr)`
+has no derivative at `εc = 0`, which is an `ArgumentError` for `:eps_r`, `:eps_r_imag` and `:sigma`; on its branch
+cut (`εc/μr < 0`, lossless) the derivative is that of the lossy side.
 
 ```julia
 grid = generate_grid(Tetrahedron, (12, 6, 15), Vec(0.0, 0.0, 0.0), Vec(22.86, 10.16, 30.0))

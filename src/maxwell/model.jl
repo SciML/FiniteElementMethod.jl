@@ -54,7 +54,10 @@ The time-harmonic electric-field model on a Ferrite `grid` of `Tetrahedron` cell
 with `n × E = 0` on the facet sets named in `pec` and the natural condition `n × (μr⁻¹ ∇ × E) = 0` on the
 rest of the boundary, except for the facet sets named in `absorbing`, which carry the first-order
 Silver-Müller absorbing condition `n × (μr⁻¹ ∇ × E) = -i k0 sqrt(εc/μr) n × (n × E)` with `εc = εr - iσ/(ωε0)` (the outgoing root: for a negative real `εc/μr`, `-i sign(ω) sign(μr) sqrt(|εc/μr|)`), and the
-[`WavePort`](@ref)s and [`LumpedPort`](@ref)s in `ports`, numbered in the order given.
+[`WavePort`](@ref)s and [`LumpedPort`](@ref)s in `ports`, numbered in the order given. The facet sets of `absorbing`
+and of wave ports must lie on the exterior boundary (an interior facet, shared by two cells, is an `ArgumentError`);
+a lumped sheet may also lie inside the mesh. No facet may lie in two of `absorbing` and `ports`, or in both
+`absorbing` and `pec`.
 
 `materials` maps cell set names of `grid` (as `FerriteGmsh.togrid` makes from Gmsh physical groups) to
 [`MaxwellMaterial`](@ref)s; cells in no named set are vacuum, and a cell in two named sets is an error.
@@ -120,14 +123,22 @@ function MaxwellModel(
     ports = collect(ports)
     foreach(name -> _check_facetset(grid, name), pec)
     foreach(name -> _check_facetset(grid, name), absorbing)
+    foreach(port -> _check_facetset(grid, port.facetset), ports)
+    # Both terminate the domain: on an interior facet they would be an internal source or absorber. A lumped sheet may
+    # be interior.
+    check_facetsets(grid, [absorbing; [port.facetset for port in ports if port isa WavePort]]; disjoint = false)
     # Each boundary condition assembles its own term, so a facet in two of them would get both. An interior facet is
     # the same facet from both of its cells, so facets are compared by their nodes.
     conditions = [[("absorbing", name) for name in absorbing]; [("port", port.facetset) for port in ports]]
-    foreach(((_, name),) -> _check_facetset(grid, name), conditions)
     node_sets = Dict(name => _facet_node_sets(grid, name) for (_, name) in conditions)
     for (i, (kind_i, name_i)) in pairs(conditions), (kind_j, name_j) in conditions[(i + 1):end]
         isdisjoint(node_sets[name_i], node_sets[name_j]) ||
-            throw(ArgumentError("facet sets $(repr(name_i)) ($kind_i) and $(repr(name_j)) ($kind_j) share facets: a facet can carry at most one absorbing or port condition"))
+            throw(ArgumentError(lazy"facet sets $(repr(name_i)) ($kind_i) and $(repr(name_j)) ($kind_j) share facets: a facet can carry at most one absorbing or port condition"))
+    end
+    # PEC elimination would silently drop the absorption. (A wave port with a PEC facet is rejected when it is assembled.)
+    for name in absorbing, pec_name in pec
+        isdisjoint(Ferrite.getfacetset(grid, name), Ferrite.getfacetset(grid, pec_name)) ||
+            throw(ArgumentError(lazy"facet sets $(repr(name)) (absorbing) and $(repr(pec_name)) (pec) share facets: a PEC facet cannot also be absorbing"))
     end
     cell_materials = _cell_materials(grid, materials)
 
