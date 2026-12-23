@@ -200,7 +200,7 @@ end
 const MAX_TIME_MODES = 8
 
 # `integrand` as `Σ g(T, P) h(X, N, P, V, W)`, a vector of `(g, h)` with distinct `g`, or `nothing` when it is not such a sum
-# or needs more than `MAX_TIME_MODES` terms. The driver assembles each `h` once and only evaluates the `g`s at a new time.
+# or an `h` cannot be stored. The driver assembles each `h` once and only evaluates the `g`s at a new time.
 function separate_time(integrand, wf::WeakForm)
     s = wf.analysis.slots
     parts = separate(Symbolics.unwrap(integrand), [s.T], [s.X; s.N; wf.test.V; wf.test.W; hessian_slots(s); wf.test.hK])
@@ -210,7 +210,16 @@ function separate_time(integrand, wf::WeakForm)
         i = findfirst(((g2, _),) -> isequal(g, g2), merged)
         i === nothing ? push!(merged, g => h) : (merged[i] = g => last(merged[i]) + h)
     end
-    return length(merged) > MAX_TIME_MODES ? nothing : merged
+    return all(((_, h),) -> only_library_calls(h), merged) ? merged : nothing
+end
+
+# A registered function or a callable object may read data that changes during a solve, so its value cannot be stored.
+function only_library_calls(ex)
+    ex = Symbolics.unwrap(ex)
+    SU.iscall(ex) || return true
+    f = SU.operation(ex)
+    f isa Function && nameof(Base.moduleroot(parentmodule(f))) in (:Base, :Core, :NaNMath, :SpecialFunctions, :Symbolics) || return false
+    return all(only_library_calls, SU.arguments(ex))
 end
 
 # At most one factor of a product may be a sum of several parts: multiplying out `(t - x) * (t + x)` would cancel.
