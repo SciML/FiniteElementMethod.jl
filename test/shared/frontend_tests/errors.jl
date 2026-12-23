@@ -141,6 +141,21 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         @test occursin("is not finite at the node coordinate (0.0, 0.0)", msg)
     end
 
+    @testset "conflicting initial conditions" begin
+        Ω = box()
+        first_ic = u(0, x, y) ~ x + y
+        second_ic = u(0, x, y) ~ 1 + x + y
+        for (a, b) in ((first_ic, second_ic), (second_ic, first_ic))
+            @test_throws ArgumentError(
+                "initial conditions $a and $b give different values for u at the node coordinate (0.0, 0.0)"
+            ) lower([heat], [a, b], Ω; natural = boundarypieces(Ω))
+        end
+        same_ic = 2 * u(0, x, y) ~ 2 * x + 2 * y
+        single = lower([heat], [first_ic], Ω; natural = boundarypieces(Ω))
+        repeated = lower([heat], [first_ic, same_ic], Ω; natural = boundarypieces(Ω))
+        @test repeated.u0 == single.u0
+    end
+
     @testset "essential condition coupling two fields" begin
         Ω = box()
         eqs = [heat, Dt(v(t, x, y)) ~ Dx(Dx(v(t, x, y))) + Dy(Dy(v(t, x, y)))]

@@ -404,9 +404,9 @@ end
 
 function _initial_values(ics, ctx, space, coords, an, names, pvals)
     u0 = zeros(Ferrite.ndofs(space.dh))
-    given = falses(length(names))
+    first_condition = zeros(Int, length(names))
     params = Dict{Any, Any}(p => v for (p, v) in zip(ctx.params, pvals))
-    for ic in ics
+    for (i, ic) in enumerate(ics)
         ex = unwrap(ic.lhs - ic.rhs)
         calls = Any[]
         _walk(e -> _field_index(ctx, e) === nothing || push!(calls, e), ex)
@@ -420,15 +420,22 @@ function _initial_values(ics, ctx, space, coords, an, names, pvals)
         (_depends(a, [z]) || isequal(a, 0)) && throw(ArgumentError("initial condition $ic must be linear in $(Num(call))"))
         value = substitute(-substitute(r, Dict(z => 0)) / a, params)
         fun = Symbolics.build_function(value, ctx.sivs...; expression = Val(false))
-        for d in field_range(space, names[f])
-            u0[d] = fun(coords[d]...)
-            isfinite(u0[d]) ||
-                throw(ArgumentError("initial condition $ic is not finite at the node coordinate $(Tuple(coords[d])): $(u0[d])"))
+        name = names[f]
+        previous = first_condition[f]
+        for d in field_range(space, name)
+            nodal_value = convert(eltype(u0), fun(coords[d]...))
+            isfinite(nodal_value) ||
+                throw(ArgumentError("initial condition $ic is not finite at the node coordinate $(Tuple(coords[d])): $nodal_value"))
+            if iszero(previous)
+                u0[d] = nodal_value
+            elseif nodal_value != u0[d]
+                throw(ArgumentError("initial conditions $(ics[previous]) and $ic give different values for $name at the node coordinate $(Tuple(coords[d]))"))
+            end
         end
-        given[f] = true
+        iszero(previous) && (first_condition[f] = i)
     end
     for (f, op) in enumerate(ctx.ops)
-        given[f] || !any(m -> _depends(m, [an.slots.Ud[f]]), an.mass) ||
+        !iszero(first_condition[f]) || !any(m -> _depends(m, [an.slots.Ud[f]]), an.mass) ||
             throw(ArgumentError("$op has a time derivative but no initial condition"))
     end
     return u0
