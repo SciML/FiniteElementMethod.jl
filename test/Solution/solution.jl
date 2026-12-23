@@ -539,6 +539,45 @@ end
     end
 end
 
+@testset "Projected gradients on quadratic triangles" begin
+    # A linear reference field on a mesh stretched quadratically in x has a nonconstant physical gradient.
+    α = 0.5
+    grid = generate_grid(QuadraticTriangle, (4, 4), Vec(0.0, 0.0), Vec(1.0, 1.0))
+    for i in eachindex(grid.nodes)
+        x, y = grid.nodes[i].x
+        grid.nodes[i] = Ferrite.Node(Vec(x + α * x^2, y))
+    end
+    ξ(x) = 2 * x / (1 + sqrt(1 + 4 * α * x))
+    t = t_nounits
+    @variables x y u(..)
+    Uxy = u(t, x, y)
+    Ω = MeshDomain(grid)
+    @named pdesys = PDESystem(
+        [Differential(t)(Uxy) ~ 0], [u(0, x, y) ~ ξ(x)],
+        [(x, y) ∈ Ω, t ∈ DomainSets.Interval(0.0, 0.01)], [t, x, y], [Uxy], []
+    )
+    disc = FEMDiscretization(Ω, t; saveat = 0.01, spaces = Dict(u => P1))
+    sol = solve(discretize(pdesys, disc), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+
+    dh = DofHandler(grid)
+    add!(dh, :u, P1)
+    close!(dh)
+    U = zeros(ndofs(dh))
+    apply_analytical!(U, dh, :u, p -> ξ(p[1]))
+
+    # Degree-four mass quadrature is sufficient for P1 shape products times this Jacobian.
+    qr = QuadratureRule{RefTriangle}(4)
+    cv = CellValues(qr, P1, geometric_interpolation(QuadraticTriangle))
+    values = map(Ferrite.CellIterator(dh)) do cell
+        Ferrite.reinit!(cv, cell)
+        u_cell = U[celldofs(cell)]
+        [function_gradient(cv, q, u_cell)[1] for q in 1:getnquadpoints(cv)]
+    end
+    projector = Ferrite.L2Projector(P1, grid; qr_lhs = qr)
+    reference = Ferrite.evaluate_at_grid_nodes(projector, Ferrite.project(projector, values, qr))
+    @test sol[Differential(x)(Uxy)][end, :] ≈ reference rtol = 1.0e-12
+end
+
 function gradient_case(shape, order; periodic = false, second_field = false, region = false, nel = 6)
     t = t_nounits
     @variables x y u(..) v(..)
