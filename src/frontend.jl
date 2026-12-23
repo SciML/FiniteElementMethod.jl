@@ -706,7 +706,8 @@ SciMLBase.discretize(x, ::FEMDiscretization, args...; kwargs...) =
 
 Return `(sys, tspan)`, the shape PDEBase and MethodOfLines return, for the discretization that
 `discretize(pdesys, disc; kwargs...)` builds: it runs the same code path, so it assembles the
-Galerkin operators, and returns the `DAEProblem`'s `prob.f.sys` and `prob.tspan`. `sys` is the
+Galerkin operators, and returns the `DAEProblem`'s `prob.f.sys`, with the `Initial` parameters that
+`ModelingToolkit.InitializationProblem` needs added, and `prob.tspan`. `sys` is the
 completed `ModelingToolkit.System` of [`FiniteElementMethod.fem_system`](@ref), whose unknowns are
 the arrays of field values, with the operators as parameters and the `FEMMetadata` (the
 problem's `problem_type`) attached for rebuilding the solution; `tspan` is the time interval of
@@ -731,7 +732,9 @@ function SciMLBase.symbolic_discretize(pdesys::ModelingToolkit.PDESystem, disc::
         )
     )
     prob = SciMLBase.discretize(pdesys, disc; kwargs...)
-    return prob.f.sys, prob.tspan
+    sys = ModelingToolkit.complete(prob.f.sys)
+    PDEBase.add_metadata!(prob.problem_type, sys)
+    return sys, prob.tspan
 end
 
 """

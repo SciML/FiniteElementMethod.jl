@@ -418,15 +418,22 @@ function check_finite_initial_condition(u0, fields; coordinate = nothing)
 end
 
 """
-    fem_system(ops::FEMOperators, iv; unknowns = nothing, metadata = nothing, name = :fem)
+    fem_system(ops::FEMOperators, iv; unknowns = nothing, metadata = nothing, name = :fem, add_initial_parameters = true)
 
 The completed array-residual `System`: one array unknown per field, the operators as opaque
 non-tunable parameters `Mop`, `Kop`, `Fop` (and `Nop` for `ops.nonlinear`), and one block
 equation per field, `F_i(p, t) ~ Σ_j M_ij D(u_j) + K_ij u_j (+ N_i(u, t))`. `parameters` are `symbol => value` pairs
 added as parameters with those values, which the operators were assembled with. `unknowns` defaults to `name(iv)[1:n]` per field.
 Returns `(sys, unknowns, parameter_map)`.
+
+`add_initial_parameters` is passed to `ModelingToolkit.complete`. [`numeric_dae_problem`](@ref) sets it to `false`: the
+`Initial` parameters belong to `ModelingToolkit`'s initialization system, which that problem does not build, and they
+took most of its construction time. `ModelingToolkit.complete(prob.f.sys)` adds them.
 """
-function fem_system(ops::FEMOperators, iv; unknowns = nothing, metadata = nothing, name = :fem, parameters = ())
+function fem_system(
+        ops::FEMOperators, iv; unknowns = nothing, metadata = nothing, name = :fem, parameters = (),
+        add_initial_parameters = true
+    )
     D = Differential(iv)
     us = unknowns === nothing ?
         [only(@variables $field(iv)[1:length(r)]) for (field, r) in ops.fields] : collect(unknowns)
@@ -447,7 +454,7 @@ function fem_system(ops::FEMOperators, iv; unknowns = nothing, metadata = nothin
         eqs = [fem_load(Fop, ri, iv) ~ linear(ri) + fem_nonlinear(Nop, ri, iv, state) for ri in ranges]
     end
     md = metadata === nothing ? [] : [ProblemTypeCtx => metadata]
-    sys = complete(System(eqs, iv, us, ps; name, metadata = md))
+    sys = complete(System(eqs, iv, us, ps; name, metadata = md); add_initial_parameters)
     for (u, r) in zip(us, ranges)
         variable_index(sys, u) == r || error("System reordered the unknowns: $u is at $(variable_index(sys, u)), expected $r")
     end
@@ -547,7 +554,7 @@ function numeric_dae_problem(
     )
     length(u0) == size(ops.K, 1) || throw(DimensionMismatch("u0 has length $(length(u0)), the operators have $(size(ops.K, 1)) rows"))
     check_finite_initial_condition(u0, ops.fields; coordinate)
-    sys, _, pmap = fem_system(ops, iv; unknowns, metadata, name, parameters)
+    sys, _, pmap = fem_system(ops, iv; unknowns, metadata, name, parameters, add_initial_parameters = false)
     p = MTKParameters(sys, pmap)
     check_assembled = assembled_parameter_check(sys, parameters)
     getM, getK, getF = getp(sys, sys.Mop), getp(sys, sys.Kop), getp(sys, sys.Fop)

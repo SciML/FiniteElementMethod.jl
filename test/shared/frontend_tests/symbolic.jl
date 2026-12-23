@@ -6,6 +6,7 @@ using Ferrite: Triangle
 include(joinpath(@__DIR__, "..", "frontend.jl"))
 
 using ModelingToolkit: t_nounits as t, ProblemTypeCtx
+using NonlinearSolveFirstOrder: NewtonRaphson
 
 @variables x y u(..)
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
@@ -35,6 +36,19 @@ const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
         @test isequal([f.dv for f in md.fields], [f.dv for f in prob.problem_type.fields])
         @test md.u0 == prob.problem_type.u0
         @test md.pieces == prob.problem_type.pieces
+    end
+
+    # `discretize` leaves the `Initial` parameters out for speed; the symbolic system keeps them.
+    @testset "the system supports ModelingToolkit's initialization" begin
+        sys, tspan = SciMLBase.symbolic_discretize(pdesys, disc)
+        prob = discretize(pdesys, disc)
+        nall(s) = length(ModelingToolkit.parameters(s; initial_parameters = true))
+        @test nall(prob.f.sys) == length(ModelingToolkit.parameters(prob.f.sys))
+        @test nall(sys) > length(ModelingToolkit.parameters(sys))
+        U = only(unknowns(sys))
+        op = [U => prob.u0; [p => prob.ps[p] for p in ModelingToolkit.parameters(sys)]]
+        init = ModelingToolkit.InitializationProblem(sys, first(tspan), op)
+        @test SciMLBase.successful_retcode(SciMLBase.solve(init, NewtonRaphson()))
     end
 
     @testset "keywords reach the problem construction of discretize" begin
