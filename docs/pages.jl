@@ -8,6 +8,7 @@ pages = [
     "Navier–Stokes example" => "navier_stokes.md",
     "Axisymmetric swirl: a collapsing core" => "axisymmetric_swirl.md",
     "Frequency-domain Maxwell" => "maxwell.md",
+    "Maxwell tutorial: lumped ports" => "maxwell_parallel_plates.md",
     "Extension contract" => "extension_contract.md",
     "API" => "api.md",
 ]

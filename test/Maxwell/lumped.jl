@@ -129,6 +129,17 @@ end
         grid; pec = ["front", "back"], length_scale = 1.0e-3,
         ports = [LumpedPort("gap_below"; direction = (0, 1, 0)), LumpedPort("gap_above"; direction = (0, 1, 0))]
     )
+    # One listing and both sides are the same sheet: the same dofs and operator.
+    one_side, both_sides = map(("gap_below", "gap")) do name
+        MaxwellModel(grid; pec = ["front", "back"], ports = [LumpedPort(name; direction = (0, 1, 0))], length_scale = 1.0e-3)
+    end
+    @test one_side.ports[1].dofs == both_sides.ports[1].dofs
+    @test allunique(both_sides.ports[1].dofs)
+    @test maxwell_operator(one_side, F3) ≈ maxwell_operator(both_sides, F3) rtol = 1.0e-12
+    # A PEC facet on the sheet, listed from either side, would short the gap.
+    @test_throws "would short the gap" MaxwellModel(
+        grid; pec = ["gap_above"], length_scale = 1.0e-3, ports = [LumpedPort("gap_below"; direction = (0, 1, 0))]
+    )
     S = lumped_S(model, F3)
     Zc = ETA0 * PLATE_H / PLATE_W
     Ystub = im * tan(F3 / FiniteElementMethod.C0 * d * 1.0e-3) / Zc
@@ -170,8 +181,39 @@ end
             @test Aj \ bj ≈ sweep.fields[k][:, j] rtol = 1.0e-10
         end
     end
+    # At a subnormal ω the mixed normalisation must not underflow: with zero fields S = -I.
+    U = zeros(ComplexF64, ndofs(model.dh), 2)
+    @test FiniteElementMethod.s_parameters(model, 1.0e-320, U) ≈ -I
     @test_throws "not a lumped port" FiniteElementMethod.z_parameters(model, sweep.S[:, :, 1])
     @test_throws "not a wave port" FiniteElementMethod.propagation_constant(model, 2, ωs[1])
+end
+
+@testset "extraction matches the SI amplitude ratios" begin
+    a, b, len = 22.86, 10.16, 30.0
+    grid = generate_grid(Tetrahedron, (4, 2, 6), Vec(0.0, 0.0, 0.0), Vec(a, b, len))
+    addfacetset!(grid, "gap", FacetIndex[
+        FacetIndex(cell, k) for cell in 1:getncells(grid) for (k, facet) in pairs(FiniteElementMethod._TET_FACET_NODES)
+            if all(i -> getcoordinates(grid, cell)[i][3] ≈ len / 2, facet)
+    ])
+    d = 5.0
+    ports = [
+        WavePort("bottom"; a_direction = (1, 0, 0), deembed = d), LumpedPort("top"; direction = (0, 1, 0), Z0 = 100.0),
+        LumpedPort("gap"; direction = (0, 1, 0), Z0 = 30.0),
+    ]
+    L = 1.0e-3
+    model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, length_scale = L)
+    ω = 2π * 10.0e9
+    U = ComplexF64[cis(0.7n * j) for n in 1:ndofs(model.dh), j in 1:3]
+    wave = model.ports[1]
+    β = FiniteElementMethod.propagation_constant(model, 1, ω)
+    P, Z = wave.norm, ω * model.mu0 * wave.mu_r / β
+    incident = [L * sqrt(P / Z) * exp(-im * β * L * d), sqrt(100.0) / 2, sqrt(30.0) / 2]
+    function outgoing(i, j)
+        i == 1 && return (sum(wave.profile .* U[:, j]) / P - (i == j)) * L * sqrt(P / Z) * exp(im * β * L * d)
+        Z0 = model.ports[i].port.Z0
+        return (2 * FiniteElementMethod.port_voltage(model, i, U[:, j]) - Z0 * (i == j)) / (2 * sqrt(Z0))
+    end
+    @test FiniteElementMethod.s_parameters(model, ω, U) ≈ [outgoing(i, j) / incident[j] for i in 1:3, j in 1:3] rtol = 1.0e-12
 end
 
 # A line with a 0.610 mm square cross-section on the integer frame (2, -1, 2), (2, 2, -1), (-1, 2, 2), in metres.
@@ -232,7 +274,7 @@ end
     grid = generate_grid(Tetrahedron, (2, 2, 2))
     # The reference impedance of a power wave is finite and positive, through either constructor.
     for Z0 in (0, -50.0, Inf, -Inf, NaN)
-        @test_throws ArgumentError LumpedPort("bottom"; direction = (0, 1, 0), Z0)
+        @test_throws "positive and finite" LumpedPort("bottom"; direction = (0, 1, 0), Z0)
         @test_throws ArgumentError LumpedPort("bottom", Vec(0.0, 1.0, 0.0), Z0)
     end
     @test LumpedPort("bottom", Vec(0.0, 1.0, 0.0), 75).Z0 === 75.0

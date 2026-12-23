@@ -56,8 +56,8 @@ rest of the boundary, except for the facet sets named in `absorbing`, which carr
 Silver-Müller absorbing condition `n × (μr⁻¹ ∇ × E) = -i k0 sqrt(εc/μr) n × (n × E)` with `εc = εr - iσ/(ωε0)` (the outgoing root: for a negative real `εc/μr`, `-i sign(ω) sign(μr) sqrt(|εc/μr|)`), and the
 [`WavePort`](@ref)s and [`LumpedPort`](@ref)s in `ports`, numbered in the order given. The facet sets of `absorbing`
 and of wave ports must lie on the exterior boundary (an interior facet, shared by two cells, is an `ArgumentError`);
-a lumped sheet may also lie inside the mesh. No facet may lie in two of `absorbing` and `ports`, or in both
-`absorbing` and `pec`.
+a lumped sheet may also lie inside the mesh. No facet may lie in two of `absorbing` and `ports`, and no
+`absorbing` or lumped-port facet may lie in `pec`.
 
 `materials` maps cell set names of `grid` (as `FerriteGmsh.togrid` makes from Gmsh physical groups) to
 [`MaxwellMaterial`](@ref)s; cells in no named set are vacuum, and a cell in two named sets is an error.
@@ -103,10 +103,7 @@ struct MaxwellModel{G, DH, CH, CV}
 end
 
 function _facet_node_sets(grid, name)
-    return Set(
-        sort!([Ferrite.getcells(grid, cell).nodes[i] for i in _TET_FACET_NODES[local_facet]])
-            for (cell, local_facet) in Ferrite.getfacetset(grid, name)
-    )
+    return Set(_facet_corners(Ferrite.getcells(grid, cell), local_facet) for (cell, local_facet) in Ferrite.getfacetset(grid, name))
 end
 
 function MaxwellModel(
@@ -139,6 +136,12 @@ function MaxwellModel(
     for name in absorbing, pec_name in pec
         isdisjoint(Ferrite.getfacetset(grid, name), Ferrite.getfacetset(grid, pec_name)) ||
             throw(ArgumentError(lazy"facet sets $(repr(name)) (absorbing) and $(repr(pec_name)) (pec) share facets: a PEC facet cannot also be absorbing"))
+    end
+    # PEC elimination on a lumped sheet would short its gap. PEC conductors may still meet the sheet along its edges.
+    for port in ports, pec_name in pec
+        port isa LumpedPort || continue
+        isdisjoint(node_sets[port.facetset], _facet_node_sets(grid, pec_name)) ||
+            throw(ArgumentError(lazy"facet sets $(repr(port.facetset)) (lumped port) and $(repr(pec_name)) (pec) share facets: a PEC facet would short the gap"))
     end
     cell_materials = _cell_materials(grid, materials)
 
