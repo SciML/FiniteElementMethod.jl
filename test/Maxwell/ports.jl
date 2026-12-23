@@ -37,6 +37,15 @@ wrap_deg(x) = mod(x + 180, 360) - 180
     @test 0.97 * WR90_A * WR90_B / 2 < port.norm < WR90_A * WR90_B / 2
 end
 
+@testset "facet blocks keep their accuracy on very flat tetrahedra" begin
+    # The tangential mass of a face does not depend on the height of the box behind it.
+    function faces(height)
+        grid = generate_grid(Tetrahedron, (2, 1, 1), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, height))
+        return FiniteElementMethod.tangential_mass(MaxwellModel(grid), ["bottom", "top"])
+    end
+    @test faces(1.0e-8) ≈ faces(1.0) rtol = 1.0e-12
+end
+
 @testset "TE10 mode constants" begin
     model = wr90(5.0, 10.0)
     @test FiniteElementMethod.cutoff_frequency(model, 1) ≈ 6.5571e9 rtol = 1.0e-4
@@ -91,6 +100,23 @@ end
     walls = ["left", "right", "front", "back"]
     @test_throws "part of the face of port" MaxwellModel(
         grid; pec = [walls; "patch"], ports = [WavePort("bottom"; a_direction = (1, 0, 0))], length_scale = 1.0e-3
+    )
+end
+
+@testset "a wave port on interior facets is rejected" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    # The cross-section z = 1, seen from the cells below it.
+    mid = Set(
+        FacetIndex(cell, facet) for cell in 1:getncells(grid) for facet in 1:4
+            if all(
+                x -> x[3] ≈ 1,
+                getindex.(Ref(getcoordinates(grid, cell)), FiniteElementMethod._TET_FACET_NODES[facet])
+            ) && sum(x -> x[3], getcoordinates(grid, cell)) < 4
+    )
+    addfacetset!(grid, "mid", mid)
+    @test_throws "facet set :mid is not on the boundary" MaxwellModel(
+        grid; pec = ["left", "right", "front", "back"], eps0 = 1.0, mu0 = 1.0,
+        ports = [WavePort("mid"; a_direction = (1, 0, 0))]
     )
 end
 

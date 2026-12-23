@@ -66,6 +66,10 @@ end
     @test maxwell_operator(model, 5.0) ≈ A0 + c(5.0) * extra
     @test maxwell_operator(model, 5.0) - transpose(maxwell_operator(model, 5.0)) ≈ c(5.0) * (extra - transpose(extra))
     @test_throws "sparsity pattern" FiniteElementMethod.add_term!(model, sprand(size(extra)..., 0.01), c)
+    # An extra row with the same column pointers and row indices is still a different pattern.
+    taller = SparseMatrixCSC(size(extra, 1) + 1, size(extra, 2), extra.colptr, extra.rowval, extra.nzval)
+    @test_throws "sparsity pattern" FiniteElementMethod.add_term!(model, taller, c)
+    @test_throws "sparsity pattern" maxwell_operator!(complex(taller), model, 5.0)
 end
 
 @testset "materials" begin

@@ -163,6 +163,8 @@ function _wave_port(port::WavePort, dh, pattern, cell_materials, length_scale, c
     _check_facetset(grid, port.facetset)
     facets = Ferrite.getfacetset(grid, port.facetset)
     isempty(facets) && throw(ArgumentError("port facet set $(repr(port.facetset)) is empty"))
+    issubset(facets, _boundary_facets(grid)) ||
+        throw(ArgumentError("port facet set $(repr(port.facetset)) has interior facets; a wave port must lie on the boundary"))
     fv = _facet_values()
     # Geometry: one outward normal, the facet nodes and the area.
     normal = nothing
