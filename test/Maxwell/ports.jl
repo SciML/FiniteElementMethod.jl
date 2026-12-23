@@ -422,3 +422,122 @@ end
     @test FiniteElementMethod.s_parameters(model, ω, U) == FiniteElementMethod.s_parameters(model, 300.0, U)
     @test solve_sweep(model, [ω]).S == solve_sweep(model, [300.0]).S
 end
+
+@testset "wave ports and absorbing sets must lie on the boundary" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 4), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    addfacetset!(grid, "mid", x -> x[3] ≈ 1.0)  # both facet indices of each interior triangle
+    below(f) = sum(x -> x[3], getcoordinates(grid, f[1])) / 4 < 1
+    addfacetset!(grid, "mid_below", Set(filter(below, collect(getfacetset(grid, "mid")))))
+    walls = ["left", "right", "front", "back"]
+    port(name) = WavePort(name; a_direction = (1, 0, 0))
+    build(; kwargs...) = MaxwellModel(grid; pec = walls, eps0 = 1.0, mu0 = 1.0, kwargs...)
+    for name in ("mid_below", "mid")
+        @test_throws "facet set :$name is not on the boundary" build(ports = [port("bottom"), port(name)])
+        @test_throws "facet set :$name is not on the boundary" build(ports = [port("bottom")], absorbing = [name])
+    end
+    @test build(ports = [port("bottom"), port("top")]) isa MaxwellModel
+    @test build(ports = [port("bottom")], absorbing = ["top"]) isa MaxwellModel
+end
+
+@testset "a sweep keeps a nonzero PEC diagonal when every diagonal entry of A(ω) is zero" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    ports = [WavePort("bottom"; a_direction = (1, 0, 0)), WavePort("top"; a_direction = (1, 0, 0))]
+    model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, eps0 = 1.0, mu0 = 1.0)
+    ω = 1.0  # below cutoff, where A is real
+    A0 = maxwell_operator(model, ω)
+    minus_diagonal = copy(model.blocks.curlcurl)
+    nonzeros(minus_diagonal) .= 0
+    foreach(i -> minus_diagonal[i, i] = -real(A0[i, i]), axes(A0, 1))
+    FiniteElementMethod.add_term!(model, minus_diagonal, Returns(1.0 + 0.0im))
+    @test all(iszero, diag(maxwell_operator(model, ω)))
+    A = driven_problem(model, ω, x -> (0.0, 0.0, 0.0)).A  # the constrained matrix
+    B = FiniteElementMethod.port_excitations(model, ω)
+    B[model.ch.prescribed_dofs, :] .= 0
+    U = Matrix(A) \ B
+    sweep = solve_sweep(model, [ω]; fields = true)
+    @test sweep.fields[1] ≈ U
+    @test sweep.S[:, :, 1] ≈ FiniteElementMethod.s_parameters(model, ω, U)
+end
+
+@testset "the default polarisation of a rotated guide is the same at both ends" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 0.4, 1.0))
+    # Rotated by 45° about x: the y and z components of the polarisation tie up to roundoff.
+    for i in eachindex(grid.nodes)
+        x = grid.nodes[i].x
+        grid.nodes[i] = Node(Vec(x[1], x[2] + x[3], x[3] - x[2]))
+    end
+    function S(; kwargs...)
+        ports = [WavePort(face; a_direction = (1, 0, 0), kwargs...) for face in ("bottom", "top")]
+        model = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, eps0 = 1.0, mu0 = 1.0)
+        return solve_sweep(model, [2.0]).S
+    end
+    @test S() ≈ S(; e_direction = (0, 1, -1))
+end
+
+@testset "a sweep solves at the Float64 frequency it records" begin
+    model = wr90(5.0, 10.0)
+    ωc = model.ports[1].kc / sqrt(model.mu0 * model.eps0)
+    ω = 1.2ωc
+    @test solve_sweep(model, [big(ω) * (1 + big"1e-30")]).S == solve_sweep(model, [ω]).S
+    # Above cutoff as a BigFloat, but at it once rounded.
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    ports = [WavePort("bottom"; a_direction = (1, 0, 0)), WavePort("top"; a_direction = (1, 0, 0))]
+    unit = MaxwellModel(grid; pec = ["left", "right", "front", "back"], ports, eps0 = 1.0, mu0 = 1.0)
+    @test_throws "cutoff of wave port 1" solve_sweep(unit, [big(unit.ports[1].kc) * (1 + big"1e-30")])
+end
+
+@testset "wave ports take a real frequency of any number type" begin
+    model = wr90(5.0, 10.0)
+    @test maxwell_operator(model, F10 + 0.0im) == maxwell_operator(model, F10)
+    @test solve_sweep(model, [F10 + 0.0im]).S == solve_sweep(model, [F10]).S
+    @test_throws "need a real frequency" maxwell_operator(model, F10 + 1.0im)
+    @test_throws "need a real frequency" solve_sweep(model, [F10 + 1.0im])
+end
+
+@testset "the cutoff guard allows for the roundoff of cutoff_frequency" begin
+    model = wr90(5.0, 10.0)
+    ω = 2π * FiniteElementMethod.cutoff_frequency(model, 1)
+    @test_throws "cutoff of wave port 1" solve_sweep(model, [ω])
+    @test_throws "cutoff of wave port 1" FiniteElementMethod.port_excitations(model, ω)
+end
+
+@testset "the absorbing admittance is a square root at complex frequencies" begin
+    for (eps_r, mu_r) in ((-1.0, 1.0), (1.0, -1.0), (-4.0, 1.0)), ω in (1.0 + 1.0im, -1.0 + 1.0im, 1.0im)
+        @test FiniteElementMethod._admittance(complex(eps_r), mu_r, ω)^2 ≈ eps_r / mu_r
+    end
+end
+
+@testset "a facet cannot be both PEC and absorbing" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    addfacetset!(grid, "top_alias", x -> x[3] ≈ 2.0)
+    for name in ("top", "top_alias")
+        @test_throws "share facets" MaxwellModel(grid; pec = [name], absorbing = ["top"], eps0 = 1.0, mu0 = 1.0)
+    end
+end
+
+@testset "a sweep flattens its frequencies and records the operator only with fields" begin
+    model = wr90(5.0, 10.0)
+    sweep = solve_sweep(model, [F10 1.1F10])
+    @test sweep.omegas == [F10, 1.1F10]
+    @test sweep.S == solve_sweep(model, [F10, 1.1F10]).S
+    @test sweep.operator === nothing
+    @test solve_sweep(model, Float64[]).operator === nothing
+    @test solve_sweep(model, [F10]; fields = true).operator == model.terms
+end
+
+@testset "the tangential mass of a thin tetrahedron does not cancel" begin
+    function diagonal(h)
+        nodes = Node.([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, h)])
+        grid = Grid([Tetrahedron((1, 2, 3, 4))], nodes)
+        addfacetset!(grid, "base", x -> x[3] == 0)
+        return diag(FiniteElementMethod.tangential_mass(MaxwellModel(grid), ["base"]))
+    end
+    @test count(>(0.1), diagonal(1.0)) == 3
+    @test diagonal(1.0e-10) ≈ diagonal(1.0)
+end
+
+@testset "a port direction must be finite and nonzero" begin
+    for a_direction in ((0, 0, 0), (Inf, 0, 0), (NaN, 0, 0))
+        @test_throws "a_direction of port \"bottom\" must be finite and nonzero" wr90(5.0, 10.0; a_direction)
+    end
+end

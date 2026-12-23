@@ -34,7 +34,7 @@ that is a function of `ω`, so a frequency sweep only recombines nonzero values 
 
 Rectangular-waveguide ports and first-order absorbing boundaries are model keywords. A [`WavePort`](@ref)
 on a planar boundary facet set launches and absorbs the TE10 mode of the rectangle it spans; `a_direction`
-names the broad wall. Facet sets in `absorbing` get the first-order Silver-Müller condition
+names the broad wall. Wave port and absorbing facet sets must lie on the exterior boundary. Facet sets in `absorbing` get the first-order Silver-Müller condition
 `n × (μr⁻¹ ∇ × E) = -i k0 sqrt(εc/μr) n × (n × E)` (`εc = εr - iσ/(ωε0)` of the adjacent material), exact for a plane wave at normal incidence (a TE10 wave
 reflects `Γ = (β - k0)/(β + k0)` from it). [`solve_sweep`](@ref) returns the scattering matrix at each
 angular frequency; it keeps one operator matrix and one factorisation pattern, and solves every port's
@@ -59,15 +59,16 @@ individual incident or outgoing power, and `S` is not power conserving.
 
 A wave port is a single-mode TE10 termination: its admittance acts on the TE10 amplitude of the trace only (a rank-one
 term that couples all the dofs of the port face), and the evanescent higher modes see the natural (magnetic-wall)
-boundary at the port plane, so they are reflected, not absorbed, and a lossless single-mode structure conserves
-power. Keep about one decay length `1 / sqrt(kc² - k²)` of the first evanescent mode (`kc = 2π/a` for TE20, `π/b` for
-TE01) of uniform lead between a discontinuity and the port, otherwise `S` depends on the lead length. Wave ports need positive frequencies; a
-zero or negative `ω` is rejected, since a real system has `S(-ω) = conj(S(ω))`.
+boundary at the port plane, so they are reflected, not absorbed, and a lossless single-mode structure with no
+`absorbing` boundary conserves power. Keep about one decay length `1 / sqrt(kc² - k²)` of the first evanescent mode
+(`kc = 2π/a` for TE20, `π/b` for TE01) of uniform lead between a discontinuity and the port, otherwise `S` depends on the
+lead length. Wave ports need positive frequencies; a zero or negative `ω` is rejected, since a real system has
+`S(-ω) = conj(S(ω))`.
 
 A port must lie in an ordinary passive material: a complex `eps_r`, a nonzero conductivity, a non-positive `eps_r`
 or a non-positive `mu_r` at a port is rejected, because the power-wave normalisation above holds for a real wave
 impedance and the outward power of the TE10 mode is `Re(β/μr) > 0` only for positive `μr` and `εr`. Put loss behind the port, not in its face, and a
-facet cannot belong to two ports or to both a port and an `absorbing` set.
+facet cannot belong to two ports, to both a port and an `absorbing` set, or to both `pec` and an `absorbing` set.
 
 ## Lumped ports
 
@@ -77,8 +78,8 @@ current `I/w` along `direction`; its voltage is the sheet average of the line in
 `V = (1/w) ∮ E⋅l̂ dS`. Every port is loaded by its reference impedance `Z0`, which adds
 `iωμ0 L/(w² Z0) g gᵀ` (`gᵢ = ∮ l̂⋅Nᵢ dS`) to the operator, and the driven port adds a 1 A current source in
 parallel, so `Sᵢⱼ = 2Vᵢ/sqrt(Z0ᵢZ0ⱼ) - δᵢⱼ`. Because the load, the source and the voltage use the same `g`,
-these circuit identities hold exactly for the discrete system. A lossless structure gives a unitary `S` when
-every port is a lumped port or a propagating wave port.
+these circuit identities hold exactly for the discrete system. A lossless structure with no `absorbing` boundary
+gives a unitary `S` when every port is a lumped port or a propagating wave port.
 `Z0` must be finite and positive. Sweeps, [`FiniteElementMethod.port_excitations`](@ref) and
 [`FiniteElementMethod.s_parameters`](@ref) need finite positive frequencies for every port: `εr = ε' - iε''` with
 `ε'' ≥ 0` describes a passive material for `ω > 0` only, and a real system has `S(-ω) = conj(S(ω))`.
@@ -183,7 +184,10 @@ derivatives of the discrete S-parameters, by the discrete adjoint: the system ma
 so the adjoint field of port `i` is the forward field with port `i` driven, and the sensitivities cost no
 linear solve beyond the sweep, only one sparse product per parameter and frequency. A parameter set may
 touch an absorbing boundary (its `sqrt(εc/μr)` is differentiated) but not a wave port, whose mode is taken
-in fixed material.
+in fixed material. A sweep passed back to `s_parameter_sensitivities` must come from the same model with an
+unchanged operator, including any data its coefficient functions capture. The absorbing boundary's `sqrt(εc/μr)`
+has no derivative at `εc = 0`, which is an `ArgumentError` for `:eps_r`, `:eps_r_imag` and `:sigma`; on its branch
+cut (`εc/μr < 0`, lossless) the derivative is that of the lossy side.
 
 ```julia
 grid = generate_grid(Tetrahedron, (12, 6, 15), Vec(0.0, 0.0, 0.0), Vec(22.86, 10.16, 30.0))
