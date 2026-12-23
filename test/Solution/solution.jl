@@ -1,7 +1,8 @@
 using FiniteElementMethod, Ferrite, SciMLBase, Symbolics, Test
+using ForwardDiff: ForwardDiff
 using OrdinaryDiffEqBDF: DFBDF
 using ModelingToolkit: PDESystem, @named, t_nounits
-using FiniteElementMethod: FEMMetadata, piece_nodes, normal_flux, write_vtk
+using FiniteElementMethod: FEMMetadata, FieldInfo, piece_nodes, normal_flux, write_vtk
 
 include(joinpath(@__DIR__, "..", "shared", "heat.jl"))
 include(joinpath(@__DIR__, "..", "shared", "references.jl"))
@@ -686,6 +687,41 @@ end
             for k in 2:length(slopes)
                 @test all(isapprox.(G[k, :], scale * slopes[k]; rtol = 1.0e-12))
             end
+        end
+    end
+end
+
+@testset "Wrapped node values are those of the basis sum, bit for bit" begin
+    # One field on the whole grid, or on its first half, which leaves nodes without the field.
+    function handler(grid, ip, part)
+        dh = DofHandler(grid)
+        sdh = SubDofHandler(dh, Set(1:(part ? getncells(grid) ÷ 2 : getncells(grid))))
+        add!(sdh, :u, ip)
+        close!(dh)
+        return dh
+    end
+    # Special values go to every dof in turn, including those that sit at no node.
+    function states(T, n)
+        ramp = T.(sin.(1:n))
+        with(i, v) = (U = copy(ramp); U[i] = v; U)
+        special = [with(i, v) for i in 1:n for v in (T(NaN), T(Inf), -zero(T))]
+        return [ramp, fill(-zero(T), n), fill(T(NaN), n), special...]
+    end
+    @variables t x y u(..)
+    triangles, quadratic = square_grid(2), generate_grid(QuadraticTriangle, (2, 2))
+    duals = (ForwardDiff.Dual(1.0, NaN), ForwardDiff.Dual(1.0, Inf), ForwardDiff.Dual(-0.0, -0.0), ForwardDiff.Dual(NaN, 1.0))
+    for (grid, ip, nodal) in ((triangles, P1, true), (triangles, P2, true), (quadratic, P2, true), (quadratic, P1, false)), part in (false, true)
+        dh = handler(grid, ip, part)
+        field = FieldInfo(u(t, x, y), :u, nothing, ip)
+        md = FEMMetadata((; dh), t, [x, y], [field], Dict{Any, String}(), nothing)
+        @test (FiniteElementMethod._node_dofs(md, field) !== nothing) == nodal
+        n = ndofs(dh)
+        dual = [fill(zero(first(duals)), n) for _ in duals]
+        foreach((U, v) -> U[2] = v, dual, duals)
+        for saved in (states(Float64, n), states(Float32, n), states(ComplexF64, n), dual)
+            wrapped = only(values(first(FiniteElementMethod._wrap_parts(nothing, md, saved))))
+            @test eltype(wrapped) == eltype(first(saved))
+            @test isequal(wrapped, _stack_rows([evaluate_at_grid_nodes(dh, U, :u) for U in saved]))
         end
     end
 end
