@@ -254,10 +254,14 @@ function _wave_port_dofs(port, dh)
     return sort!(collect(dofs))
 end
 
-# β = sqrt(k² - kc²) on the branch Im β ≤ 0, so that the outgoing exp(-iβζ) decays below cutoff.
+# β² = k² - kc², and β is the continuation of its values on the real ω axis: sqrt(β²) where Re β² ≥ 0 (propagating),
+# -i sqrt(-β²) where Re β² < 0 (evanescent, so that the outgoing exp(-iβζ) decays). With exp(+iωt) that is Im β ≤ 0 in
+# the whole causal half-plane Im ω ≤ 0, and the only branch cut is Re β² = 0 in Im ω > 0. A non-real ω with Re ω < 0
+# takes the reflected root, so that β(-conj(ω)) = -conj(β(ω)) where propagating; real ω keeps β(-ω) = β(ω).
 function _propagation_constant(data::WavePortData, mu0eps0, ω)
-    β = sqrt(complex(ω^2 * mu0eps0 * data.eps_r * data.mu_r - data.kc^2))
-    return imag(β) > 0 ? -β : β
+    β² = complex(ω^2 * mu0eps0 * data.eps_r * data.mu_r - data.kc^2)
+    real(β²) < 0 && return -im * sqrt(-β²)
+    return !isreal(ω) && real(ω) < 0 ? -sqrt(β²) : sqrt(β²)
 end
 
 """
@@ -284,12 +288,16 @@ end
 # on the operator and +2(iβ/μr) L E0 p on the load. Only the TE10 amplitude sees the port: the rest of the trace, which
 # is evanescent, has the natural boundary condition and absorbs no power.
 function _port_term(data::WavePortData, mu0eps0, L)
-    return MaxwellTerm(data.coupling, ω -> im * _propagation_constant(data, mu0eps0, _nonnegative_frequency(ω)) * L / data.mu_r)
+    return MaxwellTerm(data.coupling, ω -> im * _propagation_constant(data, mu0eps0, _operator_frequency(ω)) * L / data.mu_r)
 end
-# β depends on ω², so it is the outgoing condition for ω ≥ 0 only; the operator is finite at ω = 0 (the S-parameter
-# normalisation is not, and the sweeps reject it).
-function _nonnegative_frequency(ω)
-    ω = _real_frequency(ω)
+# On the real axis β depends on ω², so it is the outgoing condition for ω ≥ 0 only; the operator is finite at ω = 0 (the
+# S-parameter normalisation is not, and the sweeps reject it). A non-real ω has the branch of _propagation_constant.
+function _operator_frequency(ω)
+    if !isreal(ω)
+        isfinite(ω) || throw(ArgumentError(lazy"wave ports need a finite frequency, got ω = $ω"))
+        return ω
+    end
+    ω = real(ω)
     ω >= 0 || throw(ArgumentError(lazy"wave ports are not defined for negative frequencies (ω = $ω): their propagation constant depends on ω² and is the outgoing condition for ω ≥ 0 only"))
     return ω
 end

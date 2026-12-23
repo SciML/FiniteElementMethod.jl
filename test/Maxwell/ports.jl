@@ -459,8 +459,46 @@ end
     model = wr90(5.0, 10.0)
     @test maxwell_operator(model, F10 + 0.0im) == maxwell_operator(model, F10)
     @test solve_sweep(model, [F10 + 0.0im]).S == solve_sweep(model, [F10]).S
-    @test_throws "need a real frequency" maxwell_operator(model, F10 + 1.0im)
+    @test maxwell_operator(model, 1000.0 + 0.0im) == maxwell_operator(model, 1000.0)
+    @test all(isfinite, nonzeros(maxwell_operator(model, 2.0 + 0.3im)))
     @test_throws "need a real frequency" solve_sweep(model, [F10 + 1.0im])
+end
+
+@testset "the outgoing branch of a wave port at complex frequencies" begin
+    grid = generate_grid(Tetrahedron, (2, 1, 2), Vec(0.0, 0.0, 0.0), Vec(2.0, 1.0, 2.0))
+    ports = [WavePort("bottom"; a_direction = (1, 0, 0))]
+    walls = ["left", "right", "front", "back"]
+    build(; kwargs...) = MaxwellModel(grid; pec = walls, eps0 = 1.0, mu0 = 1.0, kwargs...)
+    model, bare = build(; ports), build()
+    ωc = model.ports[1].kc  # π / 2, since c = 1
+    # The port coefficient is iβ, and the volume operator has the same values on the wider pattern of the port.
+    β(ω) = model.terms[end].coefficient(complex(ω)) / im
+    A(ω) = maxwell_operator(model, ω)
+    port(ω) = A(ω) - maxwell_operator(bare, ω)
+
+    propagating(ω) = sqrt(complex(ω^2 - ωc^2))
+    evanescent(ω) = -im * sqrt(complex(ωc^2 - ω^2))
+    for ω in (0.5 + 0.3im, 0.5 - 0.3im, 0.3im, -0.3im)
+        @test β(ω) ≈ evanescent(ω) && imag(β(ω)) < 0
+    end
+    for ω in (3.0 + 0.3im, 3.0 - 0.3im)
+        @test β(ω) ≈ propagating(ω) && real(β(ω)) > 0 && sign(imag(β(ω))) == sign(imag(ω))
+    end
+    @test port(3.0 + 0.3im) ≈ im * propagating(3.0 + 0.3im) .* model.ports[1].coupling
+    @test port(0.5 + 0.3im) ≈ im * evanescent(0.5 + 0.3im) .* model.ports[1].coupling
+    # Continuous across the real axis, above and below cutoff.
+    for ω in (0.5ωc, 1.5ωc), δ in (1.0e-9im, -1.0e-9im)
+        @test A(ω + δ) ≈ A(ω) rtol = 1.0e-7
+    end
+    # A real system: A(-conj(ω)) = conj(A(ω)).
+    for ω in (0.5 + 0.3im, 3.0 + 0.3im, 3.0 - 0.3im)
+        @test A(-conj(ω)) ≈ conj(A(ω))
+    end
+    @test A(big(3.0) + big(0.3)im) ≈ A(3.0 + 0.3im)
+    @test A(3 + 1im) == A(3.0 + 1.0im)
+    for ω in (complex(2.0, NaN), complex(Inf, 1.0))
+        @test_throws "finite frequency" A(ω)
+    end
 end
 
 @testset "the cutoff guard allows for the roundoff of cutoff_frequency" begin

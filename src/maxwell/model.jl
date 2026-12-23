@@ -286,6 +286,14 @@ end
 The system matrix `A(ω)` of [`MaxwellModel`](@ref), without the PEC constraints, as a new
 `SparseMatrixCSC{ComplexF64}` on the pattern of `model.blocks`. The volume operator is complex symmetric.
 Additional terms preserve symmetry when their blocks are symmetric.
+
+`ω` may be any finite complex number, also with wave ports; a real `ω` (including one with a zero imaginary part) must
+then be non-negative. With the `exp(+iωt)` convention, the TE10 propagation constant `β` of a port is continued from the
+real axis: `β = sqrt(β²)` where `Re β² ≥ 0` and `β = -i sqrt(-β²)` where `Re β² < 0`, with `β² = k² - kc²`. In the causal
+half-plane `Im ω < 0` this is the root with `Im β < 0`, the wave that decays away from the port. In `Im ω > 0` it is the
+analytic continuation from the real axis, on which a propagating mode grows away from the port (a leaky mode); the
+branch cut is the curve `Re β² = 0` there. For non-real `ω` with `Re ω < 0` the root is such that
+`A(-conj(ω)) = conj(A(ω))` for the port term. The sweeps, port excitations and S-parameters take real frequencies only.
 """
 function maxwell_operator(model::MaxwellModel, ω::Number)
     pattern = model.blocks.curlcurl
