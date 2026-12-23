@@ -14,7 +14,8 @@ non-positive `eps_r` or `mu_r` (a negative-index or double-negative filling, who
 `a_direction` is a vector along the broad wall (the side of length `a`); the mode is
 `e = ê sin(π ξ / a)`, with `ξ` the distance from the edge of the rectangle along `a_direction` and `ê` the
 in-plane unit vector perpendicular to it. By default `ê` is `n × â` with its sign chosen so that its largest
-Cartesian component is positive, which gives both ends of a straight guide the same polarisation; pass
+Cartesian component (the first of them, where several tie up to roundoff) is positive, which gives both ends of a
+straight guide the same polarisation; pass
 `e_direction` to fix it explicitly. `deembed` moves the reference plane of the port a distance (in mesh units)
 from the port face into the device.
 
@@ -90,10 +91,11 @@ function _tangential_mass(dh, pattern, names, weight)
             dS = Ferrite.getdetJdV(fv, q)
             for i in 1:n, j in 1:n
                 Ni, Nj = Ferrite.shape_value(fv, q, i), Ferrite.shape_value(fv, q, j)
+                # Not Ni⋅Nj - (nq⋅Ni)(nq⋅Nj), which cancels where the normal parts dwarf the traces (thin cells).
                 Be[i, j] += dot(cross(nq, Ni), cross(nq, Nj)) * dS
             end
         end
-        Ferrite.assemble!(asm, Ferrite.celldofs(fc), weight(Ferrite.cellid(fc)) .* Be)
+        Ferrite.assemble!(asm, Ferrite.celldofs(fc), Be .*= weight(Ferrite.cellid(fc)))
     end
     return block
 end
@@ -116,10 +118,10 @@ end
 # side. A loss -iε'' in εc, -iμ'' in μr (their signs flip with ω) moves εc / μr off the axis by
 # -i sign(ω) (ε'' μr - εc μ'') / μr², whose sign is -sign(ω) sign(μr) when εc and μr have opposite signs. So
 # y = -i sign(ω) sign(μr) sqrt(|εc / μr|) there, which makes the exterior field decay, the term continuous in the loss
-# and A(-ω) = conj(A(ω)).
+# and A(-ω) = conj(A(ω)). A complex ω takes the sign of its real part, so that y stays a square root of εc / μr.
 function _admittance(εc, μr, ω)
     z = εc / μr
-    return imag(z) == 0 && real(z) < 0 ? -im * sign(ω) * sign(real(μr)) * sqrt(-real(z)) : sqrt(z)
+    return imag(z) == 0 && real(z) < 0 ? -im * (real(ω) < 0 ? -1 : 1) * sign(real(μr)) * sqrt(-real(z)) : sqrt(z)
 end
 
 # First-order absorbing boundary n × (μr⁻¹ ∇ × E) = -i k0 ηr⁻¹ n × (n × E), with ηr⁻¹ = sqrt(εc / μr) and
@@ -138,12 +140,16 @@ end
 
 function _port_frame(port, normal)
     a_dir = port.a_direction
+    isfinite(norm(a_dir)) && !iszero(norm(a_dir)) ||
+        throw(ArgumentError(lazy"a_direction of port $(repr(port.facetset)) must be finite and nonzero, got $a_dir"))
     abs(dot(a_dir, normal)) <= 1.0e-8 * norm(a_dir) ||
         throw(ArgumentError("a_direction of port $(repr(port.facetset)) is not in the port plane"))
     â = a_dir / norm(a_dir)
     if port.e_direction === nothing
         ê = cross(normal, â)
-        ê = ê[argmax(abs.(Tuple(ê)))] < 0 ? -ê : ê
+        # The two ends have opposite normals, computed with their own roundoff, which must not pick among tied components.
+        largest = maximum(abs, Tuple(ê))
+        ê = ê[findfirst(c -> abs(c) >= (1 - 1.0e-6) * largest, Tuple(ê))] < 0 ? -ê : ê
     else
         ê = port.e_direction / norm(port.e_direction)
         abs(dot(ê, normal)) + abs(dot(ê, â)) <= 1.0e-8 ||
@@ -189,7 +195,7 @@ function _wave_port(port::WavePort, dh, pattern, cell_materials, length_scale, c
     iszero(imag(material.eps_r)) ||
         throw(ArgumentError("port $(repr(port.facetset)) is in a lossy material (complex eps_r); the S-parameter power normalisation of a wave port assumes a lossless one"))
     real(material.eps_r) > 0 && material.mu_r > 0 || throw(
-        ArgumentError("port $(repr(port.facetset)) is in a material with eps_r = $(material.eps_r) and mu_r = $(material.mu_r); a wave port needs a positive real permittivity and a positive permeability")
+        ArgumentError(lazy"port $(repr(port.facetset)) is in a material with eps_r = $(material.eps_r) and mu_r = $(material.mu_r); a wave port needs a positive real permittivity and a positive permeability")
     )
 
     e(x) = ê * sin(π * (dot(x, â) - ξ0) / a)
@@ -284,18 +290,24 @@ function _port_term(data::WavePortData, mu0eps0, L)
 end
 # β depends on ω², so it is the outgoing condition for ω ≥ 0 only; the operator is finite at ω = 0 (the S-parameter
 # normalisation is not, and the sweeps reject it).
-_nonnegative_frequency(ω) = ω >= 0 ? ω : throw(ArgumentError("wave ports are not defined for negative frequencies (ω = $ω): their propagation constant depends on ω² and is the outgoing condition for ω ≥ 0 only"))
+function _nonnegative_frequency(ω)
+    ω = _real_frequency(ω)
+    ω >= 0 || throw(ArgumentError(lazy"wave ports are not defined for negative frequencies (ω = $ω): their propagation constant depends on ω² and is the outgoing condition for ω ≥ 0 only"))
+    return ω
+end
+_real_frequency(ω) = iszero(imag(ω)) ? real(ω) : throw(ArgumentError(lazy"wave ports need a real frequency, got ω = $ω"))
 
-# The propagation constants of all ports at ω. At exact cutoff β = 0, the wave impedance ωμ/β is infinite and the
-# power-wave scale of the S-parameters is 0/0, so it is an error rather than a NaN matrix.
+# The propagation constants of all ports at ω. At cutoff β = 0, the wave impedance ωμ/β is infinite and the
+# power-wave scale of the S-parameters is 0/0, so it is an error rather than a NaN matrix. β² = k² - kc² cancels
+# there, so a β² within the roundoff of kc² is cutoff too.
 function _port_betas(model, ω)
     ω > 0 || throw(
         ArgumentError("ω = $ω is not supported for wave ports: the propagation constant and the S-parameter normalisation are defined for positive frequencies only, and a real system has S(-ω) = conj(S(ω))")
     )
     β = [_propagation_constant(data, model.mu0 * model.eps0, _frequency(ω)) for data in model.ports]
-    j = findfirst(iszero, β)
+    j = findfirst(j -> abs2(β[j]) <= 16 * eps() * model.ports[j].kc^2, eachindex(β))
     j === nothing || throw(
-        ArgumentError("ω = $ω is exactly the TE10 cutoff of wave port $j, where its wave impedance is infinite and its S-parameters are undefined; use a nearby frequency")
+        ArgumentError(lazy"ω = $ω is at the TE10 cutoff of wave port $j to roundoff, where its wave impedance is infinite and its S-parameters are undefined; use a nearby frequency")
     )
     return β
 end
@@ -319,8 +331,9 @@ end
     s_parameters(model::MaxwellModel, ω, U)
 
 The scattering matrix from the solutions `U[:, j]` with port `j` driven by [`port_excitations`](@ref):
-`Sᵢⱼ = (pᵢᵀ uⱼ / Pᵢ - δᵢⱼ) sqrt(Pᵢ Zⱼ / (Pⱼ Zᵢ)) exp(iβᵢdᵢ + iβⱼdⱼ)`, with `Pᵢ = ∮ e⋅e dS`, the TE10 wave
-impedance `Zᵢ = ωμ0μr / βᵢ` and the de-embedding distances `dᵢ`. At exactly a port's cutoff `βᵢ = 0`, `Zᵢ` is
+`Sᵢⱼ = (pᵢᵀ uⱼ / Pᵢ - δᵢⱼ) sqrt(Pᵢ Zⱼ / (Pⱼ Zᵢ)) exp(iβᵢdᵢ + iβⱼdⱼ)`, with `Pᵢ` the discrete TE10 trace norm
+`pᵢᵀ Bᵢ⁻¹ pᵢ` over the free port dofs (`model.ports[i].norm`), the TE10 wave
+impedance `Zᵢ = ωμ0μr / βᵢ` and the de-embedding distances `dᵢ`. At a port's cutoff (`βᵢ = 0` to roundoff), `Zᵢ` is
 infinite and the S-parameters are undefined, so this throws an `ArgumentError`. The wave coefficients are power
 waves for propagating ports only; below cutoff they are generalized traveling-wave coefficients (see [`WavePort`](@ref)).
 """

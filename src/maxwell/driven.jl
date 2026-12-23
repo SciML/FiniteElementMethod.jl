@@ -47,6 +47,16 @@ function maxwell_rhs(model::MaxwellModel, ω::Number, J)
     return b
 end
 
+# Eliminate the homogeneous PEC constraints from `A` and the load `b` (empty to leave the load to the caller). Ferrite's
+# diagonal for the constrained dofs is the mean absolute diagonal of `A`, which is zero when every diagonal entry is.
+function _apply_pec!(A, b, model)
+    Ferrite.apply!(A, b, model.ch, true)
+    for d in model.ch.prescribed_dofs
+        iszero(A[d, d]) && (A[d, d] = 1)
+    end
+    return A
+end
+
 """
     driven_problem(model::MaxwellModel, ω, J)
 
@@ -61,10 +71,7 @@ function driven_problem(model::MaxwellModel, ω::Real, J)
     ω = _frequency(ω)
     A = maxwell_operator(model, ω)
     b = maxwell_rhs(model, ω, J)
-    Ferrite.apply!(A, b, model.ch)
-    for d in setdiff(axes(A, 1), Ferrite.free_dofs(model.ch))
-        iszero(A[d, d]) && (A[d, d] = 1)
-    end
+    _apply_pec!(A, b, model)
     return SciMLBase.LinearProblem(A, b)
 end
 
