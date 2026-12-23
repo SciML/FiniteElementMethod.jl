@@ -99,6 +99,24 @@ model = MaxwellModel(
 abs(only(solve_sweep(model, [2π * 10.0e9]).S))  # |S11| ≈ 0.004, against 0.1396 for the first-order ABC
 ```
 
+## Resonant modes
+
+[`maxwell_eigenmodes`](@ref) finds the modes nearest a target frequency by shift-invert Arnoldi, with the
+PEC dofs eliminated and the `ω = 0` gradient null space of the edge elements projected out, so any target
+works, including one below the lowest mode. It needs `using KrylovKit`. Models with wave ports or absorbing
+boundaries are rejected. A lossy material gives complex
+`ω`; the quality factor is `Q = Re(ω) / (2 Im(ω))`. Only ordinary passive materials are supported: `real(εr)` and `μr` must be positive (the gradient projection needs a definite mass form), otherwise an `ArgumentError` names the cell set. An air-filled 100 × 50 × 75 mm box has its TE101 mode
+at 2.498 GHz:
+
+```julia
+using FiniteElementMethod, Ferrite, KrylovKit
+grid = generate_grid(Tetrahedron, (12, 6, 9), Vec(0.0, 0.0, 0.0), Vec(100.0, 50.0, 75.0))
+model = MaxwellModel(grid; pec = ["left", "right", "bottom", "top", "front", "back"], length_scale = 1.0e-3)
+modes = maxwell_eigenmodes(model; nev = 4, target_frequency = 2.0e9)
+modes.frequency, modes.Q                          # Hz; Q is Inf without loss
+field_values(modes.modes[1], [Vec(50.0, 25.0, 37.5)]).E
+```
+
 ```@docs
 MaxwellModel
 MaxwellMaterial
@@ -109,6 +127,7 @@ driven_problem
 solve_driven
 MaxwellSolution
 field_values
+maxwell_eigenmodes
 FiniteElementMethod.maxwell_rhs
 FiniteElementMethod.add_term!
 WavePort
