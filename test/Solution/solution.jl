@@ -726,6 +726,72 @@ end
     end
 end
 
+# A triangle that keeps its node numbers in a field of its own, as `get_node_ids` allows. With more than three
+# the cell has more nodes than its geometry.
+struct IdTriangle{N} <: Ferrite.AbstractCell{RefTriangle}
+    ids::NTuple{N, Int}
+end
+Ferrite.get_node_ids(cell::IdTriangle) = cell.ids
+Ferrite.geometric_interpolation(::Type{<:IdTriangle}) = P1
+
+# The wrapped values of field `name`, or the error, next to those of `evaluate_at_grid_nodes`.
+function wrapped_and_evaluated(grid, ip, states; name = :u)
+    @variables t x y u(..)
+    dh = DofHandler(grid)
+    add!(dh, :u, ip)
+    close!(dh)
+    md = FEMMetadata((; dh), t, [x, y], [FieldInfo(u(t, x, y), name, nothing, ip)], Dict{Any, String}(), nothing)
+    attempt(f) = try
+        f()
+    catch err
+        typeof(err), sprint(showerror, err)
+    end
+    saved = states(ndofs(dh))
+    wrapped = attempt(() -> only(values(first(FiniteElementMethod._wrap_parts(nothing, md, saved)))))
+    return wrapped, attempt(() -> _stack_rows([evaluate_at_grid_nodes(dh, U, name) for U in saved]))
+end
+
+@testset "Wrapping falls back to Ferrite where dofs cannot be read" begin
+    # One triangle with P2: dofs 1:3 are at the vertices, 4:6 on the edges.
+    one = generate_grid(Triangle, (1, 1))
+    triangle = Grid([first(getcells(one))], getnodes(one))
+    # States of the wrong length, as `save_idxs` saves them.
+    for len in (0, 3, 5)
+        wrapped, evaluated = wrapped_and_evaluated(triangle, P2, n -> [collect(1.0:len)])
+        @test first(evaluated) === BoundsError
+        @test first(wrapped) === BoundsError
+    end
+    wrapped, evaluated = wrapped_and_evaluated(triangle, P2, n -> [collect(1.0:(n + 2))])
+    @test isequal(wrapped, evaluated)
+    # An abstract element type.
+    wrapped, evaluated = wrapped_and_evaluated(triangle, P2, n -> [Union{Missing, Float64}[1:(n - 1); missing]])
+    @test isequal(wrapped, evaluated)
+
+    wrapped, evaluated = wrapped_and_evaluated(triangle, P1, n -> [ones(n)]; name = :v)
+    @test wrapped == evaluated
+    @test occursin("Field v not found", last(wrapped))
+
+    cells = [IdTriangle(c.nodes) for c in getcells(square_grid(2))]
+    custom = Grid(cells, getnodes(square_grid(2)))
+    for ip in (P1, P2)
+        wrapped, evaluated = wrapped_and_evaluated(custom, ip, n -> [collect(1.0:n)])
+        @test wrapped isa Matrix
+        @test isequal(wrapped, evaluated)
+    end
+    extra = Grid([IdTriangle((1, 2, 3, 4))], [Node(Vec(a, b)) for (a, b) in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0))])
+    wrapped, evaluated = wrapped_and_evaluated(extra, P1, n -> [ones(n)])
+    @test first(evaluated) === AssertionError
+    @test first(wrapped) === AssertionError
+
+    # Triangles in space, and a discontinuous basis, where the last cell of a node gives its value.
+    surface = Grid(getcells(square_grid(2)), [Node(Vec(n.x[1], n.x[2], n.x[1] * n.x[2])) for n in getnodes(square_grid(2))])
+    for (grid, ip) in ((surface, P2), (square_grid(2), DiscontinuousLagrange{RefTriangle, 1}()), (square_grid(2), DiscontinuousLagrange{RefTriangle, 0}()))
+        wrapped, evaluated = wrapped_and_evaluated(grid, ip, n -> [collect(1.0:n), fill(-0.0, n)])
+        @test wrapped isa Matrix
+        @test isequal(wrapped, evaluated)
+    end
+end
+
 @testset "The solution precompile workload runs" begin
     @test FiniteElementMethod.workload_solution() === nothing
 end

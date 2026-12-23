@@ -141,17 +141,20 @@ _vertex_coordinates(md, d) = [Ferrite.get_node_coordinate(n)[d] for n in Ferrite
 _time_last(md::FEMMetadata, f::FieldInfo) =
     md.time !== nothing && isequal(last(SymbolicUtils.arguments(Symbolics.unwrap(f.dv))), Symbolics.unwrap(md.time))
 
-# The dof that holds the value of field `f` at each grid node, 0 where the field is absent, or `nothing` when the
-# basis of `f` is not nodal at the nodes of the cells, so that a node value is a combination of dofs.
+# The dof that holds the value of field `f` at each grid node, 0 where the field is absent, or `nothing` where a
+# node value is not one dof (the basis is not nodal at the nodes of the cells) or `evaluate_at_grid_nodes` has to
+# report the problem: a handler that does not hold the field, a cell with a different number of nodes.
 function _node_dofs(md::FEMMetadata, f::FieldInfo)
     dh = _dh(md)
+    dh isa Ferrite.DofHandler || return nothing
+    any(sdh -> f.name in sdh.field_names, dh.subdofhandlers) || return nothing
     dofs = zeros(Int, Ferrite.getnnodes(_grid(md)))
     for sdh in dh.subdofhandlers
         i = findfirst(==(f.name), sdh.field_names)
         i === nothing && continue
         basis = _nodal_basis(sdh.field_interpolations[i], Ferrite.geometric_interpolation(Ferrite.getcelltype(sdh)))
         basis === nothing && return nothing
-        _node_dofs!(dofs, dh, sdh, Ferrite.dof_range(sdh, f.name), basis)
+        _node_dofs!(dofs, dh, sdh, Ferrite.dof_range(sdh, f.name), basis) || return nothing
     end
     return dofs
 end
@@ -172,19 +175,23 @@ function _node_dofs!(dofs, dh, sdh, range, basis)
     cell_dofs = view(all_dofs, range)
     for c in sdh.cellset
         Ferrite.celldofs!(all_dofs, dh, c)
-        for (q, node) in enumerate(Ferrite.getcells(dh.grid, c).nodes)
+        nodes = Ferrite.get_node_ids(Ferrite.getcells(dh.grid, c))
+        length(nodes) == length(basis) || return false
+        for (q, node) in enumerate(nodes)
             dofs[node] = cell_dofs[basis[q]]
         end
     end
-    return dofs
+    return true
 end
-# Whether no value or partial in `U` is `NaN` or `Inf`: the basis sum spreads those to the other nodes of a cell
-# (`0 * NaN` is `NaN`), which reading dofs would not.
-_all_finite(U) = iszero(sum(u -> 0.0 * u, U))
+# Whether reading the dofs of `U` gives what the basis sum gives. A vector that is not one entry per dof (saved with
+# `save_idxs`) is left to Ferrite, as is an abstract element type, and so is a `NaN` or `Inf` in a value or partial:
+# the sum spreads it to the other nodes of a cell (`0 * NaN` is `NaN`).
+_readable(dh, U) = axes(U, 1) == Base.OneTo(Ferrite.ndofs(dh)) && isconcretetype(eltype(U)) &&
+    iszero(sum(u -> 0.0 * u, U))
 # Adding `zero` turns `-0.0` into `0.0`, as the basis sum does.
 function _read_nodes!(out, U, dofs)
     z = zero(eltype(U))
-    absent = convert(eltype(U), NaN) * z
+    absent = eltype(U)(NaN) * z
     for (n, d) in enumerate(dofs)
         out[n] = d == 0 ? absent : U[d] + z
     end
@@ -200,7 +207,7 @@ function _wrap_parts(sol, md::FEMMetadata, states)
         dofs = _node_dofs(md, f)
         for (k, U) in enumerate(states)
             full = _full(md, U)
-            if dofs === nothing || !_all_finite(full)
+            if dofs === nothing || !_readable(_dh(md), full)
                 out[k, :] .= Ferrite.evaluate_at_grid_nodes(_dh(md), full, f.name)
             else
                 _read_nodes!(view(out, k, :), full, dofs)
