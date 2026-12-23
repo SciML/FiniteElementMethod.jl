@@ -375,7 +375,7 @@ end
 const MIN_MODE_SUM = 1.0e-5
 
 # Time factors, and the largest entry of a stored vector, are used only between these sizes: their products then
-# neither overflow nor underflow.
+# neither overflow nor underflow. A zero is outside them, since it may be an underflow.
 const STORABLE_SIZES = (1.0e-100, 1.0e100)
 _storable(x) = STORABLE_SIZES[1] <= abs(x) <= STORABLE_SIZES[2]
 
@@ -435,9 +435,9 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
         gs = compile_tuple(first.(modes), (wf.analysis.slots.T, wf.analysis.slots.P))
         function (out, t)
             factors = gs(t, pvals)
-            # With a factor out of the storable range (NaN and Inf included), or cancelling terms, the stored vectors
-            # are less accurate than full assembly, so such a time is assembled in full.
-            separated = storable && all(g -> iszero(g) || _storable(g), factors)
+            # With a factor out of the storable range (zero, NaN and Inf included), or cancelling terms, the stored
+            # vectors are less accurate than full assembly, so such a time is assembled in full.
+            separated = storable && all(_storable, factors)
             if separated
                 isempty(unseparated) ? fill!(out, 0) :
                     assemble_sources!(out, _fresh_values(ctx), unseparated, pvals, t)

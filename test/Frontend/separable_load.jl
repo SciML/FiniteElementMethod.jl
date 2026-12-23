@@ -94,6 +94,14 @@ on(s) = ifelse(t > s, 1.0, 0.0)
         end
     end
 
+    @testset "a zero factor may be an underflow" begin
+        @parameters a b
+        prob = loaded(a * t / (b + t); ps = [a => 1.0e90, b => 1.0e150])
+        r = residual(prob, 1.0e-200)
+        @test !iszero(r)
+        @test r ≈ residual(loaded(κ; ps = [κ => 1.0e-260]), 0.0) rtol = 1.0e-12 atol = 0
+    end
+
     @testset "a large field does not hide cancellation in another" begin
         @variables v(..)
         U, V = u(t, x, y), v(t, x, y)
