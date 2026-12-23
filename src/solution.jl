@@ -82,23 +82,89 @@ function _handler(interp::FEMInterpolant, pts)
     return ph
 end
 
+# A bounding-volume tree keeps off-region queries from visiting every cell.
+# Nodes enclose the same padded cell boxes used by the point-location fallback.
+struct _PointBoxNode{B}
+    box::B
+    cells::UnitRange{Int}
+    left::Int
+    right::Int
+end
+
+function _build_point_boxes!(nodes, order, boxes, cells)
+    box = ntuple(length(first(boxes))) do d
+        lo = minimum(i -> boxes[order[i]][d][1], cells)
+        hi = maximum(i -> boxes[order[i]][d][2], cells)
+        (lo, hi)
+    end
+    if length(cells) <= 8
+        push!(nodes, _PointBoxNode(box, cells, 0, 0))
+    else
+        _, axis = findmax(map(b -> b[2] - b[1], box))
+        sort!(
+            view(order, cells); by = i -> begin
+                lo, hi = boxes[i][axis]
+                lo + (hi - lo) / 2
+            end
+        )
+        mid = (first(cells) + last(cells)) ÷ 2
+        left = _build_point_boxes!(nodes, order, boxes, first(cells):mid)
+        right = _build_point_boxes!(nodes, order, boxes, (mid + 1):last(cells))
+        push!(nodes, _PointBoxNode(box, cells, left, right))
+    end
+    return length(nodes)
+end
+
+function _point_box_index(boxes::AbstractVector{B}) where {B}
+    nodes = _PointBoxNode{B}[]
+    order = collect(eachindex(boxes))
+    _build_point_boxes!(nodes, order, boxes, 1:length(boxes))
+    return nodes, order
+end
+
+_in_point_box(box, p) = all(d -> box[d][1] <= p[d] <= box[d][2], eachindex(box))
+
+function _point_candidates!(candidates, nodes, order, boxes, p, i)
+    node = nodes[i]
+    _in_point_box(node.box, p) || return nothing
+    if node.left == 0
+        for k in node.cells
+            c = order[k]
+            _in_point_box(boxes[c], p) && push!(candidates, c)
+        end
+    else
+        _point_candidates!(candidates, nodes, order, boxes, p, node.left)
+        _point_candidates!(candidates, nodes, order, boxes, p, node.right)
+    end
+    return nothing
+end
+
 # Ferrite searches only the cells around the few nearest nodes, which misses points on graded
 # meshes, so every point it does not find is searched again among the cells whose bounding
 # box contains it.
-function _locate(grid, pts)
-    ph = Ferrite.PointEvalHandler(grid, pts; warn = false)
+function _locate(grid, pts; cellset = nothing)
+    ph = Ferrite.PointEvalHandler(grid, pts; cellset, warn = false)
     lost = findall(isnothing, ph.cells)
     isempty(lost) && return ph
-    boxes = map(1:Ferrite.getncells(grid)) do c
+    search_cells = cellset === nothing ? (1:Ferrite.getncells(grid)) : cellset
+    boxes = map(search_cells) do c
         xs = Ferrite.getcoordinates(grid, c)
-        ntuple(d -> extrema(x[d] for x in xs), length(first(xs)))
+        ntuple(length(first(xs))) do d
+            lo, hi = extrema(x[d] for x in xs)
+            slack = sqrt(eps()) * (hi - lo)
+            (lo - slack, hi + slack)
+        end
     end
+    isempty(boxes) && return ph
+    nodes, order = _point_box_index(boxes)
+    candidate_indices = Int[]
     for i in lost
         p = pts[i]
-        candidates = findall(boxes) do box
-            all(d -> (slack = sqrt(eps()) * (box[d][2] - box[d][1]); box[d][1] - slack <= p[d] <= box[d][2] + slack), eachindex(box))
-        end
-        isempty(candidates) && continue
+        empty!(candidate_indices)
+        _point_candidates!(candidate_indices, nodes, order, boxes, p, length(nodes))
+        isempty(candidate_indices) && continue
+        # Keep the same candidate order as the original cellset, including on ties.
+        candidates = search_cells[sort!(candidate_indices)]
         found = Ferrite.PointEvalHandler(
             grid, [p]; cellset = candidates, search_nneighbors = Ferrite.getnnodes(grid), warn = false
         )
@@ -592,6 +658,24 @@ function _located(A::FEMSolution, pts, outside)
     return ph
 end
 
+# On a region boundary the mesh-wide handler can pick a cell that does not carry this
+# field. Retry only those points on the field's own cells, without changing the shared
+# handler or the mesh-wide interpretation of `outside = :error`.
+function _field_handler(ph, md, pts, f)
+    dh = _dh(md)
+    missing_field = findall(c -> c !== nothing && _cell_range(dh, c, f.name) === nothing, ph.cells)
+    isempty(missing_field) && return ph
+    retry = _locate(ph.grid, pts[missing_field]; cellset = _field_cells(dh, f.name))
+    all(isnothing, retry.cells) && return ph
+    cells, local_coords = copy(ph.cells), copy(ph.local_coords)
+    for (j, i) in enumerate(missing_field)
+        retry.cells[j] === nothing && continue
+        cells[i] = retry.cells[j]
+        local_coords[i] = retry.local_coords[j]
+    end
+    return Ferrite.PointEvalHandler(ph.grid, cells, local_coords)
+end
+
 _trace_call(md, f::FieldInfo) = md.time === nothing ? "sol(Γ; dv = $(f.dv))" :
     _time_last(md, f) ? "sol(Γ, t; dv = $(f.dv))" : "sol(t, Γ; dv = $(f.dv))"
 
@@ -623,7 +707,7 @@ function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
         return isempty(tshape) ? only(rows) : _stack(A, f, rows)
     end
     pts, pshape = _points(md, xs)
-    ph = _located(A, pts, outside)
+    ph = _field_handler(_located(A, pts, outside), md, pts, f)
     out = Matrix{eltype(first(states))}(undef, length(states), length(pts))
     for (k, U) in enumerate(states)
         out[k, :] .= g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :

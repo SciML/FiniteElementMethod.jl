@@ -78,6 +78,8 @@ with these differences.
   - **Points outside the mesh return `NaN`** by default, which a non-convex mesh needs, since
     any resampling grid has points outside it. `sol(t, x, y; dv, outside = :error)` throws a
     `DomainError` instead.
+  - Point values and first derivatives of a region-restricted field use that region's side
+    of its boundary. Points elsewhere in the mesh still return `NaN` for that field.
   - **A time outside the saved span throws a `DomainError`**; the DAE interpolation is never
     extrapolated.
   - `sol(t, x, y; dv)` interpolates the dof vector in time and evaluates it at the points.
