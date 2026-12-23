@@ -8,6 +8,13 @@ function readme_code(readme = joinpath(@__DIR__, "..", "README.md"); block = 1)
     return blocks[block].captures[1]
 end
 
+# A fresh module to run README blocks in, with its own `include`. `Module` defines one itself from Julia 1.14.
+function readme_module(name)
+    mod = Module(name)
+    isdefined(mod, :include) || Core.eval(mod, :(include(path) = Base.include($mod, path)))
+    return mod
+end
+
 # Run a README block in a fresh module and return the bindings `names` (by default the heat showcase's
 # `sol`, `u`, `x`, `y`, `t` and pieces) as a named tuple. The bindings are read with invokelatest: they
 # are newer than the caller's world.
@@ -15,8 +22,7 @@ function run_readme(
         readme = joinpath(@__DIR__, "..", "README.md"); block = 1,
         names = (:sol, :u, :x, :y, :t, :Γ_in, :Γ_wall, :Γ_out)
     )
-    mod = Module(:ReadmeShowcase)
-    Core.eval(mod, :(include(path) = Base.include($mod, path)))
+    mod = readme_module(:ReadmeShowcase)
     Base.include_string(mod, readme_code(readme; block), readme)
     return NamedTuple{names}(map(name -> Base.invokelatest(getglobal, mod, name), names))
 end
