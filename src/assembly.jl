@@ -282,7 +282,7 @@ function _assemble_cells!(op, ctx, sdh, cvs, fvs, unique_cvs, unique_fvs, ranges
         if !isempty(groups) && Ferrite.cellid(cell) in ctx.facetcells
             for lf in 1:Ferrite.nfacets(cell)
                 fi = Ferrite.FacetIndex(Ferrite.cellid(cell), lf)
-                _facet_groups!(op, groups, counts, 1, fi, fvs, unique_fvs, xs, ranges, p, t)
+                _facet_groups!(op, groups, counts, 1, fi, fvs, unique_fvs, xs, ranges, p, t, false)
             end
         end
         _finish_cell!(op, Ferrite.celldofs(cell))
@@ -307,15 +307,17 @@ end
     return nothing
 end
 
-_facet_groups!(op, ::Tuple{}, counts, g, fi, fvs, unique_fvs, xs, ranges, p, t) = nothing
-function _facet_groups!(op, groups::Tuple, counts, g, fi, fvs, unique_fvs, xs, ranges, p, t)
+# `reinitialised`: whether an earlier piece containing this facet already reinitialised the facet values for it.
+_facet_groups!(op, ::Tuple{}, counts, g, fi, fvs, unique_fvs, xs, ranges, p, t, reinitialised) = nothing
+function _facet_groups!(op, groups::Tuple, counts, g, fi, fvs, unique_fvs, xs, ranges, p, t, reinitialised)
     set, kernels, _ = first(groups)
-    if fi in set
-        _reinit_all!(unique_fvs, xs, fi[2])
+    member = fi in set
+    if member
+        reinitialised || _reinit_all!(unique_fvs, xs, fi[2])
         counts[g] += 1
         _kernels!(op, kernels, fvs, xs, ranges, p, t)
     end
-    return _facet_groups!(op, Base.tail(groups), counts, g + 1, fi, fvs, unique_fvs, xs, ranges, p, t)
+    return _facet_groups!(op, Base.tail(groups), counts, g + 1, fi, fvs, unique_fvs, xs, ranges, p, t, reinitialised | member)
 end
 
 _kernels!(op, ::Tuple{}, vals, xs, ranges, p, t) = nothing
