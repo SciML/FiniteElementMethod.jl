@@ -51,3 +51,12 @@ versions = ["lts", "1", "pre"]
 
 [Maxwell]
 versions = ["lts", "1", "pre"]
+
+# The cuDSS sweep through LinearSolve: a CUDA sub-env, run on the self-hosted GPU runner (as OrdinaryDiffEq's GPU
+# group). Without a functional CUDA device it only checks that LinearSolve's CUDA and cuDSS extensions load; the GPU
+# solve is skipped.
+[MaxwellGPU]
+in_all = false
+versions = ["1"]
+runner = ["self-hosted", "Linux", "X64", "gpu"]
+timeout = 60
