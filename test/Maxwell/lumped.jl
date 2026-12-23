@@ -191,10 +191,12 @@ end
 @testset "extraction matches the SI amplitude ratios" begin
     a, b, len = 22.86, 10.16, 30.0
     grid = generate_grid(Tetrahedron, (4, 2, 6), Vec(0.0, 0.0, 0.0), Vec(a, b, len))
-    addfacetset!(grid, "gap", FacetIndex[
-        FacetIndex(cell, k) for cell in 1:getncells(grid) for (k, facet) in pairs(FiniteElementMethod._TET_FACET_NODES)
-            if all(i -> getcoordinates(grid, cell)[i][3] ≈ len / 2, facet)
-    ])
+    addfacetset!(
+        grid, "gap", FacetIndex[
+            FacetIndex(cell, k) for cell in 1:getncells(grid) for (k, facet) in pairs(FiniteElementMethod._TET_FACET_NODES)
+                if all(i -> getcoordinates(grid, cell)[i][3] ≈ len / 2, facet)
+        ]
+    )
     d = 5.0
     ports = [
         WavePort("bottom"; a_direction = (1, 0, 0), deembed = d), LumpedPort("top"; direction = (0, 1, 0), Z0 = 100.0),
