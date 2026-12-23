@@ -45,7 +45,7 @@ on(s) = ifelse(t > s, 1.0, 0.0)
             "Bool factor" => (t >= S) * (x + y),
             "time and space in one switch" => ifelse((t > S) & (x > 0.5), 1.0, 0.0) + on(S) * y,
             "time and space in one branch" => ifelse(t > S, t * x, y),
-            "parameters" => sin(κ * t) * κ * x + κ * y + exp(-t),
+            "parameters" => sin(κ * t) * κ * x + κ * y,
             "more factors than are stored" => sum(sin(k * t) * x^k for k in 1:10),
         )
         prob = loaded(source; ps = [κ => 2.0])

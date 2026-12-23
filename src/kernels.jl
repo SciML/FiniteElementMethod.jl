@@ -197,7 +197,8 @@ function compile_coeffs(kind, ex, s, test; expression = Val(false))
     return CellCoeffs(compile_tuple(exs, (s.X, s.T, s.N, s.P, test.hK); zero = StructuralZero(), expression, cse), fields)
 end
 
-const MAX_TIME_MODES = 8
+# Every stored factor compiles its own assembly loop at the first `discretize`, so only a few pay off.
+const MAX_TIME_MODES = 2
 
 # `integrand` as `Σ g(T, P) h(X, N, P, V, W)`, a vector of `(g, h)` with distinct `g`, or `nothing` when it is not such a sum
 # or an `h` cannot be stored. The driver assembles each `h` once and only evaluates the `g`s at a new time.
