@@ -2,6 +2,12 @@
 
 _meshdim(::Ferrite.Grid{dim}) where {dim} = dim
 
+_scalar_geometry(grid::Ferrite.Grid) = Ferrite.geometric_interpolation(Ferrite.getcelltype(grid))
+
+# The geometric interpolation of the cells for the FE values, with as many components as the mesh has coordinates:
+# Ferrite's default has one per reference coordinate, which is too few on a surface mesh.
+_geometry(grid::Ferrite.Grid) = _scalar_geometry(grid)^_meshdim(grid)
+
 _facetset_names(grid::Ferrite.Grid) = sort!(Symbol.(collect(keys(grid.facetsets))))
 
 _cellset_names(grid::Ferrite.Grid) = sort!(Symbol.(collect(keys(grid.cellsets))))
@@ -88,12 +94,9 @@ function check_facetsets(grid::Ferrite.Grid, names; disjoint::Bool = true)
         )
     end
     (isempty(used) || _none_shared(grid, used)) && return nothing
-    topology = Ferrite.ExclusiveTopology(grid)
+    shared = _facet_sharing(grid)
     for name in used
-        interior = sort!(
-            [fi for fi in Ferrite.getfacetset(grid, String(name)) if !isempty(Ferrite.getneighborhood(topology, grid, fi))];
-            by = _facet_key
-        )
+        interior = sort!([fi for fi in Ferrite.getfacetset(grid, String(name)) if shared(fi)]; by = _facet_key)
         isempty(interior) || throw(
             ArgumentError(
                 "facet set $(repr(name)) is not on the boundary: it contains $(length(interior)) interior facets " *
@@ -102,6 +105,19 @@ function check_facetsets(grid::Ferrite.Grid, names; disjoint::Bool = true)
         )
     end
     return nothing
+end
+
+# A predicate on `FacetIndex`: is the facet shared by two cells? `ExclusiveTopology` refuses a surface mesh, whose
+# cells are lower-dimensional than its coordinates, so that is matched through the corner nodes instead.
+function _facet_sharing(grid::Ferrite.Grid)
+    # The highest cell dimension is below the number of coordinates: Ferrite's own condition for `ExclusiveTopology`.
+    cells = Ferrite.getcells(grid)
+    if !isempty(cells) && maximum(Ferrite.getrefdim, cells) < _meshdim(grid)
+        owners = _facet_owners(grid)
+        return fi -> length(owners[_facet_corners(cells[fi[1]], fi[2])]) > 1
+    end
+    topology = Ferrite.ExclusiveTopology(grid)
+    return fi -> !isempty(Ferrite.getneighborhood(topology, grid, fi))
 end
 
 # Ferrite's own cell types whose facets have at most three corners, by the dimension of the mesh they fill.

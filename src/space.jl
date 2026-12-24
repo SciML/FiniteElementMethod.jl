@@ -77,7 +77,7 @@ function FEMSpace(
 
     shape = Ferrite.getrefshape(first(ips))
     order = something(quadrature, 2 * maximum(_order, ips))
-    ip_geo = Ferrite.geometric_interpolation(Ferrite.getcelltype(grid))
+    ip_geo = _geometry(grid)
     qr = Ferrite.QuadratureRule{shape}(order)
     fqr = Ferrite.FacetQuadratureRule{shape}(order)
     key = Tuple(names)

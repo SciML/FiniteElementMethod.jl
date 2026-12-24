@@ -124,7 +124,7 @@ function _full(md::FEMMetadata, U)
 end
 _grid(md::FEMMetadata) = _dh(md).grid
 # Ferrite's FE values default to linear geometry, which breaks on quadratic cells.
-_geometry(md::FEMMetadata) = Ferrite.geometric_interpolation(Ferrite.getcelltype(_grid(md)))
+_geometry(md::FEMMetadata) = _geometry(_grid(md))
 # Local dofs of field `name` in `cell`, `nothing` where the field has no dofs (outside its region).
 function _cell_range(dh, cell, name)
     sdh = dh.cell_to_subdofhandler[cell]
@@ -268,7 +268,7 @@ piece_nodes(A::FEMSolution, Γ) = piece_nodes(A.disc_data, Γ)
 function piece_nodes(md::FEMMetadata, Γ)
     grid = _grid(md)
     # The geometric interpolation's facet dofs are the facet's local nodes, mid-edge nodes included.
-    facet_nodes = Ferrite.dirichlet_facetdof_indices(_geometry(md))
+    facet_nodes = Ferrite.dirichlet_facetdof_indices(_scalar_geometry(grid))
     ids = Int[]
     for fi in _sorted_facets(md, Γ)
         cell_nodes = Ferrite.getcells(grid, fi[1]).nodes
@@ -360,7 +360,7 @@ function _facet_normal_flux(md, f::FieldInfo, Γ, U)
     grid = _grid(md)
     geometry = _geometry(md)
     # The order grows with both interpolations: on a curved facet the integrand is rational in the facet coordinate.
-    order = 2 * (_order(f.ip) + _order(geometry))
+    order = 2 * (_order(f.ip) + _order(_scalar_geometry(grid)))
     fv = Ferrite.FacetValues(Ferrite.FacetQuadratureRule{Ferrite.getrefshape(f.ip)}(order), f.ip, geometry)
     return map(_sorted_facets(md, Γ)) do fi
         r = _cell_range(dh, fi[1], f.name)
