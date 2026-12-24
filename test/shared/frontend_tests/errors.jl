@@ -182,6 +182,15 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         ) lower([heat], [dirichlet(Ω); ic], Ω; spaces = Dict(v => Lagrange{RefTriangle, 2}()))
     end
 
+    @testset "discontinuous interpolation" begin
+        # No interface terms are assembled, so cells would not couple.
+        Ω = box()
+        ip = Ferrite.DiscontinuousLagrange{Ferrite.RefTriangle, 1}()
+        @test_throws ArgumentError(
+            "the interpolation $ip for field u is discontinuous across cells; no interface (jump or flux) terms are assembled, so use a continuous space such as Lagrange"
+        ) lower([heat], [dirichlet(Ω); ic], Ω; spaces = Dict(u => ip))
+    end
+
     @testset "unsupported line interpolation" begin
         Ω = MeshDomain(rectangle_grid(Ferrite.Line, (2,)))
         left, right = boundarypiece.(Ω, (:x1_lo, :x1_hi))

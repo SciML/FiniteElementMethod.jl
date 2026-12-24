@@ -280,6 +280,12 @@ function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
     for (name, ip) in zip(names, ips)
         Ferrite.getrefshape(ip) == shape ||
             throw(ArgumentError("the interpolation $ip is not on the reference shape $shape of the mesh cells"))
+        ip isa Ferrite.DiscontinuousLagrange && throw(
+            ArgumentError(
+                "the interpolation $ip for field $name is discontinuous across cells; " *
+                    "no interface (jump or flux) terms are assembled, so use a continuous space such as Lagrange"
+            )
+        )
         applicable(Ferrite.getnbasefunctions, ip) ||
             throw(ArgumentError("Ferrite does not implement the interpolation $ip for field $name"))
     end
