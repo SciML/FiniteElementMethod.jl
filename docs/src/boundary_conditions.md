@@ -253,7 +253,27 @@ These are errors whatever `boundary_check` is: a facet in two pieces that both c
 (which includes two Dirichlet values on one facet through overlapping pieces, and the same piece
 and field listed twice), and a piece that is not on the boundary.
 
-Detecting a singular pure-Neumann problem is not part of this check.
+## Singular steady problems
+
+The boundary check above does not look for a field whose constant nothing fixes. A steady problem
+in which a field has no Dirichlet condition, no Robin or reaction term and no nonlinear term in
+its own value is determined only up to an additive constant for that field. The pure Neumann
+Poisson problem and the pressure of a flow enclosed by Dirichlet velocity conditions are
+examples. With compatible data the solver returns an arbitrary constant; with incompatible data it
+returns `MaxIters`.
+
+`discretize` finds such a field from the assembled operators (a constant added to the field leaves
+every equation row that is not a Dirichlet row unchanged) and logs one warning naming it. A
+nonlinear term that reads only the gradient of the field does not fix the constant. The check does
+not look for other null vectors, such as the rigid-body modes of elasticity.
+
+`pin = [p => (0.0, 0.0)]` on [`FEMDiscretization`](@ref) fixes the constant: the dof of `p`
+nearest the point is prescribed to zero, which replaces its equation row. The pinned value is
+arbitrary, since a constant in a field with no other condition is free; shift the solution
+afterwards for another level. With compatible data the remaining rows determine the rest of the
+field. With incompatible data the dropped row absorbs the residual and a solution is returned,
+so check the data. Pinning a field whose constant is already fixed is an `ArgumentError`, and a
+time-dependent discretization rejects `pin`.
 
 ## Validation
 
@@ -275,6 +295,7 @@ is an error that names the problem; nothing falls back to `mtkcompile`.
 | A periodic condition with `dirichlet = :eliminate`, or one that ties dofs in `operators` without `periodic_identification = true` | error |
 | A time argument between spatial arguments, such as `u(x, t, y)` | error |
 | Two Dirichlet pieces of one field sharing nodes | the condition listed last wins |
+| A steady field with no condition that fixes its constant | one warning per `discretize` call; `pin` fixes it |
 | Boundary facets with no condition for a field | natural zero-flux condition, with one warning per `discretize` call when that field's equation has a flux; `natural` declares them, `boundary_check = :error` or `:off` |
 | A piece that is not on the boundary | error |
 | A submesh cell that matches no facet, or an interior facet, of the parent | error from `add_boundary_pieces!` |

@@ -8,7 +8,7 @@ using NonlinearSolveFirstOrder: NewtonRaphson
 include(joinpath(@__DIR__, "..", "frontend.jl"))
 include(joinpath(@__DIR__, "..", "lshape.jl"))
 
-@variables x y u(..) v(..)
+@variables x y u(..) v(..) u1(..) u2(..) p(..)
 const Dx, Dy = Differential(x), Differential(y)
 
 sides(Ω) = boundarypiece.(Ω, (:left, :right, :bottom, :top))
@@ -151,4 +151,80 @@ end
     @test SciMLBase.successful_retcode(sol_e)
     @test sol_e[u(x, y)] ≈ sol_a[u(x, y)] atol = 1.0e-10
     @test sol_e[u(x, y)] ≈ 1 .+ sol_e[x] .+ 2 .* sol_e[y] atol = 1.0e-10
+end
+
+@testset verbose = true "steady singular problems" begin
+    P2 = Lagrange{RefTriangle, 2}()
+    laplacian(f) = Dx(Dx(f)) + Dy(Dy(f))
+    # u* = x² + y² on the unit square has Δu* = 4 and the normal derivative 2 on the right and top sides and 0 on
+    # the others, so the pure Neumann problem is compatible and exact in P2 up to the additive constant.
+    function neumann_system(Ω; eq = laplacian(u(x, y)) ~ 4)
+        Γl, Γr, Γb, Γt = sides(Ω)
+        bcs = [
+            NormalDerivative(Γl)(u(Γl)) ~ 0, NormalDerivative(Γr)(u(Γr)) ~ 2,
+            NormalDerivative(Γb)(u(Γb)) ~ 0, NormalDerivative(Γt)(u(Γt)) ~ 2,
+        ]
+        @named pdesys = PDESystem([eq], bcs, [(x, y) ∈ Ω], [x, y], [u(x, y)], [])
+        return pdesys
+    end
+    Ω = MeshDomain(rectangle_grid(Triangle, (4, 4)))
+    neumann = neumann_system(Ω)
+
+    @testset "a pure Neumann problem warns, and a pin fixes the constant" begin
+        @test_logs (:warn, r"no condition fixes the constant of u") discretize(neumann, FEMDiscretization(Ω; spaces = Dict(u => P2)))
+        for (point, level) in (((0.0, 0.0), 0.0), ((1.0, 1.0), 2.0)), dirichlet in (:algebraic, :eliminate)
+            disc = FEMDiscretization(Ω; spaces = Dict(u => P2), pin = [u => point], dirichlet)
+            prob = @test_logs discretize(neumann, disc)
+            sol = solve(prob, NewtonRaphson(); abstol = 1.0e-12)
+            @test SciMLBase.successful_retcode(sol)
+            # The pinned node holds zero, so the solution is u* minus its value at the pin.
+            @test maximum(abs, sol[u(x, y)] - (sol[x] .^ 2 + sol[y] .^ 2 .- level)) <= 1.0e-10
+        end
+    end
+
+    @testset "a pin is rejected when the constant is fixed already or the pin is malformed" begin
+        Γl, Γr, Γb, Γt = sides(Ω)
+        dirichlet_bcs = [u(Γl) ~ x^2 + y^2, NormalDerivative(Γr)(u(Γr)) ~ 2, NormalDerivative(Γb)(u(Γb)) ~ 0, NormalDerivative(Γt)(u(Γt)) ~ 2]
+        robin_bcs = [NormalDerivative(Γl)(u(Γl)) + u(Γl) ~ y^2, NormalDerivative(Γr)(u(Γr)) ~ 2, NormalDerivative(Γb)(u(Γb)) ~ 0, NormalDerivative(Γt)(u(Γt)) ~ 2]
+        for bcs in (dirichlet_bcs, robin_bcs)
+            @named pdesys = PDESystem([laplacian(u(x, y)) ~ 4], bcs, [(x, y) ∈ Ω], [x, y], [u(x, y)], [])
+            # A fixed constant is no singular problem: no warning without a pin, an error with one.
+            @test_logs discretize(pdesys, FEMDiscretization(Ω; spaces = Dict(u => P2)))
+            @test_throws ArgumentError("cannot pin u: its constant is already fixed, by a Dirichlet condition on it, a term (Robin, reaction) in its equations that is not invariant under adding a constant, or a nonlinear term in its value") discretize(
+                pdesys, FEMDiscretization(Ω; spaces = Dict(u => P2), pin = [u => (0.0, 0.0)])
+            )
+        end
+        @test_throws ArgumentError discretize(neumann, FEMDiscretization(Ω; pin = [v => (0.0, 0.0)]))
+        @test_throws ArgumentError FEMDiscretization(Ω; pin = [u => (0.0, 0.0, 0.0)])
+        @test_throws ArgumentError FEMDiscretization(Ω, ModelingToolkit.t_nounits; pin = [u => (0.0, 0.0)])
+    end
+
+    @testset "nonlinear terms that read only the gradient keep the problem singular" begin
+        eq = laplacian(u(x, y)) ~ 4 + Dx(u(x, y))^2
+        @test_logs (:warn, r"no condition fixes the constant of u") discretize(neumann_system(Ω; eq), FEMDiscretization(Ω))
+        # A reaction in the value itself fixes the constant.
+        @test_logs discretize(neumann_system(Ω; eq = laplacian(u(x, y)) - u(x, y)^3 ~ 4), FEMDiscretization(Ω))
+    end
+
+    @testset "the pressure of an enclosed Stokes flow" begin
+        # u* = (y², x²) is divergence free, Δu* = (2, 2) and p* = x + y - 1 has ∇p* = (1, 1), so Δu* - ∇p* = (1, 1);
+        # both are exact in Taylor–Hood P2/P1. The velocity is prescribed on every side, so the pressure is free up to a constant.
+        U1, U2, P = u1(x, y), u2(x, y), p(x, y)
+        continuity = 0 ~ Dx(U1) + Dy(U2)
+        eqs = [laplacian(U1) - Dx(P) ~ 1, laplacian(U2) - Dy(P) ~ 1, continuity]
+        Ω = MeshDomain(rectangle_grid(Triangle, (4, 4)))
+        bcs = [[u1(Γ) ~ y^2 for Γ in sides(Ω)]; [u2(Γ) ~ x^2 for Γ in sides(Ω)]]
+        @named stokes = PDESystem(eqs, bcs, [(x, y) ∈ Ω], [x, y], [U1, U2, P], [])
+        spaces = Dict(u1 => P2, u2 => P2, p => Lagrange{RefTriangle, 1}())
+        disc(; kw...) = FEMDiscretization(Ω; spaces, pairing = Dict(continuity => p), kw...)
+        # Only the pressure is reported, not the velocity components, whose Dirichlet rows fix them.
+        @test_logs (:warn, r"no condition fixes the constant of p, so") discretize(stokes, disc())
+        prob = @test_logs discretize(stokes, disc(; pin = [p => (0.0, 0.0)]))
+        sol = solve(prob, NewtonRaphson(); abstol = 1.0e-12)
+        @test SciMLBase.successful_retcode(sol)
+        @test maximum(abs, sol[u1(x, y)] - sol[y] .^ 2) <= 1.0e-10
+        @test maximum(abs, sol[u2(x, y)] - sol[x] .^ 2) <= 1.0e-10
+        # p* = x + y - 1 equals -1 at the pinned corner, so the pinned pressure is p* + 1.
+        @test maximum(abs, sol[p(x, y)] - (sol[x] + sol[y])) <= 1.0e-10
+    end
 end
