@@ -76,7 +76,8 @@ gives a `PDENoTimeSolution`.
     hold the free dofs alone. `:algebraic` is recommended.
   - `codegen = :mtk` is reserved and raises; remaining keywords are
     passed to the `DAEProblem` (or the steady `NonlinearProblem`), where a keyword given at the
-    `discretize` call wins. `iv`, `unknowns`, `du0`, `coordinate`, `name` and `parameters` are set
+    `discretize` call wins. `du0` sets the initial derivative of the `DAEProblem` (default: the consistent one of
+    `consistent_du0`; a steady problem rejects it). `iv`, `unknowns`, `coordinate`, `name` and `parameters` are set
     by the discretization and rejected, as are `tspan`, `u0`, `p` and `differential_vars`, which
     come from the `PDESystem` and the weak form.
 
@@ -119,7 +120,7 @@ struct FEMDiscretization{T} <: PDEBase.AbstractMeshDiscretization
 end
 
 # Keywords of `numeric_dae_problem` that the front end sets itself.
-const _RESERVED_KWARGS = (:iv, :unknowns, :du0, :coordinate, :name, :parameters)
+const _RESERVED_KWARGS = (:iv, :unknowns, :coordinate, :name, :parameters)
 
 # Problem keywords the front end computes, with where each value comes from instead.
 const _DERIVED_KWARGS = (

@@ -41,9 +41,9 @@ const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
         sys, tspan = SciMLBase.symbolic_discretize(pdesys, disc; saveat = 0.25)
         @test tspan == (0.0, 0.5)
         @test isequal(unknowns(sys), unknowns(discretize(pdesys, disc; saveat = 0.25).f.sys))
-        reserved = "keyword `du0` is set by the FEM discretization and cannot be passed; the reserved keywords are iv, unknowns, du0, coordinate, name, parameters"
-        @test_throws ArgumentError(reserved) discretize(pdesys, disc; du0 = zeros(9))
-        @test_throws ArgumentError(reserved) SciMLBase.symbolic_discretize(pdesys, disc; du0 = zeros(9))
+        reserved = "keyword `coordinate` is set by the FEM discretization and cannot be passed; the reserved keywords are iv, unknowns, coordinate, name, parameters"
+        @test_throws ArgumentError(reserved) discretize(pdesys, disc; coordinate = identity)
+        @test_throws ArgumentError(reserved) SciMLBase.symbolic_discretize(pdesys, disc; coordinate = identity)
     end
 
     @testset "no further positional arguments" begin

@@ -38,9 +38,9 @@ disc = FEMDiscretization(Ω, t; abstol = 1.0e-8)
 prob = discretize(pdesys, disc; saveat = 0.1, abstol = 1.0e-10)  # abstol 1e-10 wins
 ```
 
-Ten keywords are reserved and raise an `ArgumentError`, from `FEMDiscretization` and from the
-problem constructors alike. Six are set by the discretization itself and cannot be set at all:
-`iv`, `unknowns`, `du0`, `coordinate`, `name` and `parameters`. Four are defined by the
+Nine keywords are reserved and raise an `ArgumentError`, from `FEMDiscretization` and from the
+problem constructors alike. Five are set by the discretization itself and cannot be set at all:
+`iv`, `unknowns`, `coordinate`, `name` and `parameters`. Four are defined by the
 `PDESystem` or computed by the discretization, and are set there instead:
 
 | Keyword             | Comes from                       | To change it                                                        |
@@ -52,6 +52,13 @@ problem constructors alike. Six are set by the discretization itself and cannot 
 
 The error message says the same, for example
 ``keyword `tspan` cannot be passed: the time span is the time domain of the PDESystem; change that domain to change it``.
+
+`du0`, the initial derivative of the `DAEProblem`, is not reserved. By default it is the consistent
+one of [`consistent_du0`](@ref FiniteElementMethod.consistent_du0). When that cannot be computed (a field with no time
+derivative in its own equation whose time derivative appears in another, or Dirichlet data from a
+function that does not accept `Dual` numbers) `discretize` raises an `ArgumentError` asking for `du0`;
+pass it as `discretize(pdesys, disc; du0)`, a vector laid out like `prob.u0`. A steady discretization has no
+`du0` and rejects it.
 
 ## Validation
 

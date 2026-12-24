@@ -73,9 +73,9 @@ dirichlet_all(Ω) = [u(t, Γ) ~ (1 + x + 2y) * (1 + t) for Γ in pieces(Ω)]
         @test sol.t == 0:0.25:1
         @test sol.disc_data isa FEMMetadata
         @test discretize(pdesys, FEMDiscretization(Ω, t; saveat = 0.25); saveat = 0.5).kwargs[:saveat] == 0.5
-        reserved = "keyword `name` is set by the FEM discretization and cannot be passed; the reserved keywords are iv, unknowns, du0, coordinate, name, parameters"
+        reserved = "keyword `name` is set by the FEM discretization and cannot be passed; the reserved keywords are iv, unknowns, coordinate, name, parameters"
         @test_throws ArgumentError(reserved) FEMDiscretization(Ω, t; name = :other)
-        @test_throws ArgumentError(replace(reserved, "`name`" => "`du0`")) discretize(pdesys, FEMDiscretization(Ω, t); du0 = zeros(3))
+        @test_throws ArgumentError(replace(reserved, "`name`" => "`coordinate`")) discretize(pdesys, FEMDiscretization(Ω, t); coordinate = identity)
         @test sprint(show, sol.disc_data) == sprint(show, prob.problem_type) == "FEMMetadata(fields = [u], ndofs = 9, hasTime = true)"
         @test sprint(show, FEMDiscretization(Ω, t)) == "FEMDiscretization(8 cells, time = t, codegen = :numeric)"
         sys, tspan = SciMLBase.symbolic_discretize(pdesys, FEMDiscretization(Ω, t))
@@ -273,6 +273,36 @@ dirichlet_all(Ω) = [u(t, Γ) ~ (1 + x + 2y) * (1 + t) for Γ in pieces(Ω)]
         @test !haskey(prob.kwargs, :abstol)
         @test nodal_error(sol, u(t, x, y), uexact) <= tol
         @test nodal_error(sol, v(t, x, y), (t_, x_, y_) -> 1 + x_ + 2y_) <= tol
+    end
+
+    @testset "a field with no time derivative of its own needs du0, which discretize accepts" begin
+        # Dt(u) + Dt(v) ~ Δu + 2(1 + x + 2y) with 0 ~ Δv - v + u: u* = v* = (1 + x + 2y)(1 + t), and
+        # du* = dv* = 1 + x + 2y = u*(0) on every dof, so the consistent derivative is u0 itself (read off a throwaway problem).
+        Ω = MeshDomain(rectangle_grid(Triangle, (4, 4)))
+        coupled = Dt(u(t, x, y)) + Dt(v(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) + 2 * (1 + x + 2y)
+        constraint = 0 ~ Dx(Dx(v(t, x, y))) + Dy(Dy(v(t, x, y))) - v(t, x, y) + u(t, x, y)
+        bcs = [dirichlet_all(Ω); [v(t, Γ) ~ (1 + x + 2y) * (1 + t) for Γ in pieces(Ω)]; ic; v(0, x, y) ~ 1 + x + 2y]
+        @named pdesys = PDESystem(
+            [coupled, constraint], bcs, [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y), v(t, x, y)], []
+        )
+        disc = FEMDiscretization(Ω, t; pairing = Dict(coupled => u, constraint => v))
+        @test_throws ArgumentError discretize(pdesys, disc)
+        u0 = discretize(pdesys, disc; du0 = zeros(50)).u0
+        prob = discretize(pdesys, disc; du0 = u0)
+        @test prob.du0 == u0
+        sol = solve(prob, EXACT_ROWS; abstol = 1.0e-10, reltol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        @test nodal_error(sol, u(t, x, y), uexact) <= tol
+        @test nodal_error(sol, v(t, x, y), uexact) <= tol
+        # A du0 given to FEMDiscretization is passed on, and the discretize call wins.
+        @test discretize(pdesys, FEMDiscretization(Ω, t; pairing = Dict(coupled => u, constraint => v), du0 = u0)).du0 == u0
+        @test discretize(pdesys, FEMDiscretization(Ω, t; pairing = Dict(coupled => u, constraint => v), du0 = zero(u0)); du0 = u0).du0 == u0
+        # A steady problem has no du0.
+        steady = [Dx(Dx(u(x, y))) + Dy(Dy(u(x, y))) ~ 0]
+        @named steadysys = PDESystem(steady, [u(Γ) ~ 0 for Γ in pieces(Ω)], [(x, y) ∈ Ω], [x, y], [u(x, y)], [])
+        @test_throws ArgumentError("keyword `du0` cannot be passed to a steady problem: it has no time derivative") discretize(
+            steadysys, FEMDiscretization(Ω); du0 = zeros(25)
+        )
     end
 
     @testset "two fields keep their identity; the Dirichlet condition listed last wins at a corner" begin
