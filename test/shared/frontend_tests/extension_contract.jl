@@ -23,8 +23,8 @@ end
     derived = keys(FiniteElementMethod._DERIVED_KWARGS)
     @test occursin(join(("`$k`" for k in reserved), ", ", " and "), PAGE)
     @test all(k -> occursin("| `$k`", PAGE), derived)
-    @test length(reserved) + length(derived) == 10
-    @test occursin("Ten keywords are reserved", PAGE)
+    @test length(reserved) + length(derived) == 9
+    @test occursin("Nine keywords are reserved", PAGE)
 
     @variables x y u(..)
     Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)

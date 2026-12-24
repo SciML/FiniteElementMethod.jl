@@ -551,6 +551,7 @@ SymbolicIndexingInterface.constant_structure(::SteadyParameters) = true
 
 # `K u + N(u, t0) - F` with the Dirichlet rows `u_d - g_d`: `K` holds `e_d`, `F` holds `g_d` and `N` is zero there.
 function _steady_problem(parts; kwargs...)
+    haskey(kwargs, :du0) && throw(ArgumentError("keyword `du0` cannot be passed to a steady problem: it has no time derivative"))
     (; ops) = parts
     t0 = first(parts.tspan)
     F = load!(zeros(length(parts.u0)), ops.load, t0)
@@ -587,7 +588,8 @@ state, with its symbolic tangent) and the `FEMMetadata` as its `problem_type`, s
 `PDETimeSeriesSolution` (`SciMLBase.wrap_sol` of the solver's solution). Nothing calls
 `mtkcompile`; anything it cannot discretize raises. A `disc` without a time variable lowers instead to the steady
 `NonlinearProblem` documented under `NonlinearProblem(pdesys, disc)`. Keywords are passed to
-the `DAEProblem` after `disc.kwargs`, so a keyword given here wins; the keywords the discretization sets (`iv`, `unknowns`, `du0`, `coordinate`,
+the `DAEProblem` after `disc.kwargs`, so a keyword given here wins; `du0` is the initial derivative of the problem (by default the consistent one of
+[`consistent_du0`](@ref); pass it when that cannot be computed); the keywords the discretization sets (`iv`, `unknowns`, `coordinate`,
 `name`, `parameters`) are rejected, and so are `tspan` (the `PDESystem`'s time domain), `u0` (its
 initial conditions; use `remake(prob; u0)`), `p` (its parameter defaults) and `differential_vars`
 (computed from the weak form). The problem carries an `abstol` vector when `disc.algebraic_abstol`
@@ -677,8 +679,8 @@ elsewhere, `remake(prob; u0)` with a vector laid out like `prob.u0`, the problem
 vector (with the default `dirichlet = :algebraic` it holds every dof, and field `name`
 occupies `FiniteElementMethod.field_range(prob.problem_type.space, name)`).
 Keywords are passed to the `NonlinearProblem` after `disc.kwargs`; the keywords
-`iv`, `unknowns`, `du0`, `coordinate`, `name`, `parameters`, `tspan`, `u0`, `p` and
-`differential_vars` are rejected, as for the `DAEProblem`.
+`iv`, `unknowns`, `coordinate`, `name`, `parameters`, `tspan`, `u0`, `p` and
+`differential_vars` are rejected, as for the `DAEProblem`, and so is `du0`, which a steady problem does not have.
 """
 function SciMLBase.NonlinearProblem(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; kwargs...)
     Base.depwarn("`NonlinearProblem(pdesys, disc)` is deprecated, use `discretize(pdesys, disc)` instead", :NonlinearProblem)
