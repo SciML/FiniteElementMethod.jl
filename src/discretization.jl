@@ -53,8 +53,9 @@ gives a `PDENoTimeSolution`.
     counts as present), and nothing otherwise; a positive number sets that
     value on the algebraic rows of any system; `nothing` sets nothing. The differential rows
     get the `abstol` passed to `FEMDiscretization` or `discretize` if it is a number, else
-    OrdinaryDiffEq's default `1e-6`; an array `abstol` passed there is used as it is. An
-    `abstol` passed to `solve` replaces the problem's whole vector. The keyword belongs to the
+    OrdinaryDiffEq's default `1e-6`; an array `abstol` passed there is used as it is. A scalar
+    `abstol` passed to `solve` or `init` sets the differential rows and keeps the algebraic
+    entries of that vector; an array is used as it is. The keyword belongs to the
     time-dependent (DAE) path: a steady discretization ignores `:auto` and `nothing` and
     rejects a number. This keyword is not in the spec (§7.1, §7.6): without it, `DFBDF`
     drives the step size of an index-2 system below `eps` near the initial time, since the

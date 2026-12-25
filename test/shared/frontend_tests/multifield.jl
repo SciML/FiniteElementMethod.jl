@@ -146,14 +146,36 @@ end
         # Measured on this 8 × 8 Q2/Q1 mesh: 1.6e-5 for each velocity component, 2.7e-3 for the pressure.
         errs = [rms_error(manual, dv, (_, x_, y_) -> e(x_, y_)) for (dv, e) in zip((U1, U2, P), STOKES_EXACT)]
         @test all(errs .< [3.0e-5, 3.0e-5, 6.0e-3])
-        # An abstol given to solve replaces the problem's vector.
+        # A scalar abstol at solve applies to the differential rows and keeps the problem's algebraic entries.
+        # Replacing the whole vector puts the index-2 pressure under error control and DFBDF goes Unstable at t = 0.
         prob = stokes_problem(Quadrilateral, n; algebraic_abstol = 1.0e4)
         @test prob.kwargs[:abstol] == [d ? 1.0e-6 : 1.0e4 for d in prob.differential_vars]
         @test SciMLBase.init(prob, EXACT_ROWS).opts.abstol == prob.kwargs[:abstol]
-        @test SciMLBase.init(prob, EXACT_ROWS; abstol = 1.0e-9).opts.abstol == 1.0e-9
+        expanded = [d ? 1.0e-9 : 1.0e4 for d in prob.differential_vars]
+        @test SciMLBase.init(prob, EXACT_ROWS; abstol = 1.0e-9).opts.abstol == expanded
+        scalar = solve(prob, EXACT_ROWS; abstol = 1.0e-8, reltol = 1.0e-8)
+        @test scalar isa SciMLBase.PDETimeSeriesSolution
+        @test SciMLBase.successful_retcode(scalar)
+        @test scalar.t[end] == 0.5
+        # A vector abstol at solve is used as given.
+        given_solve = [d ? 1.0e-9 : 1.0e7 for d in prob.differential_vars]
+        @test SciMLBase.init(prob, EXACT_ROWS; abstol = given_solve).opts.abstol == given_solve
         # An array abstol given to discretize is used as it is.
         given = fill(1.0e-7, length(prob.u0))
         @test stokes_problem(Quadrilateral, n; abstol = given).kwargs[:abstol] === given
+    end
+
+    @testset "index-2 Stokes from rest solves with the default initializer" begin
+        # The algebraic residual at t = 0 is zero, so the default BrownFullBasicInit returns without
+        # factoring the continuity rows, whose pressure columns are zero.
+        prob = stokes_problem(Quadrilateral, 8)
+        @test prob.kwargs[:initializealg] isa FiniteElementMethod.BrownFullBasicInit
+        res = zero(prob.u0)
+        prob.f(res, prob.du0, copy(prob.u0), prob.p, first(prob.tspan))
+        @test maximum(abs, res[.!prob.differential_vars]) <= 1.0e-10
+        sol = solve(prob, EXACT_ROWS; reltol = 1.0e-8)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.t[end] == 0.5
     end
 
     @testset "a field on a region reads NaN outside it" begin

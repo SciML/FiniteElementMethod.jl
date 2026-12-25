@@ -71,7 +71,6 @@ number 20 case (2D-1) is the one checked against its drag, lift and pressure dif
 using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF
 using OrdinaryDiffEqBDF: NLNewton
 using LinearSolve: UMFPACKFactorization
-using SciMLBase: CheckInit
 using ModelingToolkit: t_nounits as t
 
 include(pkgdir(FiniteElementMethod, "examples", "dfg_cylinder", "mesh.jl"))   # dfg_channel_grid: Gmsh quadrilaterals, curved cylinder
@@ -104,11 +103,10 @@ domains = [(x, y) ∈ Ω, t ∈ Interval(0.0, tend)]
 Q2, Q1 = Lagrange{RefQuadrilateral, 2}(), Lagrange{RefQuadrilateral, 1}()
 disc = FEMDiscretization(
     Ω, t; spaces = Dict(u => Q2, v => Q2, p => Q1),
-    pairing = Dict(eqs[3] => p), natural = [Γ_out], initializealg = CheckInit()
+    pairing = Dict(eqs[3] => p), natural = [Γ_out]
 )
 prob = discretize(dfg, disc)
-abstol = [differential ? 1.0e-6 : 1.0e8 for differential in prob.differential_vars]   # no error control on p
-sol = solve(prob, DFBDF(nlsolve = NLNewton(new_W_dt_cutoff = 0), linsolve = UMFPACKFactorization()); abstol, reltol = 1.0e-6)
+sol = solve(prob, DFBDF(nlsolve = NLNewton(new_W_dt_cutoff = 0), linsolve = UMFPACKFactorization()); abstol = 1.0e-6, reltol = 1.0e-6)
 sol(tend, 0.6, 0.2; dv = v(t, x, y))                         # the cross-stream velocity in the wake
 ```
 

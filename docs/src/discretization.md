@@ -89,11 +89,12 @@ sol = solve(prob, DFBDF(nlsolve = NLNewton(new_W_dt_cutoff = 0)); reltol = 1.0e-
 A number `abstol` given to `FEMDiscretization` or `discretize` sets the differential rows'
 entries, as in `discretize(pdesys, disc; abstol = 1.0e-8)`; an array is used as it is.
 `algebraic_abstol = 1.0e4` sets another value on the algebraic rows, of any system, and
-`algebraic_abstol = nothing` sets none. An `abstol` passed to `solve` replaces the whole vector
-(SciMLBase merges the problem's keywords first and the `solve` keywords over them), so
-`solve(prob, alg; abstol = 1.0e-8)` puts the algebraic rows back under error control; write the
-vector by hand in that case, `abstol = [d ? 1.0e-8 : 1.0e8 for d in prob.differential_vars]`.
-Systems without an index-2 field, such as `0 ~ Δv + u` paired with `v`, get no `abstol`.
+`algebraic_abstol = nothing` sets none. A scalar `abstol` passed to `solve` or `init` sets the
+differential rows and keeps the algebraic entries of the problem's vector, so
+`solve(prob, alg; abstol = 1.0e-8)` is the same as passing
+`abstol = [d ? 1.0e-8 : 1.0e8 for d in prob.differential_vars]`. An array `abstol` at `solve`
+is used as given. Systems without an index-2 field, such as `0 ~ Δv + u` paired with `v`, get
+no `abstol`.
 The keyword applies to the time-dependent (DAE) path only: a steady `FEMDiscretization(Ω)`
 accepts `:auto` and `nothing` and does nothing with them, and raises for a number.
 

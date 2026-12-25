@@ -17,7 +17,7 @@ using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF
 using OrdinaryDiffEqBDF: NLNewton
 using LinearSolve: UMFPACKFactorization
 using PDEBase.StrongForm: Weighted
-using SciMLBase: SciMLBase, CheckInit, solve
+using SciMLBase: SciMLBase, solve
 using Ferrite: Ferrite, Lagrange, RefTriangle
 using FerriteGmsh: FerriteGmsh
 using Gmsh: Gmsh, gmsh
@@ -79,7 +79,7 @@ function axisym_problem(grid; tend, abstol = 1.0e-8)
     P2, P1 = Lagrange{RefTriangle, 2}(), Lagrange{RefTriangle, 1}()
     disc = FEMDiscretization(
         Ω, t; spaces = Dict(ur => P2, ut => P2, uz => P2, p => P1), pairing = Dict(eqs[4] => p),
-        ibp = Dict(eqs[i] => Weighted(r) for i in 1:3), natural = [Γaxis], initializealg = CheckInit(), abstol
+        ibp = Dict(eqs[i] => Weighted(r) for i in 1:3), natural = [Γaxis], abstol
     )
     return discretize(axisym, disc)
 end

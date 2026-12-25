@@ -89,7 +89,7 @@ end
     ]
     @named pdesys = PDESystem(eqs, bcs, [(x, y) ∈ Ω, t ∈ Interval(0.0, 2.0)], [t, x, y], [U, V, P], [])
     Q2, Q1 = Lagrange{RefQuadrilateral, 2}(), Lagrange{RefQuadrilateral, 1}()
-    disc = FEMDiscretization(Ω, t; spaces = Dict(u => Q2, v => Q2, p => Q1), pairing = Dict(eqs[3] => p), natural = [outlet], initializealg = CheckInit())
+    disc = FEMDiscretization(Ω, t; spaces = Dict(u => Q2, v => Q2, p => Q1), pairing = Dict(eqs[3] => p), natural = [outlet])
     prob = discretize(pdesys, disc)
     # The default `algebraic_abstol = :auto` detects the index-2 pressure despite its periodic identification rows, so the
     # problem carries the same tolerances as the non-periodic twin (1e8 on the algebraic rows) and no `abstol` is passed.

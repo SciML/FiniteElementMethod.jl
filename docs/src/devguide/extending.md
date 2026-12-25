@@ -219,4 +219,5 @@ How keywords reach the problem is stated on the [Extension contract](@ref) page;
 discretization sets itself. [`numeric_dae_problem`](@ref) takes the initialisation algorithm
 (`default_initializealg()`, `BrownFullBasicInit` with a ForwardDiff Newton solve) and `du0` (by
 default [`consistent_du0`](@ref)), and `_abstol` adds the per-row `abstol` of
-`algebraic_abstol`.
+`algebraic_abstol`. A scalar `abstol` at `solve` or `init` is expanded against that vector
+so the algebraic rows stay out of error control.
