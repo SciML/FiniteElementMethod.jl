@@ -30,7 +30,8 @@ gives a `PDENoTimeSolution`.
   - `quadrature`: quadrature order shared by all fields; `nothing` means `2p` for the
     highest Lagrange order `p`.
   - `test_space`: `Galerkin()` or [`SUPG`](@ref)`(τ; b)`, streamline-upwind Petrov–Galerkin
-    stabilisation of every equation; linear terms only, and `τ` cannot reference parameters.
+    stabilisation of every equation; linear terms only. `τ` and `b` may use parameters of the
+    `PDESystem`.
   - `ibp`: equation (or its index) `=>` `PDEBase.StrongForm` integration-by-parts policy.
   - `pairing`: equation `=>` dependent variable it is tested with, needed for an equation
     with no time derivative of its own, such as `0 ~ Dxx(v) + f`. In a steady system the
