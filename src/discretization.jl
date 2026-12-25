@@ -62,12 +62,12 @@ gives a `PDENoTimeSolution`.
   - `dirichlet`: how Dirichlet conditions enter the DAE (spec §7.3). The default `:algebraic`
     keeps every dof as an unknown and makes each prescribed row the algebraic equation
     `u_d = g_d(t)`. `:eliminate` removes the prescribed dofs: the unknowns are the free dofs
-    `fr`, the operators are `M[fr, fr]` and `K[fr, fr]` and the load is `F[fr] - K[fr, cd] g`;
-    nonlinear terms are evaluated at the full state with `u_cd = g` and keep their rows `fr`.
-    It needs Dirichlet data that are constant in time (they may vary in space); data that
-    depend on time raise `ArgumentError("dirichlet = :eliminate needs Dirichlet data that are
-    constant in time, but the condition on boundary piece <name> depends on time; use the default
-    dirichlet = :algebraic")` from `discretize`. A field whose dofs are all prescribed has no
+    `fr`, the operators are `M[fr, fr]` and `K[fr, fr]` and the load is `F[fr] - K[fr, cd] g(t) - M[fr, cd] g'(t)`;
+    nonlinear terms are evaluated at the full state with `u_cd = g(t)` and keep their rows `fr`.
+    Dirichlet data may depend on time and space. The rate `g'(t)` is computed with `ForwardDiff`, so data that
+    depend on time must accept `ForwardDiff.Dual` numbers, which the conditions of a `PDESystem` do.
+    Data that are constant in time need no rate and `g' = 0`.
+    A field whose dofs are all prescribed has no
     array unknown (its `FieldInfo.unknown` is `nothing`); if every dof of the problem is
     prescribed, `discretize` raises `ArgumentError("dirichlet = :eliminate leaves no unknowns
     because every dof is prescribed; use the default dirichlet = :algebraic")`. The solution

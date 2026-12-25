@@ -252,7 +252,14 @@ heat_operators(fe; kw...) = FEMOperators(fe.M, fe.K, fe.F, [:u => 1:length(fe.F)
         @test SciMLBase.successful_retcode(sol)
         @test sol(0.05) ≈ [-0.05, 0.05] atol = 1.0e-12
         @test sol.u[end] ≈ [-1.0, 1.0] atol = 1.0e-12
-        @test_throws ArgumentError("eliminate_dirichlet needs Dirichlet data that are constant in time") FiniteElementMethod.eliminate_dirichlet(ops2)
+        # Eliminating u2 = t leaves du1 = -du2 = -1, so u1 = -t, and the full state rebuilds u2 = g(t).
+        reduced2, elimination2 = FiniteElementMethod.eliminate_dirichlet(ops2)
+        prob2 = numeric_dae_problem(reduced2, zeros(1), (0.0, 1.0))
+        @test prob2.du0 ≈ [-1.0]
+        sol2 = solve(prob2, DImplicitEuler(); dt = 0.1, adaptive = false)
+        @test sol2.u[end] ≈ [-1.0] atol = 1.0e-12
+        @test FiniteElementMethod.full_state(elimination2, sol2.u[end], 1.0) ≈ [-1.0, 1.0] atol = 1.0e-12
+        @test FiniteElementMethod.full_state(elimination2, sol2(0.05), 0.05) ≈ [-0.05, 0.05] atol = 1.0e-12
         # Eliminating every dof of the first field leaves only the second as an unknown.
         A4 = spdiagm(-1 => fill(-1.0, 3), 0 => fill(2.0, 4), 1 => fill(-1.0, 3))
         ops4 = FEMOperators(A4, copy(A4), zeros(4), [:u => 1:2, :v => 3:4]; prescribed = [1, 2], dirichlet_values = 1.0)
@@ -261,7 +268,7 @@ heat_operators(fe; kw...) = FEMOperators(fe.M, fe.K, fe.F, [:u => 1:length(fe.F)
         @test reduced.load.load == [1.0, 0.0]
         prob4 = numeric_dae_problem(reduced, zeros(2), (0.0, 1.0))
         @test length(prob4.u0) == 2
-        @test FiniteElementMethod.full_state(elimination, [3.0, 4.0]) == [1.0, 1.0, 3.0, 4.0]
+        @test FiniteElementMethod.full_state(elimination, [3.0, 4.0], 0.0) == [1.0, 1.0, 3.0, 4.0]
         # Constant Dirichlet data gives du_d = 0.
         @test FiniteElementMethod.dirichlet_rates(ops.load, 0.0) == zeros(length(fe.prescribed))
     end

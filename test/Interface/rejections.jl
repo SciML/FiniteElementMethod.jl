@@ -53,13 +53,11 @@ end
 end
 
 # PDE:    the 2D heat equation, or a steady Laplace equation
-# Shows:  options that do not exist, a time-dependent condition with `dirichlet = :eliminate`, and a steady problem
+# Shows:  options that do not exist, and a steady problem
 #         paired with a time-dependent discretization (or the reverse) fail naming the fix.
 @testset "options and discretizations that do not fit the problem are rejected when the problem is built" begin
     @test_throws "codegen = :mtk is not supported; use the default codegen = :numeric" FEMDiscretization(Ω, t; codegen = :mtk)
     @test_throws "dirichlet must be :algebraic or :eliminate, got :condense" FEMDiscretization(Ω, t; dirichlet = :condense)
-    timed = [u(t, Γ) ~ sin(t) for Γ in (left, right, bottom, top)]
-    @test_throws "dirichlet = :eliminate needs Dirichlet data that are constant in time" lower([heat], [timed; ic]; dirichlet = :eliminate)
     @named steady = PDESystem([Dx(Dx(u(x, y))) + Dy(Dy(u(x, y))) ~ 0], [u(Γ) ~ 0 for Γ in (left, right, bottom, top)], [(x, y) ∈ Ω], [x, y], [u(x, y)], [])
     @named transient = PDESystem([heat], [dirichlet; ic], [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [])
     @test_throws "for a time-dependent problem write FEMDiscretization(Ω, t)" discretize(transient, FEMDiscretization(Ω))

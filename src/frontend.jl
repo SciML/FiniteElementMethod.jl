@@ -494,12 +494,6 @@ function _lower(pdesys, disc::FEMDiscretization)
     space, names, ips = _space(disc, ctx, an, dirichlet, periodic, pvals, t0, t1)
     _check_boundary_conditions(disc, an, ctx, periodic)
     timedep = findfirst(bc -> _depends(bc.g, [an.slots.T]), an.essential)
-    disc.dirichlet === :eliminate && timedep !== nothing && throw(
-        ArgumentError(
-            "dirichlet = :eliminate needs Dirichlet data that are constant in time, but the condition on boundary piece " *
-                "$(an.essential[timedep].piece.name) depends on time; use the default dirichlet = :algebraic"
-        )
-    )
     disc.dirichlet === :eliminate && !isempty(periodic) && throw(
         ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
     )
