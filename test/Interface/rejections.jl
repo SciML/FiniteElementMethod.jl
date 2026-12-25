@@ -39,14 +39,14 @@ end
 end
 
 # PDE:    heat equations with a time-dependent coefficient, a state-dependent mass, third order in space, second
-#         order in time, or a nonlinear Dirichlet condition, with zero Dirichlet data
+#         order in time without a velocity IC, or a nonlinear Dirichlet condition, with zero Dirichlet data
 # Shows:  an operator the Galerkin weak form cannot assemble is named in the error.
 @testset "equations outside the supported classes are rejected naming the term" begin
     varying = Dt(u(t, x, y)) ~ Dx((1 + t) * Dx(u(t, x, y))) + Dy((1 + t) * Dy(u(t, x, y)))
     @test_throws "time-dependent coefficients in the mass or stiffness operator are not supported" lower([varying], [dirichlet; ic])
     @test_throws "state-dependent mass" lower([(1 + u(t, x, y)^2) * Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))], [dirichlet; ic])
     @test_throws "third-order" lower([Dt(u(t, x, y)) ~ Dx(Dx(Dx(u(t, x, y))))], [dirichlet; ic])
-    @test_throws "second order in time; write as a first-order system" lower(
+    @test_throws "second order in time and needs an initial condition for its time derivative" lower(
         [Differential(t, 2)(u(t, x, y)) ~ Dx(Dx(u(t, x, y)))], [dirichlet; ic]
     )
     @test_throws "Dirichlet data must be linear in one field" lower([heat], [u(t, left)^2 ~ 1, u(t, right) ~ 0, u(t, bottom) ~ 0, u(t, top) ~ 0, ic])

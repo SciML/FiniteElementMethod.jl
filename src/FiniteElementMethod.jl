@@ -47,6 +47,7 @@ using PDEBase: StrongForm, MeshDomain, Region, boundarypiece, boundarypieces, No
 using PDEBase.StrongForm: Weighted
 include("discretization.jl")
 include("vector_ops.jl")
+include("second_order_time.jl")
 include("frontend.jl")
 _is_normal_derivative(op) = op isa NormalDerivative
 export FEMDiscretization, Galerkin, SUPG, add_boundary_pieces!, ferrite_grid
