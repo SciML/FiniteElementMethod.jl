@@ -205,7 +205,7 @@ PDEBase.supported_conditions(::FEMDiscretization) = PDEBase.SupportedConditions(
     notes = """
     Restrictions of this release:
 
-      - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
+      - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected, and so is a node that belongs to no cell.
       - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
       - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
       - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`. For `operators`, their identification is the matrix `P`. Pass `periodic_identification = true` to obtain `P`. The default call accepts periodic cases in which every dof of each pair is prescribed. Interface conditions between regions have no syntax; every field lives on the whole mesh.
