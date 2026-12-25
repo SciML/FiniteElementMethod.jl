@@ -49,7 +49,8 @@ Markdown.parse(repr(MIME"text/markdown"(), PDEBase.supported_conditions(disc)))
 
 Each dependent variable is one field with its own interpolation, given in `spaces`; fields
 without an entry get `Lagrange{RefShape, 1}()`. All fields share one quadrature rule, of order
-`2p` for the highest order `p` unless `quadrature` is given. A Taylor–Hood Stokes system pairs
+`2p` for the highest order `p` unless `quadrature` is given. A field in a space that is discontinuous across cells
+(`DiscontinuousLagrange`) is rejected when it spans more than one cell, because no interface terms are assembled. A Taylor–Hood Stokes system pairs
 a quadratic velocity with a linear pressure:
 
 ```julia

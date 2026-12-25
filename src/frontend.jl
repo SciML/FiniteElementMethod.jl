@@ -272,14 +272,27 @@ function _parameter_values(pdesys, ctx)
     end
 end
 
+# The number of cells a field lives on: its region's cell set, or the whole grid. An unknown cell set is
+# reported when the space is built.
+function _field_ncells(grid, disc, op)
+    haskey(disc.regions, op) || return Ferrite.getncells(grid)
+    set = String(disc.regions[op].name)
+    return haskey(grid.cellsets, set) ? length(grid.cellsets[set]) : Ferrite.getncells(grid)
+end
+
 function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
     grid = disc.domain.mesh
     shape = Ferrite.getrefshape(Ferrite.getcelltype(grid))
     names = Symbol[nameof(op) for op in ctx.ops]
     ips = [get(disc.spaces, op, Ferrite.Lagrange{shape, 1}()) for op in ctx.ops]
-    for (name, ip) in zip(names, ips)
+    for (op, name, ip) in zip(ctx.ops, names, ips)
         Ferrite.getrefshape(ip) == shape ||
             throw(ArgumentError("the interpolation $ip is not on the reference shape $shape of the mesh cells"))
+        ip isa Ferrite.DiscontinuousLagrange && _field_ncells(grid, disc, op) > 1 && throw(
+            ArgumentError(
+                lazy"the interpolation $ip for field $name is discontinuous across cells; no interface (jump or flux) terms are assembled, so use a continuous space such as Lagrange"
+            )
+        )
         applicable(Ferrite.getnbasefunctions, ip) ||
             throw(ArgumentError("Ferrite does not implement the interpolation $ip for field $name"))
     end
