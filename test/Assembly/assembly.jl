@@ -1,13 +1,14 @@
 # Generic Ferrite assembly driver (spec §6.5, §6.6, §10.1) against hand-written Ferrite loops.
 # Kernels are built by hand with the contract signature f(U, G, Ud, V, W, X, T, N, P).
-using FiniteElementMethod, Ferrite, LinearAlgebra, Random, Test
-using FiniteElementMethod: AssemblyContext, KernelSpec, assemble_linear, assemble_nonlinear
+using FiniteElementMethod, Ferrite, LinearAlgebra, Random, SparseArrays, Test, ModelingToolkit, DomainSets
+using FiniteElementMethod: AssemblyContext, KernelSpec, assemble_linear, assemble_linear!, assemble_nonlinear,
+    assemble_nonlinear!, assemble_sources!, NonlinearOperator, residual!, jacobian!
 
 relerr(A, B) = norm(A - B) / norm(B)
 # The DofHandler and the one CellValues/FacetValues pair all fields of `ctx` share.
 shared_values(ctx) = (; ctx.dh, cv = first(ctx.cellvalues), fv = first(ctx.facetvalues))
 
-function heat_context(n; neumann = "right", robin = "top", nfields = 1)
+function heat_context(n; neumann = "right", robin = "top", nfields = 1, threads::Bool = false)
     grid = generate_grid(Triangle, (n, n))
     ip = Lagrange{RefTriangle, 1}()
     dh = DofHandler(grid)
@@ -17,7 +18,7 @@ function heat_context(n; neumann = "right", robin = "top", nfields = 1)
     close!(dh)
     cv = CellValues(QuadratureRule{RefTriangle}(2), ip)
     fv = FacetValues(FacetQuadratureRule{RefTriangle}(2), ip)
-    return AssemblyContext(dh, [:u, :w][1:nfields], cv, fv, Dict(:neumann => neumann, :robin => robin))
+    return AssemblyContext(dh, [:u, :w][1:nfields], cv, fv, Dict(:neumann => neumann, :robin => robin); threads)
 end
 
 # Case (i): ∂ₜu = ∇·(k∇u) + xy + 1, k∂ₙu = k h on `right` (user wrote ∂ₙu = h),
@@ -436,4 +437,238 @@ end
     fv = FacetValues(FacetQuadratureRule{RefTriangle}(2), ip)
     @test_throws ArgumentError("the CellValues of fields u and w use different quadrature rules; all fields must share one rule: the same points, in the same order, with the same weights") AssemblyContext(dh, [:u, :w], (CellValues(qr, ip), CellValues(reversed, ip)), fv)
     @test AssemblyContext(dh, [:u, :w], (CellValues(qr, ip), CellValues(QuadratureRule{RefTriangle}(2), ip)), fv) isa AssemblyContext
+end
+
+# A sum of at most `ncells` contributions, reordered, moves by at most about one ulp per contribution
+# relative to the magnitude of the sum. This is an a priori bound, not a fit to a run.
+cell_sum_tol(reference, ncells) = ncells * eps(eltype(reference)) * max(one(eltype(reference)), norm(reference))
+
+function poisson_kernels()
+    bilinear(U, G, Ud, V, W, X, T, N, P) = sum(G[i] * W[i] for i in eachindex(W))
+    return (
+        KernelSpec(1, :bilinear, nothing, bilinear, nothing),
+        KernelSpec(1, :source, nothing, (U, G, Ud, V, W, X, T, N, P) -> -V, nothing),
+    )
+end
+
+"Hand-written ∫ ∇u·∇v and ∫ v, for one field, any dimension."
+function poisson_reference(dh, cv)
+    K = allocate_matrix(dh)
+    F = zeros(ndofs(dh))
+    n = getnbasefunctions(cv)
+    Ke, Fe = zeros(n, n), zeros(n)
+    assembler = start_assemble(K, F)
+    for cell in CellIterator(dh)
+        Ferrite.reinit!(cv, cell)
+        fill!(Ke, 0)
+        fill!(Fe, 0)
+        xs = getcoordinates(cell)
+        for q in 1:getnquadpoints(cv)
+            dΩ = getdetJdV(cv, q)
+            for i in 1:n
+                v, ∇v = shape_value(cv, q, i), shape_gradient(cv, q, i)
+                Fe[i] += v * dΩ
+                for j in 1:n
+                    Ke[i, j] += (∇v ⋅ shape_gradient(cv, q, j)) * dΩ
+                end
+            end
+        end
+        assemble!(assembler, celldofs(cell), Ke, Fe)
+    end
+    return K, F
+end
+
+@testset "threaded assembly" begin
+    Threads.nthreads() == 1 &&
+        @info "threaded assembly tests are running with one Julia thread; the color order is checked, concurrent writes are not"
+    @test heat_context(2).threads == false
+
+    @testset "heat, volume and facets, against the hand-written reference" begin
+        ctx = heat_context(8; threads = true)
+        ks = heat_kernels()
+        Kr, Mr, Fr = heat_reference(ctx, P_HEAT)
+        ncells = getncells(ctx.dh.grid)
+        A = assemble_linear(ctx, ks, P_HEAT)
+        for _ in 1:3
+            B = assemble_linear(ctx, ks, P_HEAT)
+            @test A.K == B.K && A.M == B.M && A.F == B.F
+        end
+        @test norm(A.K - Kr) ≤ cell_sum_tol(Kr, ncells)
+        @test norm(A.M - Mr) ≤ cell_sum_tol(Mr, ncells)
+        @test norm(A.F - Fr) ≤ cell_sum_tol(Fr, ncells)
+        # the keyword overrides a serial context
+        forced = assemble_linear(heat_context(8), ks, P_HEAT; threads = true)
+        @test forced.K == A.K && forced.M == A.M && forced.F == A.F
+        serial = assemble_linear(heat_context(8), ks, P_HEAT; threads = false)
+        @test norm(serial.K - Kr) ≤ 1.0e-14 * norm(Kr)
+        F = zeros(length(Fr))
+        assemble_sources!(F, ctx, ks, P_HEAT, 0.0)
+        @test F == assemble_sources!(zeros(length(Fr)), ctx, ks, P_HEAT, 0.0)
+        @test norm(F - Fr) ≤ cell_sum_tol(Fr, ncells)
+    end
+
+    @testset "facet-count errors keep their text when threaded" begin
+        ks = heat_kernels()
+        bogus = Set([FacetIndex(1, 1), FacetIndex(10^6, 1)])
+        @test_throws ArgumentError(
+            "piece neumann: assembled 1 facets, but its facet set has 2; the set must hold FacetIndex entries of this grid"
+        ) assemble_linear(heat_context(4; neumann = bogus), ks, P_HEAT; threads = true)
+        @test_throws ArgumentError(
+            "piece robin: assembled 0 facets, but its facet set has 1; the set must hold FacetIndex entries of this grid"
+        ) assemble_linear(heat_context(4; robin = Set([FacetIndex(1, 4)])), ks, P_HEAT; threads = true)
+    end
+
+    @testset "nonlinear residual and Jacobian" begin
+        ctx = heat_context(8; robin = Set{FacetIndex}(), threads = true)
+        ks = nonlinear_kernels()
+        u = randn(Xoshiro(1), ndofs(ctx.dh))
+        ref = nonlinear_reference(ctx, u)
+        ncells = getncells(ctx.dh.grid)
+        N = assemble_nonlinear(ctx, ks, u, Float64[])
+        again = assemble_nonlinear(ctx, ks, u, Float64[])
+        @test N.r == again.r && N.J == again.J
+        @test norm(N.r - ref) ≤ cell_sum_tol(ref, ncells)
+        op = NonlinearOperator(ctx, ks)
+        r = residual!(zeros(length(u)), op, u, Float64[], 0.0)
+        r2 = residual!(zeros(length(u)), op, u, Float64[], 0.0)
+        @test r == r2 == N.r
+        J = jacobian!(copy(op.J), op, u, Float64[], 0.0)
+        J2 = jacobian!(copy(op.J), op, u, Float64[], 0.0)
+        @test J == J2 == N.J
+        @test tangent_error(v -> assemble_nonlinear(ctx, ks, v, Float64[]).r, J, u) ≤ 1.0e-9
+    end
+
+    @testset "two subdomains that share interface nodes" begin
+        grid = generate_grid(Triangle, (8, 8))
+        left = Int[]
+        right = Int[]
+        for i in 1:getncells(grid)
+            xs = getcoordinates(grid, i)
+            x = sum(p -> p[1], xs) / length(xs)
+            push!(x <= 0 ? left : right, i)
+        end
+        @test !isempty(left) && !isempty(right)
+        ip = Lagrange{RefTriangle, 1}()
+        dh = DofHandler(grid)
+        add!(SubDofHandler(dh, left), :u, ip)
+        add!(SubDofHandler(dh, right), :u, ip)
+        close!(dh)
+        cv = CellValues(QuadratureRule{RefTriangle}(2), ip)
+        fv = FacetValues(FacetQuadratureRule{RefTriangle}(2), ip)
+        ctx = AssemblyContext(dh, [:u], cv, fv; threads = true)
+        Kr, Fr = poisson_reference(dh, cv)
+        A = assemble_linear(ctx, poisson_kernels(), Float64[])
+        B = assemble_linear(ctx, poisson_kernels(), Float64[])
+        @test A.K == B.K && A.F == B.F
+        ncells = getncells(grid)
+        @test norm(A.K - Kr) ≤ cell_sum_tol(Kr, ncells)
+        @test norm(A.F - Fr) ≤ cell_sum_tol(Fr, ncells)
+    end
+
+    @testset "shared CellValues across two fields" begin
+        grid = generate_grid(Triangle, (6, 6))
+        ip = Lagrange{RefTriangle, 1}()
+        dh = DofHandler(grid)
+        add!(dh, :u, ip)
+        add!(dh, :w, ip)
+        close!(dh)
+        cv = CellValues(QuadratureRule{RefTriangle}(2), ip)
+        fv = FacetValues(FacetQuadratureRule{RefTriangle}(2), ip)
+        ctx = AssemblyContext(dh, [:u, :w], cv, fv; threads = true)
+        @test ctx.cellvalues.u === ctx.cellvalues.w
+        ks = (
+            KernelSpec(1, :mass, nothing, (U, G, Ud, V, W, X, T, N, P) -> Ud[1] * V, nothing),
+            KernelSpec(2, :mass, nothing, (U, G, Ud, V, W, X, T, N, P) -> Ud[2] * V, nothing),
+            KernelSpec(1, :source, nothing, (U, G, Ud, V, W, X, T, N, P) -> -V, nothing),
+            KernelSpec(2, :source, nothing, (U, G, Ud, V, W, X, T, N, P) -> -V, nothing),
+        )
+        n = getnbasefunctions(cv)
+        M = allocate_matrix(dh)
+        F = zeros(ndofs(dh))
+        Me, Fe = zeros(2n, 2n), zeros(2n)
+        assembler = start_assemble(M, F)
+        for cell in CellIterator(dh)
+            Ferrite.reinit!(cv, cell)
+            fill!(Me, 0)
+            fill!(Fe, 0)
+            for q in 1:getnquadpoints(cv)
+                dΩ = getdetJdV(cv, q)
+                for f in 1:2
+                    rows = ((f - 1) * n + 1):(f * n)
+                    for i in 1:n
+                        v = shape_value(cv, q, i)
+                        Fe[rows[i]] += v * dΩ
+                        for j in 1:n
+                            Me[rows[i], rows[j]] += v * shape_value(cv, q, j) * dΩ
+                        end
+                    end
+                end
+            end
+            assemble!(assembler, celldofs(cell), Me, Fe)
+        end
+        A = assemble_linear(ctx, ks, Float64[])
+        B = assemble_linear(ctx, ks, Float64[])
+        @test A.M == B.M && A.F == B.F
+        ncells = getncells(grid)
+        @test norm(A.M - M) ≤ cell_sum_tol(M, ncells)
+        @test norm(A.F - F) ≤ cell_sum_tol(F, ncells)
+    end
+
+    @testset "3D tetrahedra" begin
+        grid = generate_grid(Tetrahedron, (4, 4, 4))
+        ip = Lagrange{RefTetrahedron, 1}()
+        dh = DofHandler(grid)
+        add!(dh, :u, ip)
+        close!(dh)
+        cv = CellValues(QuadratureRule{RefTetrahedron}(2), ip)
+        fv = FacetValues(FacetQuadratureRule{RefTetrahedron}(2), ip)
+        ctx = AssemblyContext(dh, [:u], cv, fv; threads = true)
+        Kr, Fr = poisson_reference(dh, cv)
+        A = assemble_linear(ctx, poisson_kernels(), Float64[])
+        B = assemble_linear(ctx, poisson_kernels(), Float64[])
+        @test A.K == B.K && A.F == B.F
+        ncells = getncells(grid)
+        @test norm(A.K - Kr) ≤ cell_sum_tol(Kr, ncells)
+        @test norm(A.F - Fr) ≤ cell_sum_tol(Fr, ncells)
+    end
+
+    @testset "Float32 storage" begin
+        ctx = heat_context(6; threads = true)
+        n = ndofs(ctx.dh)
+        M = allocate_matrix(SparseMatrixCSC{Float32, Int}, ctx.dh)
+        K, F = copy(M), zeros(Float32, n)
+        assemble_linear!(M, K, F, ctx, heat_kernels(), Float32.(P_HEAT))
+        M2 = allocate_matrix(SparseMatrixCSC{Float32, Int}, ctx.dh)
+        K2, F2 = copy(M2), zeros(Float32, n)
+        assemble_linear!(M2, K2, F2, ctx, heat_kernels(), Float32.(P_HEAT))
+        @test M == M2 && K == K2 && F == F2
+        Kr, Mr, Fr = heat_reference(heat_context(6), P_HEAT)
+        # Same allowance as test/Assembly/float32.jl: Float64 literals are rounded into Float32 element buffers.
+        @test relerr(K, Kr) ≤ 1.0e-5
+        @test relerr(M, Mr) ≤ 1.0e-5
+        @test relerr(F, Fr) ≤ 1.0e-5
+    end
+
+    @testset "FEMDiscretization threads the operators it assembles" begin
+        @variables x y u(..)
+        t = ModelingToolkit.t_nounits
+        Dx, Dy, Dt = Differential(x), Differential(y), Differential(t)
+        Ω = MeshDomain(FiniteElementMethod.rectangle_grid(Triangle, (4, 4)))
+        @test FEMDiscretization(Ω).threads == (Threads.nthreads() > 1)
+        @test FEMDiscretization(Ω; threads = false).threads == false
+        @test FEMDiscretization(Ω; threads = true).threads == true
+        sides = boundarypiece.(Ω, (:left, :right, :bottom, :top))
+        eq = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) + 1
+        bcs = [[u(t, Γ) ~ 0.0 for Γ in sides]; u(0, x, y) ~ 0.0]
+        domains = [(x, y) ∈ Ω, t ∈ DomainSets.Interval(0.0, 1.0)]
+        sys = ModelingToolkit.PDESystem([eq], bcs, domains, [t, x, y], [u(t, x, y)]; name = :thread_heat)
+        off = FiniteElementMethod.operators(sys, FEMDiscretization(Ω, t; threads = false))
+        on = FiniteElementMethod.operators(sys, FEMDiscretization(Ω, t; threads = true))
+        ncells = getncells(Ω.mesh)
+        @test norm(on.K - off.K) ≤ cell_sum_tol(off.K, ncells)
+        @test norm(on.M - off.M) ≤ cell_sum_tol(off.M, ncells)
+        @test norm(on.F - off.F) ≤ cell_sum_tol(off.F, ncells)
+        on2 = FiniteElementMethod.operators(sys, FEMDiscretization(Ω, t; threads = true))
+        @test on.K == on2.K && on.M == on2.M && on.F == on2.F
+    end
 end

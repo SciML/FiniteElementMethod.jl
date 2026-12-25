@@ -367,16 +367,17 @@ end
 # assemblers only scatters `Fe`.
 _finish_cell!(op::LinearOp{Nothing, Nothing}, dofs) = (Ferrite.assemble!(op.F, dofs, op.Fe); nothing)
 
-"Write `F = −∫source` of the `:source` kernels at time `t` into `F`."
-function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
+"Write `F = −∫source` of the `:source` kernels at time `t` into `F`. `threads` is as in [`assemble_linear`](@ref)."
+function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t; threads::Union{Nothing, Bool} = nothing)
     fill!(F, 0)
     ne = _max_ndofs(ctx.dh)
     op = LinearOp(nothing, nothing, F, zeros(ne, ne), zeros(ne, ne), zeros(eltype(F), ne))
-    _assemble!(op, ctx, _split(ctx, kernels, (:source,))..., p, t)
+    volume, groups = _split(ctx, kernels, (:source,))
+    _assemble!(op, ctx, volume, groups, p, t; threads)
     return F
 end
 
-function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
+function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet, threads::Bool)
     kernels = emit_kernels(wf)
     # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
@@ -385,7 +386,7 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
     static = Tuple(k for (k, td) in zip(kernels, timedep) if !td)
     dynamic = Tuple(k for (k, td) in zip(kernels, timedep) if td)
     pieces = Dict(bc.piece => space.pieces[bc.piece.name] for bc in wf.analysis.natural)
-    ctx = AssemblyContext(space.dh, space.fields, space.cellvalues, space.facetvalues, pieces)
+    ctx = AssemblyContext(space.dh, space.fields, space.cellvalues, space.facetvalues, pieces; threads)
     n = Ferrite.ndofs(space.dh)
     M, K, F = copy(space.pattern), copy(space.pattern), zeros(n)
     assemble_linear!(M, K, F, ctx, static, pvals; t = t0)
@@ -503,7 +504,7 @@ function _lower(pdesys, disc::FEMDiscretization)
     disc.dirichlet === :eliminate && !isempty(periodic) && throw(
         ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
     )
-    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing)
+    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing, disc.threads)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
     dirichlet_values!(view(u0, ops.prescribed), ops.load, t0)
     for (m, s) in ops.ties

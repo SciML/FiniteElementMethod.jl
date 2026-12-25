@@ -7,7 +7,8 @@ PDEBase.contains_point(grid::Ferrite.Grid, x) = _contains_point(grid, x)
 """
     FEMDiscretization(Ω::MeshDomain, t = nothing; spaces = Dict(), regions = Dict(),
         quadrature = nothing, test_space = Galerkin(), ibp = Dict(), pairing = Dict(),
-        codegen = :numeric, dirichlet = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check = :warn, kwargs...)
+        codegen = :numeric, dirichlet = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check = :warn,
+        threads = Threads.nthreads() > 1, kwargs...)
 
 Finite-element discretization of a `PDESystem` whose spatial domain is the mesh domain `Ω`
 (of a `Ferrite.Grid`), with time variable `t`. `discretize(pdesys, disc)` assembles the
@@ -74,6 +75,11 @@ gives a `PDENoTimeSolution`.
     still returns full fields, with `g` at the prescribed nodes, through `sol[u]`,
     `sol(t, x, y)`, traces and `write_vtk`; only `sol.original_sol` and the array unknowns
     hold the free dofs alone. `:algebraic` is recommended.
+  - `threads`: assemble with one Julia task per thread when `true`. The default is `Threads.nthreads() > 1`.
+    Cells that share a node are never assembled at the same time (Ferrite's grid coloring), and subdomains are
+    assembled one after another. The sums are deterministic for that coloring and not bitwise identical to the
+    serial cell order; `false` keeps the serial order. Assembly is shared-memory only: the mesh is not partitioned
+    and there is no distributed-memory assembly.
   - `codegen = :mtk` is reserved and raises; remaining keywords are
     passed to the `DAEProblem` (or the steady `NonlinearProblem`), where a keyword given at the
     `discretize` call wins. `iv`, `unknowns`, `du0`, `coordinate`, `name` and `parameters` are set
@@ -115,6 +121,7 @@ struct FEMDiscretization{T} <: PDEBase.AbstractMeshDiscretization
     natural::Vector{Symbol}
     boundary_check::Symbol
     algebraic_abstol::Union{Symbol, Nothing, Float64}
+    threads::Bool
     kwargs::NamedTuple
 end
 
@@ -147,7 +154,8 @@ end
 function FEMDiscretization(
         domain::PDEBase.MeshDomain, time = nothing; spaces = Dict(), regions = Dict(), quadrature = nothing,
         test_space = Galerkin(), ibp = Dict(), pairing = Dict(), codegen::Symbol = :numeric,
-        dirichlet::Symbol = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check::Symbol = :warn, kwargs...
+        dirichlet::Symbol = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check::Symbol = :warn,
+        threads::Bool = Threads.nthreads() > 1, kwargs...
     )
     domain.mesh isa Ferrite.Grid ||
         throw(ArgumentError("FEMDiscretization needs a MeshDomain of a Ferrite.Grid, got a mesh of type $(typeof(domain.mesh))"))
@@ -177,7 +185,8 @@ function FEMDiscretization(
         domain, time, Dict{Any, Ferrite.Interpolation}(_field_op(k) => ip for (k, ip) in spaces),
         Dict{Any, Any}(_field_op(k) => r for (k, r) in regions),
         quadrature, test_space, Dict{Any, StrongForm.IBPPolicy}(ibp), Dict{Equation, Any}(pairing),
-        codegen, dirichlet, unique(natural), boundary_check, algebraic_abstol isa Real ? Float64(algebraic_abstol) : algebraic_abstol, NamedTuple(kwargs)
+        codegen, dirichlet, unique(natural), boundary_check, algebraic_abstol isa Real ? Float64(algebraic_abstol) : algebraic_abstol,
+        threads, NamedTuple(kwargs)
     )
 end
 

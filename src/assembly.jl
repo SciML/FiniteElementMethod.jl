@@ -6,7 +6,7 @@
 # the trial functions of field `b` come from the values of field `b`, so fields of different order couple.
 
 """
-    AssemblyContext(dh, fields, cellvalues, facetvalues, pieces = Dict())
+    AssemblyContext(dh, fields, cellvalues, facetvalues, pieces = Dict(); threads::Bool = false)
 
 What the driver needs to assemble kernels: the `DofHandler`, its field names in equation/field index order, the
 `CellValues` and `FacetValues` of each field, and `pieces`, a map from boundary piece to its facet set, given as a
@@ -20,6 +20,13 @@ its state slots are zero.
 
 Each facet set is copied at construction, so changing the caller's set or the grid's facet sets afterwards does not
 affect the context; build a new one instead.
+
+With `threads = true`, each `SubDofHandler` is assembled by Ferrite's grid coloring: cells that share a node are
+different colors, and the cells of one color are split across Julia threads. Subdomains are still assembled one
+after another, so cells of different subdomains that share a node are not assembled at the same time. The coloring
+is computed on the first threaded assembly and reused. Summation order follows the coloring, so the entries are
+deterministic for that coloring and not bitwise identical to the serial cell loop. The default `threads = false`
+keeps the serial loop. This is shared-memory threading only; there is no distributed-memory assembly.
 """
 struct AssemblyContext{NF, DH <: Ferrite.DofHandler, CV <: NamedTuple, FV <: NamedTuple}
     dh::DH
@@ -28,9 +35,16 @@ struct AssemblyContext{NF, DH <: Ferrite.DofHandler, CV <: NamedTuple, FV <: Nam
     facetvalues::FV
     facetsets::Dict{Any, Any}
     facetcells::BitSet   # cells with a facet in some piece; the others skip the per-facet membership tests
+    threads::Bool
+    # One `Vector{Vector{Int}}` of cell ids per `SubDofHandler`, filled on the first threaded assembly.
+    # `Ref` rather than `Base.RefValue`: the latter is not a public name.
+    colors::Ref{Union{Nothing, Vector{Vector{Vector{Int}}}}}
 end
 
-function AssemblyContext(dh::Ferrite.DofHandler, fields, cv, fv, pieces = Dict())
+# The color cache is shared by `_fresh_values` copies and filled once. The lock covers that fill.
+const _ASSEMBLY_COLOR_LOCK = ReentrantLock()
+
+function AssemblyContext(dh::Ferrite.DofHandler, fields, cv, fv, pieces = Dict(); threads::Bool = false)
     fields = collect(Symbol, fields)
     names = Tuple(fields)
     cellvalues, facetvalues = _per_field(cv, names, "cell"), _per_field(fv, names, "facet")
@@ -55,7 +69,10 @@ function AssemblyContext(dh::Ferrite.DofHandler, fields, cv, fv, pieces = Dict()
     ncells = Ferrite.getncells(dh.grid)
     facetcells = BitSet(fi[1] for set in values(facetsets) for fi in set if 1 ≤ fi[1] ≤ ncells)
     NF = length(fields)
-    return AssemblyContext{NF, typeof(dh), typeof(cellvalues), typeof(facetvalues)}(dh, fields, cellvalues, facetvalues, facetsets, facetcells)
+    colors = Ref{Union{Nothing, Vector{Vector{Vector{Int}}}}}(nothing)
+    return AssemblyContext{NF, typeof(dh), typeof(cellvalues), typeof(facetvalues)}(
+        dh, fields, cellvalues, facetvalues, facetsets, facetcells, threads, colors
+    )
 end
 
 # Test and trial functions of different fields are paired by quadrature point, so every field's values must use the
@@ -106,58 +123,68 @@ allocate_pattern(ctx::AssemblyContext, ::Nothing) = Ferrite.allocate_matrix(ctx.
 allocate_pattern(ctx::AssemblyContext, ch) = Ferrite.allocate_matrix(ctx.dh, ch)
 
 """
-    assemble_linear(ctx, kernels, p; t = 0.0, ch = nothing) -> (; M, K, F)
+    assemble_linear(ctx, kernels, p; t = 0.0, ch = nothing, threads = nothing) -> (; M, K, F)
 
 Assemble the `:mass`, `:bilinear` and `:source` kernels into `M`, `K` and `F = −∫source`, sharing one sparsity
 pattern (from `allocate_matrix(dh, ch)` when a `ConstraintHandler` is given). Kernels with `coeffs` are contracted
 with the shape functions once per quadrature point; mass and bilinear kernels without are evaluated with a unit
 trial function, which is exact because they are linear in the state slots.
+
+`threads` overrides the context's flag for this call: `nothing` uses it, `true` assembles by grid color on Julia
+threads, and `false` keeps the serial cell loop. See [`AssemblyContext`](@ref).
 """
-function assemble_linear(ctx::AssemblyContext, kernels, p; t = 0.0, ch = nothing)
+function assemble_linear(ctx::AssemblyContext, kernels, p; t = 0.0, ch = nothing, threads::Union{Nothing, Bool} = nothing)
     K = allocate_pattern(ctx, ch)
     M = copy(K)
     F = zeros(Ferrite.ndofs(ctx.dh))
-    assemble_linear!(M, K, F, ctx, kernels, p; t)
+    assemble_linear!(M, K, F, ctx, kernels, p; t, threads)
     return (; M, K, F)
 end
 
 const LINEAR_KINDS = (:mass, :bilinear, :source)
 
 """
-    assemble_linear!(M, K, F, ctx, kernels, p; t = 0.0, kinds = (:mass, :bilinear, :source))
+    assemble_linear!(M, K, F, ctx, kernels, p; t = 0.0, kinds = (:mass, :bilinear, :source), threads = nothing)
 
 Assemble in place the kernels of `kinds` only: `M` is overwritten when `:mass` is in `kinds`, `K` when `:bilinear`
-is, `F` when `:source` is, and the others are left as they are.
+is, `F` when `:source` is, and the others are left as they are. `threads` is as in [`assemble_linear`](@ref).
 """
-function assemble_linear!(M, K, F, ctx::AssemblyContext, kernels, p; t = 0.0, kinds = LINEAR_KINDS)
+function assemble_linear!(M, K, F, ctx::AssemblyContext, kernels, p; t = 0.0, kinds = LINEAR_KINDS, threads::Union{Nothing, Bool} = nothing)
     ne = _max_ndofs(ctx.dh)
     aM = Ferrite.start_assemble(M; fillzero = :mass in kinds)
     aK = Ferrite.start_assemble(K; fillzero = :bilinear in kinds)
     :source in kinds && fill!(F, 0)
     op = LinearOp(aM, aK, F, zeros(eltype(M), ne, ne), zeros(eltype(K), ne, ne), zeros(eltype(F), ne))
-    _assemble!(op, ctx, _split(ctx, kernels, kinds)..., p, t)
+    volume, groups = _split(ctx, kernels, kinds)
+    _assemble!(op, ctx, volume, groups, p, t; mats = (M, K), threads)
     return M, K, F
 end
 
 """
-    assemble_nonlinear(ctx, kernels, u, p; t = 0.0, ch = nothing) -> (; r, J)
+    assemble_nonlinear(ctx, kernels, u, p; t = 0.0, ch = nothing, threads = nothing) -> (; r, J)
 
 Assemble the `:nonlinear` kernels at state `u` into the residual `r(u)` and its Jacobian `J = ∂r/∂u` in one pass,
-the Jacobian from each kernel's `tangent`.
+the Jacobian from each kernel's `tangent`. `threads` is as in [`assemble_linear`](@ref).
 """
-function assemble_nonlinear(ctx::AssemblyContext, kernels, u, p; t = 0.0, ch = nothing)
+function assemble_nonlinear(ctx::AssemblyContext, kernels, u, p; t = 0.0, ch = nothing, threads::Union{Nothing, Bool} = nothing)
     J = allocate_pattern(ctx, ch)
     r = zeros(Ferrite.ndofs(ctx.dh))
-    assemble_nonlinear!(r, J, ctx, kernels, u, p; t)
+    assemble_nonlinear!(r, J, ctx, kernels, u, p; t, threads)
     return (; r, J)
 end
 
-function assemble_nonlinear!(r, J, ctx::AssemblyContext, kernels, u, p; t = 0.0)
+"""
+    assemble_nonlinear!(r, J, ctx, kernels, u, p; t = 0.0, threads = nothing)
+
+Assemble the nonlinear residual and Jacobian in place. `threads` is as in [`assemble_linear`](@ref).
+"""
+function assemble_nonlinear!(r, J, ctx::AssemblyContext, kernels, u, p; t = 0.0, threads::Union{Nothing, Bool} = nothing)
     ne = _max_ndofs(ctx.dh)
     fill!(r, 0)
     T = eltype(r)
     op = NonlinearOp(Ferrite.start_assemble(J), r, zeros(eltype(J), ne, ne), zeros(T, ne), u, zeros(T, ne))
-    _assemble!(op, ctx, _split(ctx, kernels, (:nonlinear,))..., p, t)
+    volume, groups = _split(ctx, kernels, (:nonlinear,))
+    _assemble!(op, ctx, volume, groups, p, t; mats = (J,), threads)
     return r, J
 end
 
@@ -255,7 +282,11 @@ function _fuse(kernels)
     return Tuple(out)
 end
 
-function _assemble!(op, ctx::AssemblyContext{NF}, volume::Tuple, groups::Tuple, p, t) where {NF}
+_use_threads(ctx, ::Nothing) = ctx.threads
+_use_threads(ctx, flag::Bool) = flag
+
+function _assemble!(op, ctx::AssemblyContext{NF}, volume::Tuple, groups::Tuple, p, t; mats = (), threads = nothing) where {NF}
+    _use_threads(ctx, threads) && return _assemble_threaded!(op, ctx, volume, groups, p, t, mats)
     counts = zeros(Int, length(groups))
     # each values object once, also when fields share it
     cvs, fvs = values(ctx.cellvalues), values(ctx.facetvalues)
@@ -265,6 +296,11 @@ function _assemble!(op, ctx::AssemblyContext{NF}, volume::Tuple, groups::Tuple, 
         sop = _sized(op, Ferrite.ndofs_per_cell(sdh))
         _assemble_cells!(sop, ctx, sdh, cvs, fvs, unique_cvs, unique_fvs, ranges, volume, groups, counts, p, t)
     end
+    _check_facet_counts(groups, counts)
+    return nothing
+end
+
+function _check_facet_counts(groups, counts)
     for (g, (set, _, piece)) in enumerate(groups)
         counts[g] == length(set) ||
             throw(ArgumentError("piece $piece: assembled $(counts[g]) facets, but its facet set has $(length(set)); the set must hold FacetIndex entries of this grid"))
@@ -274,18 +310,215 @@ end
 
 # Function barrier: the kernels, values and ranges are concrete from here on.
 function _assemble_cells!(op, ctx, sdh, cvs, fvs, unique_cvs, unique_fvs, ranges, volume, groups, counts, p, t)
+    facetcells = ctx.facetcells
     for cell in Ferrite.CellIterator(sdh)
-        isempty(volume) || _reinit_all!(unique_cvs, cell)
-        _start_cell!(op, Ferrite.celldofs(cell))
-        xs = Ferrite.getcoordinates(cell)
-        _kernels!(op, volume, cvs, xs, ranges, p, t)
-        if !isempty(groups) && Ferrite.cellid(cell) in ctx.facetcells
-            for lf in 1:Ferrite.nfacets(cell)
-                fi = Ferrite.FacetIndex(Ferrite.cellid(cell), lf)
-                _facet_groups!(op, groups, counts, 1, fi, fvs, unique_fvs, xs, ranges, p, t)
-            end
+        _assemble_one_cell!(op, cell, cvs, fvs, unique_cvs, unique_fvs, ranges, volume, groups, counts, p, t, facetcells)
+    end
+    return nothing
+end
+
+# One cell of either the serial `CellIterator` or a worker's `CellCache`. `reinit!` has already been called on `cell`.
+@inline function _assemble_one_cell!(op, cell, cvs, fvs, unique_cvs, unique_fvs, ranges, volume, groups, counts, p, t, facetcells)
+    isempty(volume) || _reinit_all!(unique_cvs, cell)
+    dofs = Ferrite.celldofs(cell)
+    _start_cell!(op, dofs)
+    xs = Ferrite.getcoordinates(cell)
+    _kernels!(op, volume, cvs, xs, ranges, p, t)
+    cid = Ferrite.cellid(cell)
+    if !isempty(groups) && cid in facetcells
+        for lf in 1:Ferrite.nfacets(cell)
+            fi = Ferrite.FacetIndex(cid, lf)
+            _facet_groups!(op, groups, counts, 1, fi, fvs, unique_fvs, xs, ranges, p, t)
         end
-        _finish_cell!(op, Ferrite.celldofs(cell))
+    end
+    _finish_cell!(op, dofs)
+    return nothing
+end
+
+# Grid coloring is by shared nodes (Ferrite's `create_coloring`), which is enough while Dirichlet rows and periodic
+# ties are applied after this loop: during assembly a cell writes only its own dofs. Subdomains run one after another.
+function _assemble_threaded!(op, ctx::AssemblyContext{NF}, volume, groups, p, t, mats) where {NF}
+    counts = zeros(Int, length(groups))
+    cvs, fvs = values(ctx.cellvalues), values(ctx.facetvalues)
+    colors = _subdomain_colors(ctx)
+    for (s, sdh) in enumerate(ctx.dh.subdofhandlers)
+        ranges = ntuple(f -> _field_range(sdh, ctx.fields[f]), Val(NF))
+        sop = _sized(op, Ferrite.ndofs_per_cell(sdh))
+        _assemble_sdh_threaded!(sop, sdh, colors[s], cvs, fvs, ranges, volume, groups, counts, p, t, mats, ctx.facetcells)
+    end
+    _check_facet_counts(groups, counts)
+    return nothing
+end
+
+function _subdomain_colors(ctx)
+    cached = ctx.colors[]
+    cached === nothing || return cached
+    return lock(_ASSEMBLY_COLOR_LOCK) do
+        cached = ctx.colors[]
+        cached === nothing || return cached
+        computed = _color_subdomains(ctx)
+        ctx.colors[] = computed
+        return computed
+    end
+end
+
+function _color_subdomains(ctx)
+    grid = ctx.dh.grid
+    ncells = Ferrite.getncells(grid)
+    raw = Ferrite.create_coloring(grid)
+    colored = Vector{Vector{Vector{Int}}}(undef, length(ctx.dh.subdofhandlers))
+    for (s, sdh) in enumerate(ctx.dh.subdofhandlers)
+        member = falses(ncells)
+        for cell in Ferrite.CellIterator(sdh)
+            member[Ferrite.cellid(cell)] = true
+        end
+        colors = Vector{Vector{Int}}()
+        for color in raw
+            ids = Int[]
+            for id in color
+                member[id] && push!(ids, id)
+            end
+            isempty(ids) || push!(colors, ids)
+        end
+        colored[s] = colors
+    end
+    return colored
+end
+
+# Per-worker scratch. The first worker keeps the caller's assemblers; the others get `start_assemble(...; fillzero = false)`
+# so they add into the same matrix without clearing it. Values copies keep aliasing, so a shared values object is reinitialised once.
+struct _TaskAsm{OP, CC, CV, FV}
+    op::OP
+    cache::CC
+    cvs::CV
+    fvs::FV
+    counts::Vector{Int}
+end
+
+function _assemble_sdh_threaded!(op, sdh, colors, cvs, fvs, ranges, volume, groups, counts, p, t, mats, facetcells)
+    isempty(colors) && return nothing
+    widest = maximum(length, colors)
+    nstates = max(1, min(Threads.nthreads(), widest))
+    states = _task_states(op, sdh, cvs, fvs, mats, nstates, length(groups))
+    for color in colors
+        _assemble_color!(states, color, ranges, volume, groups, p, t, facetcells)
+    end
+    for state in states
+        counts .+= state.counts
+    end
+    return nothing
+end
+
+function _task_states(op, sdh, cvs, fvs, mats, nstates, ngroups)
+    first_state = _make_state(op, sdh, cvs, fvs, mats, ngroups, Val(false))
+    states = Vector{typeof(first_state)}(undef, nstates)
+    states[1] = first_state
+    for i in 2:nstates
+        states[i] = _make_state(op, sdh, cvs, fvs, mats, ngroups, Val(true))::typeof(first_state)
+    end
+    return states
+end
+
+function _make_state(op, sdh, cvs, fvs, mats, ngroups, ::Val{false})
+    return _TaskAsm(_worker_op(op, mats, Val(false)), Ferrite.CellCache(sdh), cvs, fvs, zeros(Int, ngroups))
+end
+function _make_state(op, sdh, cvs, fvs, mats, ngroups, ::Val{true})
+    return _TaskAsm(
+        _worker_op(op, mats, Val(true)), Ferrite.CellCache(sdh), _copy_keep_alias(cvs), _copy_keep_alias(fvs), zeros(Int, ngroups)
+    )
+end
+
+# `copy` is Ferrite 1.7's method for a private values object. `task_local_copy` is not defined in this release, and
+# a per-task cache could not mint one copy per worker from the calling task. Fields that share one values object
+# keep sharing the copy, so that object is still reinitialised once.
+function _copy_keep_alias(vs::T) where {T <: Tuple}
+    copies = Vector{Any}(undef, length(vs))
+    for i in eachindex(vs)
+        v = vs[i]
+        j = findfirst(k -> vs[k] === v, 1:(i - 1))
+        copies[i] = j === nothing ? copy(v) : copies[j]
+    end
+    return T(copies)
+end
+
+# Source-only assembly scatters the load vector; there is no matrix assembler to duplicate.
+# The `Val` argument is spelled out so these methods are stricter than the assembler methods below.
+function _source_worker(op::LinearOp)
+    n = size(op.Me, 1)
+    return LinearOp(nothing, nothing, op.F, zeros(eltype(op.Me), n, n), zeros(eltype(op.Ke), n, n), zeros(eltype(op.Fe), n))
+end
+_worker_op(op::LinearOp{Nothing, Nothing}, mats, ::Val{false}) = _source_worker(op)
+_worker_op(op::LinearOp{Nothing, Nothing}, mats, ::Val{true}) = _source_worker(op)
+function _worker_op(op::LinearOp, mats, ::Val{false})
+    n = size(op.Me, 1)
+    return LinearOp(op.aM, op.aK, op.F, zeros(eltype(op.Me), n, n), zeros(eltype(op.Ke), n, n), zeros(eltype(op.Fe), n))
+end
+function _worker_op(op::LinearOp, mats, ::Val{true})
+    n = size(op.Me, 1)
+    aM = Ferrite.start_assemble(mats[1]; fillzero = false)
+    aK = Ferrite.start_assemble(mats[2]; fillzero = false)
+    return LinearOp(aM, aK, op.F, zeros(eltype(op.Me), n, n), zeros(eltype(op.Ke), n, n), zeros(eltype(op.Fe), n))
+end
+function _residual_worker(op::NonlinearOp)
+    n = length(op.re)
+    T = eltype(op.re)
+    return NonlinearOp(nothing, op.r, zeros(eltype(op.Je), n, n), zeros(T, n), op.u, zeros(T, n))
+end
+_worker_op(op::NonlinearOp{Nothing}, mats, ::Val{false}) = _residual_worker(op)
+_worker_op(op::NonlinearOp{Nothing}, mats, ::Val{true}) = _residual_worker(op)
+function _worker_op(op::NonlinearOp, mats, ::Val{false})
+    n = length(op.re)
+    T = eltype(op.re)
+    return NonlinearOp(op.aJ, op.r, zeros(eltype(op.Je), n, n), zeros(T, n), op.u, zeros(T, n))
+end
+function _worker_op(op::NonlinearOp, mats, ::Val{true})
+    n = length(op.re)
+    T = eltype(op.re)
+    aJ = Ferrite.start_assemble(mats[1]; fillzero = false)
+    return NonlinearOp(aJ, op.r, zeros(eltype(op.Je), n, n), zeros(T, n), op.u, zeros(T, n))
+end
+
+function _assemble_color!(states, ids, ranges, volume, groups, p, t, facetcells)
+    n = length(ids)
+    ntasks = min(length(states), n, Threads.nthreads())
+    if ntasks <= 1
+        _assemble_ids!(states[1], ids, ranges, volume, groups, p, t, facetcells)
+        return nothing
+    end
+    # The caller assembles the first chunk, so the spawned tasks are at most `nthreads - 1`.
+    @sync begin
+        for part in 2:ntasks
+            chunk = @view ids[_chunk_range(n, ntasks, part)]
+            state = states[part]
+            Threads.@spawn _assemble_ids!($state, $chunk, $ranges, $volume, $groups, $p, $t, $facetcells)
+        end
+        _assemble_ids!(states[1], @view(ids[_chunk_range(n, ntasks, 1)]), ranges, volume, groups, p, t, facetcells)
+    end
+    return nothing
+end
+
+function _chunk_range(n, ntasks, part)
+    base, extra = divrem(n, ntasks)
+    start = (part - 1) * base + min(part - 1, extra) + 1
+    stop = start + base - (part <= extra ? 0 : 1)
+    return start:stop
+end
+
+# Recomputing the unique values here, and passing them into the method below, specialises that cell loop the way the
+# serial path does: one dynamic dispatch per chunk, then a concrete tuple of values objects.
+function _assemble_ids!(state, ids, ranges, volume, groups, p, t, facetcells)
+    cvs, fvs = state.cvs, state.fvs
+    _assemble_ids!(
+        state.op, state.cache, cvs, fvs, Tuple(unique(objectid, cvs)), Tuple(unique(objectid, fvs)),
+        ids, ranges, volume, groups, state.counts, p, t, facetcells
+    )
+    return nothing
+end
+
+function _assemble_ids!(op, cache, cvs, fvs, unique_cvs, unique_fvs, ids, ranges, volume, groups, counts, p, t, facetcells)
+    for id in ids
+        Ferrite.reinit!(cache, id)
+        _assemble_one_cell!(op, cache, cvs, fvs, unique_cvs, unique_fvs, ranges, volume, groups, counts, p, t, facetcells)
     end
     return nothing
 end
