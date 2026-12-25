@@ -175,6 +175,20 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         )
     end
 
+    @testset "unknowns of time only are rejected" begin
+        Ω = MeshDomain(rectangle_grid(Ferrite.Line, (4,)))
+        left, right = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+        eqs = [Dt(u(t, x)) ~ Dx(Dx(u(t, x))) + v(t), Dt(v(t)) ~ -v(t) + x]
+        bcs = [u(t, left) ~ 0, u(t, right) ~ 0, u(0, x) ~ 0, v(0) ~ 1]
+        msg = "v(t) depends on time only, but unknowns that depend on time alone are not supported: " *
+            "every unknown is a field on the mesh, so a lumped or global unknown cannot be coupled to the fields"
+        # listed as a dependent variable, listed as a parameter and listed nowhere
+        for (dvs, ps) in (([u(t, x), v(t)], []), ([u(t, x)], [v(t)]), ([u(t, x)], []))
+            @named pdesys = PDESystem(eqs, bcs, [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], dvs, ps)
+            @test_throws ArgumentError(msg) discretize(pdesys, FEMDiscretization(Ω, t))
+        end
+    end
+
     @testset "unknown spaces key" begin
         Ω = box()
         @test_throws ArgumentError(
