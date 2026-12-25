@@ -697,3 +697,15 @@ end
 @testset "The solution precompile workload runs" begin
     @test FiniteElementMethod.workload_solution() === nothing
 end
+
+@testset "Nodes that belong to no cell are rejected" begin
+    base = square_grid(2)
+    grid = Grid(getcells(base), [getnodes(base); Node(Vec(0.3, 0.3))])
+    unused = getnnodes(grid)
+    dh = DofHandler(grid)
+    add!(dh, :u, P1)
+    close!(dh)
+    @test_throws ArgumentError(
+        "the mesh has 1 node that belongs to no cell (first: node $unused at (0.3, 0.3)); remove unused nodes from the mesh"
+    ) heat_metadata(dh, (; u = P1); steady = true)
+end

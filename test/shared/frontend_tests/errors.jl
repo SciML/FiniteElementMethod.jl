@@ -202,6 +202,19 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         ) lower([heat], [ic], Ω)
     end
 
+    @testset "nodes that belong to no cell are rejected" begin
+        base = rectangle_grid(Triangle, (2, 2))
+        grid = Grid(Ferrite.getcells(base), [Ferrite.getnodes(base); Node(Vec(0.3, 0.3))])
+        for name in keys(base.facetsets)
+            Ferrite.addfacetset!(grid, name, Ferrite.getfacetset(base, name))
+        end
+        Ω = MeshDomain(grid)
+        unused = Ferrite.getnnodes(grid)
+        @test_throws ArgumentError(
+            "the mesh has 1 node that belongs to no cell (first: node $unused at (0.3, 0.3)); remove unused nodes from the mesh"
+        ) lower([heat], [dirichlet(Ω); ic], Ω)
+    end
+
     @testset "opaque coefficient functions" begin
         Ω = box()
         state = Dt(u(t, x, y)) ~ opaque(u(t, x, y)) * Dx(u(t, x, y))
