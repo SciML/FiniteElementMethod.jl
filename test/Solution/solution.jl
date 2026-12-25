@@ -694,6 +694,27 @@ end
     end
 end
 
+@testset "Point evaluation at many times does not keep every interpolated state" begin
+    grid = with_inlet(square_grid(32))
+    prob, syms = heat_problem(grid, (; u = P1); tend = 1.0)
+    sol = solve(prob, DFBDF(); saveat = 0.1)
+    (; t, x, y, u, Γ) = syms
+    U = u(t, x, y)
+    ndofs = length(sol.original_sol.u[1])
+    nt = 400
+    ts = collect(range(sol.t[1], sol.t[end]; length = nt))
+    batched = sol(ts, 0.2, 0.3; dv = U)
+    @test batched == [sol(tk, 0.2, 0.3; dv = U) for tk in ts]
+    @test sol(ts, Γ; dv = U) == _stack_rows([sol(tk, Γ; dv = U) for tk in ts])
+    @test sol(ts, 0.2, 0.3; dv = 2U) == 2 .* batched
+    # Keeping one interpolated dof vector per time costs about `nt * ndofs * sizeof(T)` bytes.
+    # Streaming one working state stays well below half of that.
+    sol(ts, 0.2, 0.3; dv = U)
+    kept_states = nt * ndofs * sizeof(Float64)
+    @test (@allocated sol(ts, 0.2, 0.3; dv = U)) < kept_states ÷ 2
+    @test (@allocated sol(ts, 0.2, 0.3; dv = 2U)) < kept_states
+end
+
 @testset "The solution precompile workload runs" begin
     @test FiniteElementMethod.workload_solution() === nothing
 end
