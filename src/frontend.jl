@@ -264,12 +264,38 @@ end
 
 function _parameter_values(pdesys, ctx)
     ps = pdesys.ps isa SciMLBase.NullParameters ? () : pdesys.ps
-    given = Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
-    return map(ctx.params) do p
+    given = Dict{Any, Any}()
+    for p in ps
+        p isa Pair || continue
+        key, val = unwrap(p.first), p.second
+        if SymbolicUtils.symtype(key) <: AbstractArray
+            elems = unwrap.(vec(collect(Symbolics.scalarize(key))))
+            val isa AbstractArray || throw(
+                ArgumentError(
+                    "parameter $key is an array, so its value must be an array of numbers with one entry per element, as $key => [...]"
+                )
+            )
+            flat = vec(collect(val))
+            length(flat) == length(elems) || throw(
+                ArgumentError(
+                    "parameter $key has $(length(elems)) elements but the value has length $(length(flat))"
+                )
+            )
+            for (e, v) in zip(elems, flat)
+                v isa Number || throw(ArgumentError("parameter $e needs a numeric value in the PDESystem, as $e => value"))
+                given[e] = v
+            end
+        else
+            given[key] = val
+        end
+    end
+    out = Vector{Float64}(undef, length(ctx.params))
+    for (i, p) in enumerate(ctx.params)
         haskey(given, p) && given[p] isa Number ||
             throw(ArgumentError("parameter $p needs a numeric value in the PDESystem, as $p => value"))
-        Float64(given[p])
+        out[i] = Float64(given[p])
     end
+    return out
 end
 
 function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
@@ -342,8 +368,9 @@ end
 
 # The Dirichlet values at `t` are evaluated from the symbolic data rather than through the
 # ConstraintHandler so that `dirichlet_rates` can differentiate them; like Ferrite, the condition
-# added last wins on a dof shared by two pieces.
-function _dirichlet_values(space, dirichlet, coords, pvals, t0)
+# added last wins on a dof shared by two pieces. The owner of each dof is fixed by the mesh, so
+# reassembly reuses it and only re-evaluates `g(x, t, p)`.
+function _dirichlet_owner(space, dirichlet)
     owner = zeros(Int, Ferrite.ndofs(space.dh))
     for (i, (Γ, f, _)) in enumerate(dirichlet)
         ch = Ferrite.ConstraintHandler(space.dh)
@@ -351,15 +378,152 @@ function _dirichlet_values(space, dirichlet, coords, pvals, t0)
         Ferrite.close!(ch)
         owner[ch.prescribed_dofs] .= i
     end
-    gs = [g for (_, _, g) in dirichlet]
-    dofs = prescribed_dofs(space)
-    position = Dict(d => k for (k, d) in enumerate(dofs))
+    return owner
+end
+
+# What a later parameter value needs in order to assemble the same operators again. The kernels,
+# the sparsity pattern and the Dirichlet ownership are fixed at discretization; only `p` changes.
+struct AssemblyPrep
+    ctx::Any
+    static::Any
+    dynamic::Any
+    pattern::SparseMatrixCSC{Float64, Int}
+    fields::Vector{Pair{Symbol, UnitRange{Int}}}
+    prescribed::Vector{Int}
+    ties::Vector{Pair{Int, Int}}
+    gs::Vector{Any}
+    owner::Vector{Int}
+    coords::Any
+    classes::Any
+    position::Dict{Int, Int}
+    t0::Float64
+    timedep_dirichlet::Bool
+    nonlinear_template::Any
+    eliminate::Bool
+    affects::Bool
+end
+
+struct OperatorRecipe
+    prep::AssemblyPrep
+    syms::Vector{Any}
+    assembled::Vector{Float64}
+    differential_vars::BitVector
+    lock::ReentrantLock
+end
+
+const _DUAL_PARAMETER = "a parameter value is a Dual number and an operator or boundary value depends on it; reassembling at Float64(value) would drop the partials, so parameter derivatives through assembly are not supported. Evaluate the residual at floating-point parameter values"
+const _DIFFVAR_PARAMETER = "the new parameter values change which unknowns are differential; differential_vars is fixed when the problem is built, so discretize again at these values"
+
+# A parameter that occurs in a volume or facet integrand, or in Dirichlet data. An unused
+# parameter is accepted by `remake` and does not rebuild the operators.
+function _parameters_affect(wf, an)
+    any(term -> term.paramdep, vcat(wf.volume, wf.facet)) && return true
+    return any(bc -> _depends(bc.g, an.slots.P), an.essential)
+end
+
+function _parameter_parent(q)
+    q = unwrap(q)
+    SymbolicUtils.iscall(q) && SymbolicUtils.operation(q) === getindex || return nothing
+    return unwrap(first(SymbolicUtils.arguments(q)))
+end
+
+function _parameter_floats(vals)
+    if vals isa Number
+        vals isa ForwardDiff.Dual && throw(ArgumentError(_DUAL_PARAMETER))
+        return Float64[Float64(vals)]
+    end
+    out = Vector{Float64}(undef, length(vals))
+    for (i, v) in enumerate(vals)
+        v isa ForwardDiff.Dual && throw(ArgumentError(_DUAL_PARAMETER))
+        out[i] = Float64(v)
+    end
+    return out
+end
+
+_values_match(assembled, floats) = length(assembled) == length(floats) && all(isequal(a, c) for (a, c) in zip(assembled, floats))
+
+function _assemble_raw(prep::AssemblyPrep, pvals)
+    ctx = _fresh_values(prep.ctx)
+    n = size(prep.pattern, 1)
+    M, K, F = copy(prep.pattern), copy(prep.pattern), zeros(n)
+    assemble_linear!(M, K, F, ctx, prep.static, pvals; t = prep.t0)
+    load = if isempty(prep.dynamic)
+        F
+    else
+        dynamic, base = prep.dynamic, prep.ctx
+        function (out, t)
+            assemble_sources!(out, _fresh_values(base), dynamic, pvals, t)
+            out .+= F
+            return out
+        end
+    end
+    nonlinear = prep.nonlinear_template === nothing ? nothing : FEMNonlinear(prep.nonlinear_template, pvals)
+    dofs, gs, owner, coords = prep.prescribed, prep.gs, prep.owner, prep.coords
+    classes, position = prep.classes, prep.position
     function values!(out, t)
-        foreach(((k, d),) -> out[k] = gs[owner[d]](coords[d], t, pvals), enumerate(dofs))
-        check_agreement(space.classes, d -> out[position[d]], t)
+        for (k, d) in enumerate(dofs)
+            out[k] = gs[owner[d]](coords[d], t, pvals)
+        end
+        check_agreement(classes, d -> out[position[d]], t)
         return out
     end
-    return values!, values!(zeros(length(dofs)), t0)
+    values0 = values!(zeros(length(dofs)), prep.t0)
+    return (; M, K, load, nonlinear, values!, values0)
+end
+
+function _stamp_load(ops::FEMOperators, assembled, boundary)
+    F = ops.load
+    stamped = FEMLoad(F.load, F.prescribed, F.values, F.n; assembled = collect(Float64, assembled), boundary = collect(Float64, boundary))
+    return FEMOperators(ops.M, ops.K, stamped, ops.fields, ops.prescribed, ops.differential_vars, ops.jac_prototype, ops.nonlinear, ops.ties)
+end
+
+# Full operators at `pvals`, then the same Dirichlet elimination the problem was built with.
+# The reduced load records `assembled` and the full Dirichlet data in `boundary`.
+function problem_operators(prep::AssemblyPrep, pvals)
+    raw = _assemble_raw(prep, pvals)
+    gfun = prep.timedep_dirichlet ? raw.values! : raw.values0
+    ops = FEMOperators(
+        raw.M, raw.K, raw.load, prep.fields;
+        prescribed = prep.prescribed, dirichlet_values = gfun, nonlinear = raw.nonlinear, ties = prep.ties,
+    )
+    boundary = raw.values0
+    if prep.eliminate
+        ops, elimination = eliminate_dirichlet(ops)
+        boundary = elimination.values
+    end
+    return _stamp_load(ops, pvals, boundary)
+end
+
+function _install_operators(setter, p, ops)
+    values = ops.nonlinear === nothing ? (FEMOp(ops.M), FEMOp(ops.K), ops.load) :
+        (FEMOp(ops.M), FEMOp(ops.K), ops.load, ops.nonlinear)
+    setter(p, values)
+    return nothing
+end
+
+# Rebuild the operators stored in this problem's `p` when its PDE parameter values differ from
+# the ones recorded on its load. A load that records none is a user replacement: keep it and
+# require the original parameter values. The lock covers only the read and the write of `p`;
+# two threads may assemble the same value, and each installs its own operators.
+function materialize_operators(recipe::OperatorRecipe, p, get_params, get_load, setter)
+    recipe.prep.affects || return nothing
+    floats = _parameter_floats(get_params(p))
+    F = get_load(p)
+    if !(F isa FEMLoad) || isempty(F.assembled)
+        check_assembled_values(recipe.syms, recipe.assembled, floats)
+        return nothing
+    end
+    _values_match(F.assembled, floats) && return nothing
+    ops = problem_operators(recipe.prep, floats)
+    ops.differential_vars == recipe.differential_vars || throw(ArgumentError(_DIFFVAR_PARAMETER))
+    @lock recipe.lock begin
+        F2 = get_load(p)
+        if F2 isa FEMLoad && !isempty(F2.assembled) && _values_match(F2.assembled, floats)
+            return nothing
+        end
+        _install_operators(setter, p, ops)
+    end
+    return nothing
 end
 
 # Source-only assembly through m1's cell loop: the time-dependent load is re-evaluated at every
@@ -376,7 +540,7 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
     return F
 end
 
-function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
+function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet, eliminate, affects)
     kernels = emit_kernels(wf)
     # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
@@ -386,20 +550,28 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
     dynamic = Tuple(k for (k, td) in zip(kernels, timedep) if td)
     pieces = Dict(bc.piece => space.pieces[bc.piece.name] for bc in wf.analysis.natural)
     ctx = AssemblyContext(space.dh, space.fields, space.cellvalues, space.facetvalues, pieces)
-    n = Ferrite.ndofs(space.dh)
-    M, K, F = copy(space.pattern), copy(space.pattern), zeros(n)
-    assemble_linear!(M, K, F, ctx, static, pvals; t = t0)
-    load = isempty(dynamic) ? F : (out, t) -> (assemble_sources!(out, _fresh_values(ctx), dynamic, pvals, t); out .+= F)
-    nonlinear = any(k -> k.kind === :nonlinear, kernels) ?
-        FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern), pvals) : nothing
+    prescribed = collect(Int, prescribed_dofs(space))
     coords = _dof_coordinates(space)
-    values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
-    ops = FEMOperators(
-        M, K, load, [name => field_range(space, name) for name in names];
-        prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
+    fields = Pair{Symbol, UnitRange{Int}}[name => field_range(space, name) for name in names]
+    template = any(k -> k.kind === :nonlinear, kernels) ?
+        NonlinearOperator(_fresh_values(ctx), kernels; pattern = copy(space.pattern)) : nothing
+    prep = AssemblyPrep(
+        ctx, static, dynamic, SparseMatrixCSC{Float64, Int}(space.pattern), fields, prescribed,
+        collect(Pair{Int, Int}, space.ties), Any[g for (_, _, g) in dirichlet], _dirichlet_owner(space, dirichlet),
+        coords, space.classes, Dict(d => k for (k, d) in enumerate(prescribed)), Float64(t0), timedep_dirichlet,
+        template, eliminate, affects,
     )
-    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet)
-    return ops, coords, raw
+    raw_asm = _assemble_raw(prep, pvals)
+    gfun = timedep_dirichlet ? raw_asm.values! : raw_asm.values0
+    ops = FEMOperators(
+        raw_asm.M, raw_asm.K, raw_asm.load, fields;
+        prescribed, dirichlet_values = gfun, nonlinear = raw_asm.nonlinear, ties = prep.ties,
+    )
+    raw = (;
+        M = raw_asm.M, K = raw_asm.K, load = raw_asm.load, nonlinear = raw_asm.nonlinear !== nothing,
+        prescribed, dirichlet_values = raw_asm.values0, timedep_dirichlet,
+    )
+    return ops, coords, raw, prep
 end
 
 function _initial_values(ics, ctx, space, coords, an, names, pvals)
@@ -503,7 +675,8 @@ function _lower(pdesys, disc::FEMDiscretization)
     disc.dirichlet === :eliminate && !isempty(periodic) && throw(
         ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
     )
-    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing)
+    affects = _parameters_affect(wf, an)
+    ops, coords, raw, prep = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing, disc.dirichlet === :eliminate, affects)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
     dirichlet_values!(view(u0, ops.prescribed), ops.load, t0)
     for (m, s) in ops.ties
@@ -511,10 +684,13 @@ function _lower(pdesys, disc::FEMDiscretization)
     end
     elimination = nothing
     unknown_u0 = u0
+    boundary = raw.dirichlet_values
     if disc.dirichlet === :eliminate
         ops, elimination = eliminate_dirichlet(ops)
         unknown_u0 = u0[elimination.free]
+        boundary = elimination.values
     end
+    isempty(pvals) || (ops = _stamp_load(ops, pvals, boundary))
     iv = disc.time
     unknowns = map(ops.fields) do (name, r)
         steady ? only(@variables $name[1:length(r)]) : only(@variables $name(iv)[1:length(r)])
@@ -527,19 +703,34 @@ function _lower(pdesys, disc::FEMDiscretization)
     pieces = Dict{Any, String}(Γ => String(Γ.name) for Γ in PDEBase.boundarypieces(disc.domain))
     md = FEMMetadata(space, iv, v.x̄, fields, pieces, pdesys; u0, elimination)
     parameters = [q => v for (q, v) in zip(ctx.params, pvals)]
+    # Scalar elements of one array stay in this order. ModelingToolkit groups them under the
+    # parent, so `remake(prob; p = [q => ...])` addresses that parent; the kernel vector does not.
+    recipe = isempty(pvals) ? nothing :
+        OperatorRecipe(prep, Any[q for (q, _) in parameters], copy(pvals), copy(ops.differential_vars), ReentrantLock())
     selfnonlinear = Set(names[f] for f in 1:an.nfields if _nonlinear_in_own_field(wf, an, f))
-    return (; ops, u0 = unknown_u0, tspan = (t0, t1), md, iv, unknowns, name = nameof(pdesys), parameters, selfnonlinear, raw, full_u0 = u0)
+    return (; ops, u0 = unknown_u0, tspan = (t0, t1), md, iv, unknowns, name = nameof(pdesys), parameters, recipe, selfnonlinear, raw, full_u0 = u0)
 end
 
 # The parameters of a steady problem as a symbolic container, so `remake(prob; p = [k => 3.0])` resolves `k` to its
-# slot in `p` and reaches the same check as `remake(prob; p = [3.0])`, instead of leaving `p` unchanged.
+# slot in `p` and reaches the same reassembly as `remake(prob; p = [3.0])`, instead of leaving `p` unchanged.
+# An array parameter is stored as its scalar elements; `parameter_index` of the parent returns those slots.
 struct SteadyParameters
     syms::Vector{Any}
 end
 
 SymbolicIndexingInterface.parameter_symbols(sys::SteadyParameters) = sys.syms
 SymbolicIndexingInterface.is_parameter(sys::SteadyParameters, sym) = parameter_index(sys, sym) !== nothing
-SymbolicIndexingInterface.parameter_index(sys::SteadyParameters, sym) = findfirst(q -> isequal(q, sym), sys.syms)
+function SymbolicIndexingInterface.parameter_index(sys::SteadyParameters, sym)
+    i = findfirst(q -> isequal(q, sym), sys.syms)
+    i !== nothing && return i
+    parent = unwrap(sym)
+    idxs = Int[]
+    for (k, q) in enumerate(sys.syms)
+        p = _parameter_parent(q)
+        p !== nothing && isequal(p, parent) && push!(idxs, k)
+    end
+    return isempty(idxs) ? nothing : idxs
+end
 SymbolicIndexingInterface.variable_symbols(::SteadyParameters) = []
 SymbolicIndexingInterface.is_variable(::SteadyParameters, sym) = false
 SymbolicIndexingInterface.variable_index(::SteadyParameters, sym) = nothing
@@ -549,31 +740,139 @@ SymbolicIndexingInterface.is_time_dependent(::SteadyParameters) = false
 SymbolicIndexingInterface.is_observed(::SteadyParameters, sym) = false
 SymbolicIndexingInterface.constant_structure(::SteadyParameters) = true
 
+# One steady problem and its remakes share this assembly. The cache is keyed by the parameter
+# vector, and the stored values catch an in-place edit of that same vector. The lock covers the
+# dictionary only, so two threads may assemble one value and the later write replaces the earlier.
+struct SteadyAssembly
+    prep::AssemblyPrep
+    ops0::FEMOperators
+    F0::Vector{Float64}
+    vals0::Vector{Float64}
+    t0::Float64
+    lock::ReentrantLock
+    cache::WeakKeyDict{Any, Any}
+end
+
+struct SteadyResidual
+    asm::SteadyAssembly
+end
+
+struct SteadyJacobian
+    asm::SteadyAssembly
+end
+
+function _steady_cached(asm::SteadyAssembly, p, floats)
+    try
+        @lock asm.lock begin
+            cached = get(asm.cache, p, nothing)
+            cached !== nothing && _values_match(cached.vals, floats) && return (cached.ops, cached.F)
+        end
+    catch
+        return nothing
+    end
+    return nothing
+end
+
+function _steady_store!(asm::SteadyAssembly, p, floats, ops, F)
+    try
+        @lock asm.lock begin
+            asm.cache[p] = (vals = copy(floats), ops = ops, F = F)
+        end
+    catch
+        nothing
+    end
+    return nothing
+end
+
+function _steady_current(asm::SteadyAssembly, p)
+    floats = _parameter_floats(p)
+    _values_match(asm.vals0, floats) && return asm.ops0, asm.F0
+    cached = _steady_cached(asm, p, floats)
+    cached === nothing || return cached
+    ops = problem_operators(asm.prep, floats)
+    ops.differential_vars == asm.ops0.differential_vars || throw(ArgumentError(_DIFFVAR_PARAMETER))
+    F = load!(zeros(ops.load.n), ops.load, asm.t0)
+    _steady_store!(asm, p, floats, ops, F)
+    return ops, F
+end
+
+function (r::SteadyResidual)(res, u, p)
+    ops, F = _steady_current(r.asm, p)
+    mul!(res, ops.K, u)
+    res .-= F
+    N = ops.nonlinear
+    N === nothing || add_nonlinear!(res, N, u, r.asm.t0)
+    return nothing
+end
+
+function (j::SteadyJacobian)(J, u, p)
+    ops, _ = _steady_current(j.asm, p)
+    check_pattern(J, ops.K, "the Jacobian")
+    copyto!(nonzeros(J), nonzeros(ops.K))
+    N = ops.nonlinear
+    N === nothing || add_nonlinear_jacobian!(J, N, u, j.asm.t0)
+    return nothing
+end
+
+function steady_boundary(f::SteadyResidual, prob)
+    ops, _ = _steady_current(f.asm, prob.p)
+    return isempty(ops.load.boundary) ? nothing : ops.load.boundary
+end
+
+# NonlinearSolve differentiates a Dual-parameter solve after assembling at `Float64(p)`.
+# That drops the derivative of every operator that depends on `p`, and it also reads
+# `sol.u` after the PDE wrapper has replaced the state vector. Reject it first.
+function SciMLBase.__solve(
+        prob::SciMLBase.NonlinearProblem{
+            <:Any, <:Any, <:AbstractVector{<:ForwardDiff.Dual}, <:Any, <:Any, <:FEMMetadata,
+        },
+        alg::NonlinearSolveFirstOrder.GeneralizedFirstOrderAlgorithm,
+        args...; kwargs...
+    )
+    residual = _residual_callable(prob.f)
+    if residual isa SteadyResidual && residual.asm.prep.affects
+        throw(ArgumentError(_DUAL_PARAMETER))
+    end
+    base = NonlinearSolveFirstOrder.NonlinearSolveBase
+    sol, partials = base.nonlinearsolve_forwarddiff_solve(prob, alg, args...; kwargs...)
+    dual_soln = base.nonlinearsolve_dual_solution(sol.u, partials, prob.p)
+    return SciMLBase.build_solution(
+        prob, alg, dual_soln, sol.resid; sol.retcode, sol.stats, sol.original
+    )
+end
+
 # `K u + N(u, t0) - F` with the Dirichlet rows `u_d - g_d`: `K` holds `e_d`, `F` holds `g_d` and `N` is zero there.
+# Parameters that do not appear in the operators leave `K` and `F` as assembled. The others are reassembled
+# into new matrices for the parameter vector that is passed in, including after `remake` and after `prob.p[i] = `.
 function _steady_problem(parts; kwargs...)
     (; ops) = parts
     t0 = first(parts.tspan)
-    F = load!(zeros(length(parts.u0)), ops.load, t0)
-    N = ops.nonlinear
-    syms = [q for (q, _) in parts.parameters]
-    assembled = [v for (_, v) in parts.parameters]
-    check_parameters(p) = isempty(syms) || check_assembled_values(syms, assembled, p)
-    function f!(res, u, p)
-        check_parameters(p)
-        mul!(res, ops.K, u)
-        res .-= F
-        N === nothing || add_nonlinear!(res, N, u, t0)
-        return nothing
+    syms = Any[q for (q, _) in parts.parameters]
+    assembled = Float64[v for (_, v) in parts.parameters]
+    recipe = parts.recipe
+    sys = isempty(syms) ? nothing : SteadyParameters(syms)
+    p0 = isempty(syms) ? SciMLBase.NullParameters() : copy(assembled)
+    if recipe === nothing || !recipe.prep.affects
+        F = load!(zeros(length(parts.u0)), ops.load, t0)
+        N = ops.nonlinear
+        function f!(res, u, p)
+            mul!(res, ops.K, u)
+            res .-= F
+            N === nothing || add_nonlinear!(res, N, u, t0)
+            return nothing
+        end
+        function jac!(J, u, p)
+            check_pattern(J, ops.K, "the Jacobian")
+            copyto!(nonzeros(J), nonzeros(ops.K))
+            N === nothing || add_nonlinear_jacobian!(J, N, u, t0)
+            return nothing
+        end
+        f = SciMLBase.NonlinearFunction{true}(f!; jac = jac!, jac_prototype = copy(ops.K), sys)
+        return SciMLBase.NonlinearProblem{true}(f, parts.u0, p0, parts.md; kwargs...)
     end
-    function jac!(J, u, p)
-        check_parameters(p)
-        check_pattern(J, ops.K, "the Jacobian")
-        copyto!(nonzeros(J), nonzeros(ops.K))
-        N === nothing || add_nonlinear_jacobian!(J, N, u, t0)
-        return nothing
-    end
-    f = SciMLBase.NonlinearFunction{true}(f!; jac = jac!, jac_prototype = copy(ops.K), sys = isempty(syms) ? nothing : SteadyParameters(syms))
-    return SciMLBase.NonlinearProblem{true}(f, parts.u0, isempty(syms) ? SciMLBase.NullParameters() : copy(assembled), parts.md; kwargs...)
+    asm = SteadyAssembly(recipe.prep, ops, load!(zeros(ops.load.n), ops.load, t0), copy(assembled), Float64(t0), ReentrantLock(), WeakKeyDict{Any, Any}())
+    f = SciMLBase.NonlinearFunction{true}(SteadyResidual(asm); jac = SteadyJacobian(asm), jac_prototype = copy(ops.K), sys)
+    return SciMLBase.NonlinearProblem{true}(f, parts.u0, copy(assembled), parts.md; kwargs...)
 end
 
 """
@@ -589,7 +888,8 @@ state, with its symbolic tangent) and the `FEMMetadata` as its `problem_type`, s
 `NonlinearProblem` documented under `NonlinearProblem(pdesys, disc)`. Keywords are passed to
 the `DAEProblem` after `disc.kwargs`, so a keyword given here wins; the keywords the discretization sets (`iv`, `unknowns`, `du0`, `coordinate`,
 `name`, `parameters`) are rejected, and so are `tspan` (the `PDESystem`'s time domain), `u0` (its
-initial conditions; use `remake(prob; u0)`), `p` (its parameter defaults) and `differential_vars`
+initial conditions; use `remake(prob; u0)`), `p` (its parameter defaults; change them with
+`remake(prob; p = ...)`, which reassembles the operators that depend on them) and `differential_vars`
 (computed from the weak form). The problem carries an `abstol` vector when `disc.algebraic_abstol`
 applies (see [`FEMDiscretization`](@ref)). Any other SciML problem or solver keyword (`saveat`,
 `tstops`, `callback`, ...) is forwarded. Further positional arguments, a first argument that is not
@@ -608,11 +908,13 @@ function SciMLBase.discretize(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscre
     _check_reserved(kwargs)
     parts = _lower(pdesys, disc)
     disc.time === nothing && return _steady_problem(parts; disc.kwargs..., kwargs...)
-    kwargs = merge(disc.kwargs, values(kwargs))
+    merged = merge(disc.kwargs, values(kwargs))
+    user = NamedTuple(k => v for (k, v) in pairs(merged) if k !== :reassemble)
     return numeric_dae_problem(
         parts.ops, parts.u0, parts.tspan, parts.md;
-        iv = parts.iv, unknowns = parts.unknowns, name = parts.name, parameters = parts.parameters, kwargs...,
-        _abstol(disc.algebraic_abstol, parts.ops, parts.selfnonlinear, get(kwargs, :abstol, nothing))...
+        iv = parts.iv, unknowns = parts.unknowns, name = parts.name, parameters = parts.parameters, user...,
+        reassemble = parts.recipe,
+        _abstol(disc.algebraic_abstol, parts.ops, parts.selfnonlinear, get(user, :abstol, nothing))...
     )
 end
 

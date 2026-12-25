@@ -226,6 +226,12 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         @test_throws ArgumentError("parameter k needs a numeric value in the PDESystem, as k => value") discretize(
             system([k]), FEMDiscretization(Ω, t)
         )
+        @parameters q[1:2]
+        array_eq = Dt(u(t, x, y)) ~ q[1] * (Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))))
+        array_system(ps) = PDESystem([array_eq], [dirichlet(Ω); ic], [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], ps; name = :pdesys)
+        @test_throws ArgumentError(
+            "parameter q is an array, so its value must be an array of numbers with one entry per element, as q => [...]"
+        ) discretize(array_system([q => 1.0]), FEMDiscretization(Ω, t))
     end
 
     @testset "a piece with no condition warns when its flux is not zero" begin

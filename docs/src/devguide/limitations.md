@@ -23,6 +23,12 @@ from design choices a contributor is likely to meet, and the questions the code 
     without that step, and pull request
     [#98](https://github.com/SciML/FiniteElementMethod.jl/pull/98) proposes a `gmsh_domain`
     function in the FerriteGmsh extension.
+  - **Parameter derivatives through assembly.** `remake(prob; p = ...)` reassembles operators
+    and Dirichlet data that depend on the new floating-point values. A `Dual` value is rejected
+    when an operator or a boundary depends on it, because the assembled matrices are `Float64`
+    and converting would drop the partials. Initial conditions and observed expressions keep the
+    `PDESystem` values. [`LinearCache`](@ref) still reassembles only the stale linear operators;
+    the `discretize` path does not use it.
 
 ## Open design questions
 
@@ -34,10 +40,6 @@ from design choices a contributor is likely to meet, and the questions the code 
     the operators (see [Design overview](@ref)); the residual is a hand-written closure, and
     `codegen = :mtk` is reserved but raises. Whether a residual generated from the equations
     should replace the closure is open.
-  - **Reassembly on parameter change.** A changed `PDESystem` parameter is rejected, so a
-    parameter sweep calls `discretize` for every value. [`LinearCache`](@ref) and
-    [`update!`](@ref) are a building block for reassembling only the operators that depend on
-    the parameter.
   - **The nonlinear Jacobian pattern.** The Jacobian of `N` has the full sparsity pattern of `K`,
     so it cannot show which blocks are zero. `_index2` in `src/frontend.jl` therefore asks the
     weak form which equations have a nonlinear term in their own field.

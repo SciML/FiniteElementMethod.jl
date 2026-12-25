@@ -96,10 +96,11 @@ Fields are numbered in one order throughout (`DofHandler` blocks, array unknowns
 (`PDEBase.StrongForm.declared_fields`); equations are paired with fields
 through `PDEBase.StrongForm.pair_equations`.
 
-Parameters are substituted by the values given in the `PDESystem` when the operators are
-assembled, and are parameters of the problem at those values. The operators are not
-reassembled for new values: after `remake(prob; p = [k => 3.0])` the solve throws an
-`ArgumentError` naming `k`; build a new problem with `discretize(pdesys, disc)` instead.
+Parameters need numeric values in the `PDESystem`, and an array parameter may be given as
+`q => [1.0, 2.0]`. They are parameters of the problem at those values. `remake(prob; p = ...)`
+reassembles the operators and Dirichlet data that depend on the new floating-point values.
+The initial condition and observed expressions keep the `PDESystem` values. A `Dual` parameter
+is rejected when an operator or a boundary value depends on it.
 """
 struct FEMDiscretization{T} <: PDEBase.AbstractMeshDiscretization
     domain::PDEBase.MeshDomain
@@ -126,8 +127,8 @@ const _DERIVED_KWARGS = (
     tspan = "the time span is the time domain of the PDESystem; change that domain to change it",
     u0 = "the initial state comes from the PDESystem's initial conditions (a steady problem starts from zero " *
         "with its Dirichlet data); change those, or call remake(prob; u0 = ...) on the returned problem",
-    p = "the parameter values are the PDESystem's parameter defaults; change those and discretize again " *
-        "(the operators are assembled at those values, so solve rejects remake(prob; p = ...))",
+    p = "the parameter values are the PDESystem's parameter defaults; change them with " *
+        "remake(prob; p = ...) on the returned problem, which reassembles the operators that depend on them",
     differential_vars = "which unknowns are differential is computed from the weak form (the fields with a time derivative)",
 )
 

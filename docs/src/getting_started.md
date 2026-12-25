@@ -107,9 +107,9 @@ Line by line:
   - `u(0, x, y) ~ 0` is the initial condition, written as for MethodOfLines.
   - `(x, y) ∈ Ω` binds `x` to mesh coordinate 1 and `y` to mesh coordinate 2. The tuple must
     have one entry per mesh coordinate.
-  - Parameters need numeric values in the `PDESystem`. They are substituted when the
-    operators are assembled, so `remake` with new parameter values does not reassemble the
-    operators.
+  - Parameters need numeric values in the `PDESystem`. An array parameter is `q => [1.0, 2.0]`.
+    `remake(prob; p = ...)` reassembles the operators and Dirichlet data that depend on the new
+    values. The initial condition and observed expressions keep the values from the `PDESystem`.
 
 ## Discretize and solve
 
