@@ -238,7 +238,123 @@ fem_nonlinear(op::FEMNonlinear, rows::UnitRange{Int}, t, x::AbstractVector) =
 end
 
 """
-    FEMOperators(M, K, load, fields; prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing)
+    FEMDynamicLinear(op, p, prescribed = falses(0), ties = nothing; differential_rows = falses(0))
+
+Opaque wrapper for the time-dependent linear part `M_dyn(t) du + K_dyn(t) u` of
+`M(t) du + K(t) u + N(u, t) = F(t)`, used as a non-tunable `System` parameter like [`FEMOp`](@ref)
+and [`FEMNonlinear`](@ref). Each evaluation borrows an independent copy of `op` from a pool so
+concurrent solves share no mutable state.
+"""
+struct FEMDynamicLinear{T <: AbstractFloat}
+    op::Any
+    p::Vector{T}
+    prescribed::BitVector
+    pool::Vector{Any}
+    lock::ReentrantLock
+    elimination::Any   # `nothing`, or `(e::DirichletElimination, nzmap)`
+    ties::Any          # `nothing`, or `(summed, from, to)`
+    differential_rows::BitVector
+end
+function FEMDynamicLinear(op, p, prescribed = falses(0), ties = nothing; differential_rows = falses(0))
+    T = eltype(p) <: AbstractFloat ? eltype(p) : Float64
+    return FEMDynamicLinear(op, collect(T, p), prescribed, Any[], ReentrantLock(), nothing, ties, BitVector(differential_rows))
+end
+Base.show(io::IO, ::FEMDynamicLinear) = print(io, "FEMDynamicLinear")
+
+function with_dynamic_operator(f, DL::FEMDynamicLinear, t)
+    op = @lock DL.lock isempty(DL.pool) ? nothing : pop!(DL.pool)
+    op === nothing && (op = independent_copy(DL.op))
+    try
+        update_dynamic!(op, DL.p, t, DL.prescribed, DL.ties)
+        return f(op)
+    finally
+        @lock DL.lock push!(DL.pool, op)
+    end
+end
+
+function add_dynamic_linear!(res, DL::FEMDynamicLinear, du, u, t)
+    elimination = DL.elimination
+    return with_dynamic_operator(DL, t) do op
+        if elimination === nothing
+            op.has_mass && mul!(res, op.M, du, true, true)
+            op.has_bilinear && mul!(res, op.K, u, true, true)
+        else
+            e, _ = elimination
+            T = eltype(res)
+            if T === Float64
+                u_full, r_full = op.u_full, op.r
+            else
+                u_full, r_full = zeros(T, e.n), zeros(T, e.n)
+            end
+            if op.has_mass
+                fill!(u_full, 0)
+                for (i, d) in enumerate(e.free)
+                    u_full[d] = du[i]
+                end
+                mul!(r_full, op.M, u_full)
+                for (i, d) in enumerate(e.free)
+                    res[i] += r_full[d]
+                end
+            end
+            if op.has_bilinear
+                for (i, d) in enumerate(e.free)
+                    u_full[d] = u[i]
+                end
+                for (i, d) in enumerate(e.prescribed)
+                    u_full[d] = e.values[i]
+                end
+                mul!(r_full, op.K, u_full)
+                for (i, d) in enumerate(e.free)
+                    res[i] += r_full[d]
+                end
+            end
+        end
+        res
+    end
+end
+
+function add_dynamic_linear_jacobian!(J, DL::FEMDynamicLinear, γ, t)
+    elimination = DL.elimination
+    return with_dynamic_operator(DL, t) do op
+        out = nonzeros(J)
+        if elimination === nothing
+            if op.has_mass
+                check_pattern(J, op.M, "DLop.M")
+                out .+= γ .* nonzeros(op.M)
+            end
+            if op.has_bilinear
+                check_pattern(J, op.K, "DLop.K")
+                out .+= nonzeros(op.K)
+            end
+        else
+            _, nzmap = elimination
+            if op.has_mass
+                vals = nonzeros(op.M)
+                for k in eachindex(nzmap)
+                    out[k] += γ * vals[nzmap[k]]
+                end
+            end
+            if op.has_bilinear
+                vals = nonzeros(op.K)
+                for k in eachindex(nzmap)
+                    out[k] += vals[nzmap[k]]
+                end
+            end
+        end
+        J
+    end
+end
+
+fem_dynamic_linear(op::FEMDynamicLinear, rows::UnitRange{Int}, t, x::AbstractVector, dx::AbstractVector) =
+    add_dynamic_linear!(zeros(promote_type(Float64, eltype(x), eltype(dx)), length(x)), op, dx, x, t)[rows]
+@register_array_symbolic fem_dynamic_linear(op::FEMDynamicLinear, rows::UnitRange{Int}, t, x::AbstractVector, dx::AbstractVector) begin
+    size = (length(rows),)
+    eltype = Float64
+    ndims = 1
+end
+
+"""
+    FEMOperators(M, K, load, fields; prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing, dynamic_linear = nothing)
 
 Assembled operators of the semi-discrete system `M du + K u + N(u, t) = F(p, t)`, with Dirichlet
 conditions applied by algebraic row replacement: for each prescribed dof `d`, row `d` of `M`
@@ -268,13 +384,16 @@ struct FEMOperators
     jac_prototype::SparseMatrixCSC{Float64, Int}
     nonlinear::Union{Nothing, FEMNonlinear}
     ties::Vector{Pair{Int, Int}}
+    dynamic_linear::Union{Nothing, FEMDynamicLinear}
 end
 FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear) =
-    FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, Pair{Int, Int}[])
+    FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, Pair{Int, Int}[], nothing)
+FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, ties) =
+    FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, ties, nothing)
 
 function FEMOperators(
         M::SparseMatrixCSC, K::SparseMatrixCSC, load, fields;
-        prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing, ties = Pair{Int, Int}[]
+        prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing, ties = Pair{Int, Int}[], dynamic_linear = nothing
     )
     n = size(K, 1)
     size(M) == size(K) == (n, n) || throw(DimensionMismatch("M and K must be square of the same size; got $(size(M)) and $(size(K))"))
@@ -296,6 +415,23 @@ function FEMOperators(
     for (k, i) in enumerate(rowvals(M))
         iszero(nonzeros(M)[k]) || (differential_vars[i] = true)
     end
+    if dynamic_linear !== nothing
+        DL_M, DL_K = dynamic_linear.op.M, dynamic_linear.op.K
+        DL_M.colptr == K.colptr && DL_M.rowval == K.rowval && DL_K.colptr == K.colptr && DL_K.rowval == K.rowval ||
+            throw(ArgumentError("the dynamic linear operator must have the sparsity pattern of M and K"))
+        drows = dynamic_linear.differential_rows
+        for i in eachindex(drows)
+            drows[i] && (differential_vars[i] = true)
+        end
+        differential_vars[prescribed] .= false
+        isempty(ties) || (differential_vars[first.(ties)] .= false)
+        dynamic_linear = FEMDynamicLinear(
+            dynamic_linear.op, dynamic_linear.p,
+            isprescribed_mask(n, [prescribed; first.(ties)]),
+            _tie_positions(K, ties, prescribed);
+            differential_rows = copy(drows),
+        )
+    end
     tied_load = if isempty(ties)
         load
     elseif load isa AbstractVector
@@ -314,7 +450,7 @@ function FEMOperators(
             throw(ArgumentError("the nonlinear operator's Jacobian must have the sparsity pattern of M and K, e.g. NonlinearOperator(ctx, kernels; ch) with the ConstraintHandler of allocate_matrix(dh, ch)"))
         nonlinear = FEMNonlinear(nonlinear.op, nonlinear.p, isprescribed_mask(n, [prescribed; first.(ties)]), _tie_positions(J, ties, prescribed))
     end
-    return FEMOperators(M, K, F, fields, prescribed, differential_vars, copy(K), nonlinear, ties)
+    return FEMOperators(M, K, F, fields, prescribed, differential_vars, copy(K), nonlinear, ties, dynamic_linear)
 end
 
 function isprescribed_mask(n, prescribed)
@@ -392,12 +528,21 @@ function eliminate_dirichlet(ops::FEMOperators)
     reduced = FEMOperators(ops.M[free, free], ops.K[free, free], load, fields)
     elimination = DirichletElimination(n, free, ops.prescribed, g)
     N = ops.nonlinear
-    N === nothing && return reduced, elimination
-    # The positions of the stored entries of K[free, free], which has the pattern of N's Jacobian block.
+    DL = ops.dynamic_linear
+    (N === nothing && DL === nothing) && return reduced, elimination
+    # The positions of the stored entries of K[free, free], which has the pattern of N's and DL's Jacobian block.
     positions = SparseMatrixCSC(n, n, ops.K.colptr, ops.K.rowval, collect(eachindex(nonzeros(ops.K))))
-    Nfree = FEMNonlinear(N.op, N.p, N.prescribed, Any[], ReentrantLock(), (elimination, nonzeros(positions[free, free])), nothing)
+    nzmap = nonzeros(positions[free, free])
+    Nfree = N === nothing ? nothing :
+        FEMNonlinear(N.op, N.p, N.prescribed, Any[], ReentrantLock(), (elimination, nzmap), nothing)
+    DLfree = DL === nothing ? nothing :
+        FEMDynamicLinear(DL.op, DL.p, DL.prescribed, Any[], ReentrantLock(), (elimination, nzmap), nothing, DL.differential_rows[free])
     (; M, K, load, fields, prescribed, differential_vars, jac_prototype) = reduced
-    return FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, Nfree), elimination
+    if DLfree !== nothing
+        differential_vars = copy(differential_vars)
+        differential_vars .|= DLfree.differential_rows
+    end
+    return FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, Nfree, Pair{Int, Int}[], DLfree), elimination
 end
 
 """
@@ -437,14 +582,29 @@ function fem_system(ops::FEMOperators, iv; unknowns = nothing, metadata = nothin
     linear(ri) = sum(fem_apply(Mop, ri, rj, D(uj)) + fem_apply(Kop, ri, rj, uj) for (rj, uj) in zip(ranges, us))
     ps = Any[Mop, Kop, Fop]
     append!(ps, first.(parameters))
-    if ops.nonlinear === nothing
+    if ops.nonlinear === nothing && ops.dynamic_linear === nothing
         eqs = [fem_load(Fop, ri, iv) ~ linear(ri) for ri in ranges]
     else
-        NonlinearT = typeof(ops.nonlinear)
-        @parameters Nop::NonlinearT [tunable = false]
-        push!(ps, Nop)
         state = foldl(fem_cat, us)
-        eqs = [fem_load(Fop, ri, iv) ~ linear(ri) + fem_nonlinear(Nop, ri, iv, state) for ri in ranges]
+        rhs = Any[linear(ri) for ri in ranges]
+        if ops.dynamic_linear !== nothing
+            DLT = typeof(ops.dynamic_linear)
+            @parameters DLop::DLT [tunable = false]
+            push!(ps, DLop)
+            dstate = foldl(fem_cat, D.(us))
+            for (k, ri) in enumerate(ranges)
+                rhs[k] = rhs[k] + fem_dynamic_linear(DLop, ri, iv, state, dstate)
+            end
+        end
+        if ops.nonlinear !== nothing
+            NonlinearT = typeof(ops.nonlinear)
+            @parameters Nop::NonlinearT [tunable = false]
+            push!(ps, Nop)
+            for (k, ri) in enumerate(ranges)
+                rhs[k] = rhs[k] + fem_nonlinear(Nop, ri, iv, state)
+            end
+        end
+        eqs = [fem_load(Fop, ri, iv) ~ r for (ri, r) in zip(ranges, rhs)]
     end
     md = metadata === nothing ? [] : [ProblemTypeCtx => metadata]
     sys = complete(System(eqs, iv, us, ps; name, metadata = md))
@@ -452,7 +612,8 @@ function fem_system(ops::FEMOperators, iv; unknowns = nothing, metadata = nothin
         variable_index(sys, u) == r || error("System reordered the unknowns: $u is at $(variable_index(sys, u)), expected $r")
     end
     pmap = Dict{Any, Any}(Mop => FEMOp(ops.M), Kop => FEMOp(ops.K), Fop => ops.load)
-    ops.nonlinear === nothing || (pmap[last(ps)] = ops.nonlinear)
+    ops.dynamic_linear === nothing || (pmap[sys.DLop] = ops.dynamic_linear)
+    ops.nonlinear === nothing || (pmap[sys.Nop] = ops.nonlinear)
     foreach(((q, v),) -> pmap[q] = v, parameters)
     return sys, us, pmap
 end
@@ -474,7 +635,20 @@ function consistent_du0(ops::FEMOperators, u0, t0)
     mirrors, masters = first.(ops.ties), last.(ops.ties)
     kept = setdiff(1:n, mirrors)
     fold = isempty(ops.ties) ? I : sparse([kept; mirrors], [kept; masters], 1.0, n, n)
-    M = ops.M * fold
+    M_eff = if ops.dynamic_linear === nothing || !ops.dynamic_linear.op.has_mass
+        ops.M
+    else
+        DL = ops.dynamic_linear
+        with_dynamic_operator(DL, t0) do op
+            if DL.elimination === nothing
+                ops.M + op.M
+            else
+                e, _ = DL.elimination
+                ops.M + op.M[e.free, e.free]
+            end
+        end
+    end
+    M = M_eff * fold
     isprescribed = falses(n)
     isprescribed[ops.prescribed] .= true
     for j in axes(M, 2)
@@ -485,6 +659,7 @@ function consistent_du0(ops::FEMOperators, u0, t0)
     du0[ops.prescribed] = dirichlet_rates(ops.load, t0)
     any(dd) || return fold * du0
     rhs = load!(zeros(n), ops.load, t0) - ops.K * u0 - M * du0
+    ops.dynamic_linear === nothing || (rhs .-= add_dynamic_linear!(zeros(n), ops.dynamic_linear, zeros(n), u0, t0))
     ops.nonlinear === nothing || (rhs .-= nonlinear_residual!(zeros(n), ops.nonlinear, u0, t0))
     du0[dd] = M[dd, dd] \ rhs[dd]
     return fold * du0
@@ -551,6 +726,7 @@ function numeric_dae_problem(
     p = MTKParameters(sys, pmap)
     check_assembled = assembled_parameter_check(sys, parameters)
     getM, getK, getF = getp(sys, sys.Mop), getp(sys, sys.Kop), getp(sys, sys.Fop)
+    getDL = ops.dynamic_linear === nothing ? Returns(nothing) : getp(sys, sys.DLop)
     getN = ops.nonlinear === nothing ? Returns(nothing) : getp(sys, sys.Nop)
     function residual!(res, du, u, p, t)
         check_assembled(p)
@@ -559,6 +735,8 @@ function numeric_dae_problem(
         res .= .-res
         mul!(res, getM(p).A, du, true, true)
         mul!(res, getK(p).A, u, true, true)
+        DL = getDL(p)
+        DL === nothing || add_dynamic_linear!(res, DL, du, u, t)
         N = getN(p)
         N === nothing || add_nonlinear!(res, N, u, t)
         return nothing
@@ -571,6 +749,8 @@ function numeric_dae_problem(
         check_pattern(J, Kp, "Kop")
         check_pattern(J, Mp, "Mop")
         nonzeros(J) .= nonzeros(Kp) .+ γ .* nonzeros(Mp)
+        DL = getDL(p)
+        DL === nothing || add_dynamic_linear_jacobian!(J, DL, γ, t)
         N = getN(p)
         N === nothing || add_nonlinear_jacobian!(J, N, u, t)
         return nothing

@@ -253,15 +253,6 @@ function _check_supg(space, an, ctx)
     return nothing
 end
 
-function _check_terms(wf)
-    for term in vcat(wf.volume, wf.facet)
-        term.kind in (:mass, :bilinear) && term.timedep && throw(
-            ArgumentError("time-dependent coefficients in the mass or stiffness operator are not supported: equation $(term.eq) has $(term.integrand)")
-        )
-    end
-    return nothing
-end
-
 function _parameter_values(pdesys, ctx)
     ps = pdesys.ps isa SciMLBase.NullParameters ? () : pdesys.ps
     given = Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
@@ -380,25 +371,41 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
     kernels = emit_kernels(wf)
     # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
-    dynamic_keys = Set((t.eq, t.kind, piece) for (t, piece) in terms if t.kind === :source && t.timedep)
+    dynamic_keys = Set((t.eq, t.kind, piece) for (t, piece) in terms if t.kind in LINEAR_KINDS && t.timedep)
     timedep = [(eq, kind, piece) in dynamic_keys for (eq, kind, piece, _) in fused_terms(wf)]
     static = Tuple(k for (k, td) in zip(kernels, timedep) if !td)
-    dynamic = Tuple(k for (k, td) in zip(kernels, timedep) if td)
+    dynamic_source = Tuple(k for (k, td) in zip(kernels, timedep) if td && k.kind === :source)
+    dynamic_mk = Tuple(k for (k, td) in zip(kernels, timedep) if td && k.kind in (:mass, :bilinear))
     pieces = Dict(bc.piece => space.pieces[bc.piece.name] for bc in wf.analysis.natural)
     ctx = AssemblyContext(space.dh, space.fields, space.cellvalues, space.facetvalues, pieces)
     n = Ferrite.ndofs(space.dh)
     M, K, F = copy(space.pattern), copy(space.pattern), zeros(n)
     assemble_linear!(M, K, F, ctx, static, pvals; t = t0)
-    load = isempty(dynamic) ? F : (out, t) -> (assemble_sources!(out, _fresh_values(ctx), dynamic, pvals, t); out .+= F)
+    load = isempty(dynamic_source) ? F : (out, t) -> (assemble_sources!(out, _fresh_values(ctx), dynamic_source, pvals, t); out .+= F)
+    has_dyn_mass = any(k -> k.kind === :mass, dynamic_mk)
+    has_dyn_bilinear = any(k -> k.kind === :bilinear, dynamic_mk)
+    dynamic_linear = if isempty(dynamic_mk)
+        nothing
+    else
+        dyn_mass_rows = falses(n)
+        for k in dynamic_mk
+            k.kind === :mass && (dyn_mass_rows[field_range(space, names[k.eq])] .= true)
+        end
+        FEMDynamicLinear(
+            DynamicLinearOperator(_fresh_values(ctx), dynamic_mk, space.pattern; has_mass = has_dyn_mass, has_bilinear = has_dyn_bilinear),
+            pvals; differential_rows = dyn_mass_rows
+        )
+    end
     nonlinear = any(k -> k.kind === :nonlinear, kernels) ?
         FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern), pvals) : nothing
     coords = _dof_coordinates(space)
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
     ops = FEMOperators(
         M, K, load, [name => field_range(space, name) for name in names];
-        prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
+        prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0,
+        nonlinear, ties = space.ties, dynamic_linear
     )
-    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet)
+    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet, timedep_mk = dynamic_linear !== nothing)
     return ops, coords, raw
 end
 
@@ -484,7 +491,6 @@ function _lower(pdesys, disc::FEMDiscretization)
     disc.test_space isa SUPG && _check_supg(disc.test_space, an, ctx)
     wf = weak_form(an; test_space)
     steady = disc.time === nothing
-    _check_terms(wf)
     disc.test_space isa SUPG && any(term -> term.kind === :nonlinear, wf.volume) && throw(
         ArgumentError("SUPG stabilises linear terms only, but the system has a nonlinear term; use test_space = Galerkin()")
     )
@@ -527,8 +533,8 @@ function _lower(pdesys, disc::FEMDiscretization)
     pieces = Dict{Any, String}(Γ => String(Γ.name) for Γ in PDEBase.boundarypieces(disc.domain))
     md = FEMMetadata(space, iv, v.x̄, fields, pieces, pdesys; u0, elimination)
     parameters = [q => v for (q, v) in zip(ctx.params, pvals)]
-    selfnonlinear = Set(names[f] for f in 1:an.nfields if _nonlinear_in_own_field(wf, an, f))
-    return (; ops, u0 = unknown_u0, tspan = (t0, t1), md, iv, unknowns, name = nameof(pdesys), parameters, selfnonlinear, raw, full_u0 = u0)
+    selfpresent = Set(names[f] for f in 1:an.nfields if _in_own_field(wf, an, f, :nonlinear) || _in_own_field(wf, an, f, :bilinear; timedep_only = true))
+    return (; ops, u0 = unknown_u0, tspan = (t0, t1), md, iv, unknowns, name = nameof(pdesys), parameters, selfnonlinear = selfpresent, raw, full_u0 = u0)
 end
 
 # The parameters of a steady problem as a symbolic container, so `remake(prob; p = [k => 3.0])` resolves `k` to its
@@ -630,11 +636,14 @@ function _index2(ops::FEMOperators, selfnonlinear)
     end
 end
 
-# Whether a nonlinear term of equation `f` (paired with field `f`) reads field `f`'s value, gradient or Hessian.
-function _nonlinear_in_own_field(wf, an, f)
+# Whether a term of `kind` in equation `f` (paired with field `f`) reads field `f`'s value, gradient or Hessian.
+function _in_own_field(wf, an, f, kind; timedep_only = false)
     d = an.dim
     own = [an.slots.U[f]; an.slots.G[((f - 1) * d + 1):(f * d)]; an.slots.H[((f - 1) * d * d + 1):(f * d * d)]]
-    return any(term -> term.kind === :nonlinear && term.eq == f && _depends(unwrap(term.integrand), own), [wf.volume; wf.facet])
+    return any(
+        term -> term.kind === kind && (!timedep_only || term.timedep) && term.eq == f && _depends(unwrap(term.integrand), own),
+        [wf.volume; wf.facet]
+    )
 end
 
 # The `abstol` keyword of the `DAEProblem` (see `FEMDiscretization`'s `algebraic_abstol`); empty when none is set.
@@ -755,9 +764,11 @@ builds its own system around them (such as a component with boundary ports). Ret
 
 It is the linear, time-independent case only, and anything else raises an `ArgumentError`: a
 nonlinear term ("operators returns linear operators only, but the PDESystem has nonlinear
-terms"), a time-dependent source ("operators needs time-independent sources, but a source
-depends on time") and time-dependent Dirichlet data ("operators needs Dirichlet data that are
-constant in time"). Parameters are substituted by their values, as for the `DAEProblem`.
+terms"), a time-dependent mass or stiffness operator ("operators needs time-independent mass
+and stiffness operators, but a coefficient depends on time"), a time-dependent source
+("operators needs time-independent sources, but a source depends on time") and time-dependent
+Dirichlet data ("operators needs Dirichlet data that are constant in time"). Parameters are
+substituted by their values, as for the `DAEProblem`.
 
 By default a periodic condition `u(t, Γa) ~ u(t, Γb)` that ties dofs raises an `ArgumentError`
 ("operators does not support periodic conditions"); a pair whose dofs are all prescribed ties
@@ -788,8 +799,9 @@ each prescribed value. The free equations can therefore differ.
 """
 function operators(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; periodic_identification::Bool = false)
     parts = _lower(pdesys, disc)
-    (; M, K, load, nonlinear, prescribed, dirichlet_values, timedep_dirichlet) = parts.raw
+    (; M, K, load, nonlinear, prescribed, dirichlet_values, timedep_dirichlet, timedep_mk) = parts.raw
     nonlinear && throw(ArgumentError("operators returns linear operators only, but the PDESystem has nonlinear terms"))
+    timedep_mk && throw(ArgumentError("operators needs time-independent mass and stiffness operators, but a coefficient depends on time"))
     load isa AbstractVector || throw(ArgumentError("operators needs time-independent sources, but a source depends on time"))
     timedep_dirichlet && throw(ArgumentError("operators needs Dirichlet data that are constant in time"))
     periodic_identification || isempty(parts.md.space.ties) ||
