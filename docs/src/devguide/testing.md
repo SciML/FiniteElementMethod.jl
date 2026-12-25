@@ -63,7 +63,9 @@ that captures arrays is heap-allocated whenever the compiler declines to inline 
 equation of a kernel is a compile-time `Val`, so the values of that field have a concrete type;
 and a [`StructuralZero`](@ref) entry of a coefficient tuple is dropped at compile time. The
 element routines `_linear_element!` and `_nonlinear_element!` write only the element buffers
-they are passed, so that a device kernel could call them as the host driver does.
+they are passed, so that a device kernel could call them as the host driver does. The threaded
+path (`threads = true`) allocates its per-worker values, element buffers and assemblers once per
+subdomain, not per cell; the allocation gate covers the serial loop.
 
 Two test files check this. `test/Assembly/element.jl` calls the element routines on views into
 3D buffers and checks both `AllocCheck.check_allocs` and `@allocated` against zero. The "gate 2:
