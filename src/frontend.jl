@@ -76,6 +76,27 @@ function _check_domains(pdesys, disc::FEMDiscretization)
     return nothing
 end
 
+# Every unknown is a field on the mesh. A function of time alone, `v(t)`, would be discretized as a spatial field (or fail
+# later with an unrelated message), so it is rejected whether it is a dependent variable, a parameter or in neither list.
+function _check_time_only(pdesys, t)
+    t === nothing && return nothing
+    found = []
+    for eq in [pdesys.eqs; pdesys.bcs]
+        _walk(eq.lhs - eq.rhs) do ex
+            SymbolicUtils.iscall(ex) && SymbolicUtils.issym(SymbolicUtils.operation(ex)) || return
+            args = SymbolicUtils.arguments(ex)
+            length(args) == 1 && isequal(_unwrap_arg(only(args)), unwrap(t)) && push!(found, ex)
+        end
+    end
+    isempty(found) && return nothing
+    throw(
+        ArgumentError(
+            "$(join(unique(string.(found)), ", ")) depends on time only, but unknowns that depend on time alone are not " *
+                "supported: every unknown is a field on the mesh, so a lumped or global unknown cannot be coupled to the fields"
+        )
+    )
+end
+
 function PDEBase.interface_errors(pdesys::ModelingToolkit.PDESystem, v::PDEBase.VariableMap, disc::FEMDiscretization)
     _check_domains(pdesys, disc)
     dvs = PDEBase.depvars(v)
@@ -90,6 +111,7 @@ function PDEBase.interface_errors(pdesys::ModelingToolkit.PDESystem, v::PDEBase.
         )
     end
     t = v.time
+    _check_time_only(pdesys, t)
     for u in dvs
         args = SymbolicUtils.arguments(unwrap(u))
         t !== nothing && any(a -> isequal(a, t), args[2:(end - 1)]) &&
