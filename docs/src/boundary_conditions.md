@@ -27,12 +27,12 @@ Restrictions of this release:
 
   - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
   - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
-  - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
+  - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. Neumann and Robin data and the Robin coefficient multiplying `u(t, Γ)` may depend on space, time and parameters.
   - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`. For `operators`, their identification is the matrix `P`. Pass `periodic_identification = true` to obtain `P`. The default call accepts periodic cases in which every dof of each pair is prescribed. Interface conditions between regions have no syntax; every field lives on the whole mesh.
   - Boundary pieces must be disjoint and lie on the boundary. Boundary facets with no condition for a field get the natural zero-flux condition, with a warning when that field's equation has a flux; `natural` declares them and `boundary_check` makes the warning an error or turns it off.
   - Where two Dirichlet pieces of one field meet, the condition listed last in the `PDESystem` wins.
   - Every field with a time derivative needs an initial condition, linear in that one field and finite at every node.
-  - Time-dependent mass or stiffness coefficients and `codegen = :mtk` are rejected.
+  - `codegen = :mtk` is rejected.
 
 "Time-dependent" means boundary data that varies with time, for every condition kind.
 
@@ -132,10 +132,8 @@ Boundary facets with no condition get the natural zero-flux condition; see
 ## Robin conditions
 
 `k * Dn(u(t, Γ)) + α * u(t, Γ) ~ β`, with the conormal coefficient written explicitly as for
-Neumann conditions. The data `β` may depend on the coordinates, time and parameters. The
-coefficient `α` may depend on the coordinates and parameters but not on time in this release:
-a time-dependent `α` makes the boundary part of the stiffness operator time-dependent, which is
-rejected with `time-dependent coefficients in the mass or stiffness operator are not supported`.
+Neumann conditions. The data `β` and the coefficient `α` may depend on the coordinates, time
+and parameters.
 Like a Neumann condition, it enters the weak form as a facet integral.
 
 ## Periodic conditions
@@ -264,8 +262,6 @@ is an error that names the problem; nothing falls back to `mtkcompile`.
 
 | Input | Result in this release |
 |:--- |:--- |
-| A time-dependent coefficient in the mass or stiffness operator, such as `grad ⋅ ((1 + t) * grad(u))` | error |
-| A time-dependent Robin coefficient, such as `Dn(u(t, Γ)) + (1 + t) * u(t, Γ) ~ 0` | error |
 | In an equation with `Grad`, `Divergence`, `Curl` or `Laplacian`, an array without declared axes (`@parameters q::Vector{Float64}`) used as a whole, such as `grad ⋅ (u * q)` | error; declare the axes, as in `q[1:2]`. An element `q[1]` is a scalar to the operators |
 | A symbolic index into a computed vector, such as `grad(u)[i]` | error; use an integer or a range |
 | `FEMDiscretization(…; codegen = :mtk)` | error |

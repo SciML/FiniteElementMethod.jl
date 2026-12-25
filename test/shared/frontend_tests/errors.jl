@@ -125,13 +125,12 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         end
     end
 
-    @testset "time-dependent operators" begin
+    @testset "time-dependent operators accepted by discretize, rejected by operators" begin
         Ω = box()
         td = Dt(u(t, x, y)) ~ Dx((1 + t) * Dx(u(t, x, y))) + Dy((1 + t) * Dy(u(t, x, y)))
-        @test_throws ArgumentError(
-            "time-dependent coefficients in the mass or stiffness operator are not supported: equation 1 has " *
-                "G₁*W₁ + G₂*W₂ + G₁*T*W₁ + G₂*T*W₂"
-        ) lower([td], [dirichlet(Ω); ic], Ω)
+        @test lower([td], [dirichlet(Ω); ic], Ω) isa SciMLBase.DAEProblem
+        @named tdsys = PDESystem([td], [dirichlet(Ω); ic], [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [])
+        @test_throws "operators needs time-independent mass and stiffness operators" FiniteElementMethod.operators(tdsys, FEMDiscretization(Ω, t))
     end
 
     @testset "non-finite initial condition names the node" begin

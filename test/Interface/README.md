@@ -112,5 +112,4 @@ boundary pieces are `boundarypiece.(Ω, (:left, :right, :bottom, :top))` in 2D a
 ## Not covered
 
 The DFG cylinder (Navier-Stokes, about 149 000 unknowns) is the `NavierStokes` group. `codegen = :mtk`,
-time-dependent coefficients in the mass or stiffness operator, third-order and second-order-in-time equations are
-rejected, and `rejections.jl` asserts the messages.
+third-order and second-order-in-time equations are rejected, and `rejections.jl` asserts the messages.
