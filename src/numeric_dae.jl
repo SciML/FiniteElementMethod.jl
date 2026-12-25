@@ -372,9 +372,11 @@ the full dof vector with `u[cd] = g`. A nonlinear part `N` is kept: it is evalua
 full vector, with its rows `fr` and its Jacobian block `[fr, fr]`.
 """
 function eliminate_dirichlet(ops::FEMOperators)
-    ops.integrals === nothing || throw(ArgumentError(
-        "dirichlet = :eliminate does not support Integral terms; use the default dirichlet = :algebraic"
-    ))
+    ops.integrals === nothing || throw(
+        ArgumentError(
+            "dirichlet = :eliminate does not support Integral terms; use the default dirichlet = :algebraic"
+        )
+    )
     F = ops.load
     F.values isa Union{Number, AbstractVector} ||
         throw(ArgumentError("eliminate_dirichlet needs Dirichlet data that are constant in time"))

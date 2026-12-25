@@ -194,9 +194,9 @@ function _paired(an, eqs, ctx, disc)
     natural = [typeof(bc)(bc.piece, fields[bc.eq], bc.Φ) for bc in an.natural]
     # `fields[e]` is the field equation `e` is tested with, before this reordering.
     return typeof(an)(
-        an.slots, an.nfields, an.dim, an.strong[order], an.mass[order], an.flux[order],
-        an.remainder[order], an.conormal[order], an.essential, natural, an.periodic
-    ), fields
+            an.slots, an.nfields, an.dim, an.strong[order], an.mass[order], an.flux[order],
+            an.remainder[order], an.conormal[order], an.essential, natural, an.periodic
+        ), fields
 end
 
 function _slot_maps(ctx, slots)
@@ -407,7 +407,7 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet, i
     integral_time = build !== nothing && build.time
     raw = (;
         M, K, load, nonlinear = nonlinear !== nothing || integral_nonlinear,
-        prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet, integral_time
+        prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet, integral_time,
     )
     return ops, coords, raw
 end
@@ -496,9 +496,11 @@ function _lower(pdesys, disc::FEMDiscretization)
     an, eqfield = _paired(strong, lowered.eqs, ctx, disc)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
     _check_periodic_conflicts(periodic, an, ctx)
-    !isempty(specs) && disc.test_space isa SUPG && throw(ArgumentError(
-        "SUPG does not support Integral terms; use test_space = Galerkin()"
-    ))
+    !isempty(specs) && disc.test_space isa SUPG && throw(
+        ArgumentError(
+            "SUPG does not support Integral terms; use test_space = Galerkin()"
+        )
+    )
     test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
     disc.test_space isa SUPG && _check_supg(disc.test_space, an, ctx)
     wf = weak_form(an; test_space)
@@ -522,9 +524,11 @@ function _lower(pdesys, disc::FEMDiscretization)
     disc.dirichlet === :eliminate && !isempty(periodic) && throw(
         ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
     )
-    !isempty(specs) && disc.dirichlet === :eliminate && throw(ArgumentError(
-        "dirichlet = :eliminate does not support Integral terms; use the default dirichlet = :algebraic"
-    ))
+    !isempty(specs) && disc.dirichlet === :eliminate && throw(
+        ArgumentError(
+            "dirichlet = :eliminate does not support Integral terms; use the default dirichlet = :algebraic"
+        )
+    )
     integral_inputs = isempty(specs) ? nothing : (specs, eqfield, sys, v, disc, ctx)
     ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing, integral_inputs)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
