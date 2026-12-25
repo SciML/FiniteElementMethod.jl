@@ -545,10 +545,32 @@ end
 
 Base.getindex(A::FEMSolution, sym::Num, args...) = A[sym][args...]
 
-function _dofs_at(A::FEMTimeSolution, t::Real)
+_values_eltype(A::FEMTimeSolution) = eltype(A.original_sol.u[1])
+_values_eltype(A::FEMSteadySolution) = eltype(A.original_sol.u)
+
+# In-place interpolation into `buf`, then the full dof vector. Reusing `buf` keeps a call at many
+# times from allocating one solver state per time.
+function _dofs_at!(buf, A::FEMTimeSolution, t::Real)
     lo, hi = minmax(A.t[1], A.t[end])
     lo <= t <= hi || throw(DomainError(t, "outside the saved time span $(A.t[1]) .. $(A.t[end])"))
-    return _full(A.disc_data, A.original_sol(t))
+    A.original_sol(buf, t)
+    return _full(A.disc_data, buf)
+end
+
+# Interpolated states at `ts`, produced one at a time from a reused buffer, so `sol(ts, ...)` does
+# not keep `length(ts)` full dof vectors. `_full` may still copy for ties or elimination; that
+# copy is discarded after the time is evaluated.
+struct _QueryStates{S, T, B}
+    sol::S
+    ts::T
+    buf::B
+end
+_query_states(A::FEMTimeSolution, ts) = _QueryStates(A, ts, similar(A.original_sol.u[1]))
+Base.length(s::_QueryStates) = length(s.ts)
+Base.eltype(s::_QueryStates) = typeof(s.buf)
+function Base.iterate(s::_QueryStates, i = 1)
+    i > length(s.ts) && return nothing
+    return _dofs_at!(s.buf, s.sol, s.ts[i]), i + 1
 end
 
 _axis(a) = a isa AbstractVector ? collect(a) : [a]
@@ -612,7 +634,7 @@ function _dvfield(A::FEMSolution, dv)
     return f, g
 end
 
-# `states` holds one dof vector per requested time; `tshape` is `(nt,)` or `()`. The time axis of
+# `states` yields one dof vector per requested time; `tshape` is `(nt,)` or `()`. The time axis of
 # the result goes where field `f` declares its time argument.
 function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
     md = A.disc_data
@@ -621,13 +643,13 @@ function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
         nodes = piece_nodes(md, only(xs))
         rows = [Ferrite.evaluate_at_grid_nodes(_dh(md), U, f.name)[nodes] for U in states]
         isempty(rows) && return _time_last(md, f) ?
-            Matrix{eltype(eltype(states))}(undef, length(nodes), 0) :
-            Matrix{eltype(eltype(states))}(undef, 0, length(nodes))
+            Matrix{_values_eltype(A)}(undef, length(nodes), 0) :
+            Matrix{_values_eltype(A)}(undef, 0, length(nodes))
         return isempty(tshape) ? only(rows) : _stack(A, f, rows)
     end
     pts, pshape = _points(md, xs)
     ph = _located(A, pts, outside)
-    out = Matrix{eltype(eltype(states))}(undef, length(states), length(pts))
+    out = Matrix{_values_eltype(A)}(undef, length(states), length(pts))
     for (k, U) in enumerate(states)
         out[k, :] .= g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
             _point_gradient(ph, md, f, g[2], U)
@@ -663,7 +685,7 @@ function (A::FEMTimeSolution)(args::Vararg{_CallArg}; dv = nothing, outside::Sym
     )
     xs = last_ ? Base.front(args) : Base.tail(args)
     ts = _axis(t)
-    states = [_dofs_at(A, tk) for tk in ts]
+    states = _query_states(A, ts)
     tshape = t isa AbstractVector ? (length(t),) : ()
     f === nothing && return _evaluate_observed(A, ts, states, tshape, xs, compiled, last_, outside)
     return _evaluate(A, states, tshape, xs, f, g, outside)
