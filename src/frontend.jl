@@ -192,10 +192,11 @@ function _paired(an, eqs, ctx, disc)
     fields = StrongForm.pair_equations(an.mass, an.slots; pairing = explicit)
     order = invperm(fields)
     natural = [typeof(bc)(bc.piece, fields[bc.eq], bc.Φ) for bc in an.natural]
+    # `fields[e]` is the field equation `e` is tested with, before this reordering.
     return typeof(an)(
         an.slots, an.nfields, an.dim, an.strong[order], an.mass[order], an.flux[order],
         an.remainder[order], an.conormal[order], an.essential, natural, an.periodic
-    )
+    ), fields
 end
 
 function _slot_maps(ctx, slots)
@@ -376,7 +377,7 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
     return F
 end
 
-function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
+function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet, integral_inputs = nothing)
     kernels = emit_kernels(wf)
     # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
@@ -389,6 +390,9 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
     n = Ferrite.ndofs(space.dh)
     M, K, F = copy(space.pattern), copy(space.pattern), zeros(n)
     assemble_linear!(M, K, F, ctx, static, pvals; t = t0)
+    # Constant integrals are folded into these arrays before the constructor copies them, so ties, Dirichlet
+    # rows and `operators` all see them. Dynamic integrals stay out of `K` and `F`.
+    build = _prepare_integrals!(K, F, space, pvals, integral_inputs)
     load = isempty(dynamic) ? F : (out, t) -> (assemble_sources!(out, _fresh_values(ctx), dynamic, pvals, t); out .+= F)
     nonlinear = any(k -> k.kind === :nonlinear, kernels) ?
         FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern), pvals) : nothing
@@ -396,9 +400,15 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
     ops = FEMOperators(
         M, K, load, [name => field_range(space, name) for name in names];
-        prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
+        prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear,
+        ties = space.ties, integrals = build
     )
-    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet)
+    integral_nonlinear = build !== nothing && (build.state || build.coef_nonlinear)
+    integral_time = build !== nothing && build.time
+    raw = (;
+        M, K, load, nonlinear = nonlinear !== nothing || integral_nonlinear,
+        prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet, integral_time
+    )
     return ops, coords, raw
 end
 
@@ -473,13 +483,22 @@ function _lower(pdesys, disc::FEMDiscretization)
     v = PDEBase.VariableMap(sys, disc; replaced_vars = replaced)
     PDEBase.interface_errors(sys, v, disc)
     ctx = StrongForm.SlotContext(sys, v)
+    # Strip a scalar mesh integral before the strong-form whitelist, which has no `Integral` operator.
+    # `chain` does not come through here, so a partial integral on that path still raises the whitelist error.
+    _reject_condition_integrals(sys.bcs)
+    sys, specs = _strip_integrals(sys, ctx, disc)
     periodic, bcs = _split_periodic(sys.bcs, ctx, disc.time)
     boundarymap = _boundary_map(bcs, v, disc)
     ics, _ = PDEBase.split_ics_bcs(boundarymap, v, disc)
-    strong = StrongForm.analyse(sys, v, boundarymap; ibp = _lowered_options(disc.ibp, spans))
-    an = _paired(strong, lowered.eqs, ctx, disc)
+    ibp = _lowered_options(disc.ibp, spans)
+    isempty(specs) || (ibp = _ibp_strip_integrals(ibp))
+    strong = StrongForm.analyse(sys, v, boundarymap; ibp)
+    an, eqfield = _paired(strong, lowered.eqs, ctx, disc)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
     _check_periodic_conflicts(periodic, an, ctx)
+    !isempty(specs) && disc.test_space isa SUPG && throw(ArgumentError(
+        "SUPG does not support Integral terms; use test_space = Galerkin()"
+    ))
     test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
     disc.test_space isa SUPG && _check_supg(disc.test_space, an, ctx)
     wf = weak_form(an; test_space)
@@ -503,7 +522,11 @@ function _lower(pdesys, disc::FEMDiscretization)
     disc.dirichlet === :eliminate && !isempty(periodic) && throw(
         ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
     )
-    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing)
+    !isempty(specs) && disc.dirichlet === :eliminate && throw(ArgumentError(
+        "dirichlet = :eliminate does not support Integral terms; use the default dirichlet = :algebraic"
+    ))
+    integral_inputs = isempty(specs) ? nothing : (specs, eqfield, sys, v, disc, ctx)
+    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing, integral_inputs)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
     dirichlet_values!(view(u0, ops.prescribed), ops.load, t0)
     for (m, s) in ops.ties
@@ -563,16 +586,24 @@ function _steady_problem(parts; kwargs...)
         mul!(res, ops.K, u)
         res .-= F
         N === nothing || add_nonlinear!(res, N, u, t0)
+        ops.integrals === nothing || add_integral_residual!(res, ops.integrals, nothing, u, t0)
         return nothing
     end
     function jac!(J, u, p)
         check_parameters(p)
-        check_pattern(J, ops.K, "the Jacobian")
-        copyto!(nonzeros(J), nonzeros(ops.K))
-        N === nothing || add_nonlinear_jacobian!(J, N, u, t0)
+        mi = ops.integrals
+        if mi === nothing
+            check_pattern(J, ops.K, "the Jacobian")
+            copyto!(nonzeros(J), nonzeros(ops.K))
+            N === nothing || add_nonlinear_jacobian!(J, N, u, t0)
+        else
+            place_operator_jacobian!(J, ops.K, nothing, 0.0, N, u, t0, mi)
+        end
         return nothing
     end
-    f = SciMLBase.NonlinearFunction{true}(f!; jac = jac!, jac_prototype = copy(ops.K), sys = isempty(syms) ? nothing : SteadyParameters(syms))
+    f = SciMLBase.NonlinearFunction{true}(
+        f!; jac = jac!, jac_prototype = copy(ops.jac_prototype), sys = isempty(syms) ? nothing : SteadyParameters(syms)
+    )
     return SciMLBase.NonlinearProblem{true}(f, parts.u0, isempty(syms) ? SciMLBase.NullParameters() : copy(assembled), parts.md; kwargs...)
 end
 
@@ -757,7 +788,9 @@ It is the linear, time-independent case only, and anything else raises an `Argum
 nonlinear term ("operators returns linear operators only, but the PDESystem has nonlinear
 terms"), a time-dependent source ("operators needs time-independent sources, but a source
 depends on time") and time-dependent Dirichlet data ("operators needs Dirichlet data that are
-constant in time"). Parameters are substituted by their values, as for the `DAEProblem`.
+constant in time"). A scalar mesh integral that does not depend on the unknown or on time is
+included in `K` and `F`; one that does is rejected with those same messages. Parameters are
+substituted by their values, as for the `DAEProblem`.
 
 By default a periodic condition `u(t, Γa) ~ u(t, Γb)` that ties dofs raises an `ArgumentError`
 ("operators does not support periodic conditions"); a pair whose dofs are all prescribed ties
@@ -788,9 +821,9 @@ each prescribed value. The free equations can therefore differ.
 """
 function operators(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; periodic_identification::Bool = false)
     parts = _lower(pdesys, disc)
-    (; M, K, load, nonlinear, prescribed, dirichlet_values, timedep_dirichlet) = parts.raw
+    (; M, K, load, nonlinear, prescribed, dirichlet_values, timedep_dirichlet, integral_time) = parts.raw
     nonlinear && throw(ArgumentError("operators returns linear operators only, but the PDESystem has nonlinear terms"))
-    load isa AbstractVector || throw(ArgumentError("operators needs time-independent sources, but a source depends on time"))
+    (load isa AbstractVector && !integral_time) || throw(ArgumentError("operators needs time-independent sources, but a source depends on time"))
     timedep_dirichlet && throw(ArgumentError("operators needs Dirichlet data that are constant in time"))
     periodic_identification || isempty(parts.md.space.ties) ||
         throw(ArgumentError("operators does not support periodic conditions; use discretize, or pass periodic_identification = true"))
