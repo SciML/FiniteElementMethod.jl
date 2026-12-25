@@ -18,6 +18,10 @@ from design choices a contributor is likely to meet, and the questions the code 
   - **The strong-form vocabulary is PDEBase's.** An operator PDEBase's analysis does not accept is
     rejected; pull request [#94](https://github.com/SciML/FiniteElementMethod.jl/pull/94)
     proposes accepting the Symbolics vector-calculus operators.
+  - **Device assembly copies the operators back to the host.** `backend` assembles `M`, `K`
+    and `F` on a KernelAbstractions backend; the DAE or nonlinear solve stays on the host.
+    Facet terms, nonlinear terms, time-dependent sources, `SUPG` and `dirichlet = :eliminate`
+    are refused with a backend. CUDA, AMDGPU, oneAPI and Metal are untested in this repository.
   - **Gmsh meshes go through `FerriteGmsh.togrid`**, which the user calls. Issue
     [#50](https://github.com/SciML/FiniteElementMethod.jl/issues/50) asks for Gmsh import
     without that step, and pull request

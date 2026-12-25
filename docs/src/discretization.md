@@ -239,7 +239,29 @@ default `dirichlet = :algebraic` that vector holds every dof and field `name` oc
 `algebraic_abstol` belongs to the time-dependent (DAE) path: a steady discretization accepts
 `:auto` and `nothing` and does nothing with them, and raises for a number.
 
+## Device assembly
+
+`FEMDiscretization(Ω, t; backend)` assembles `M`, `K` and `F` on a KernelAbstractions backend
+and copies the operators back as host `Float64` `SparseMatrixCSC`s. `discretize` then returns
+the same host problem as without a backend, and the solve runs on the host. `backend = nothing`
+(the default) assembles on the host.
+
+```julia
+using KernelAbstractions, Adapt, GPUArrays, GPUArraysCore
+disc = FEMDiscretization(Ω, t; backend = KernelAbstractions.CPU())
+```
+
+The extension loads when KernelAbstractions, Adapt, GPUArrays and GPUArraysCore are loaded,
+together with Ferrite 1.7 or later. A vendor backend also needs its package: CUDA for
+`CUDABackend()`. A backend without a sparse-matrix library uses GenericSparseArrays. `precision`
+is `Float32` or `Float64` (default `Float64`). `assembly` is `:colored` (default, deterministic)
+or `:atomic`. Device assembly covers volume terms of linear problems with sources constant in
+time and Dirichlet conditions; facet terms, nonlinear terms, time-dependent sources, `SUPG` and
+`dirichlet = :eliminate` raise an `ArgumentError`. `KernelAbstractions.CPU()` and JLArrays are
+tested; CUDA, AMDGPU, oneAPI and Metal are untested here.
+
 ## Dirichlet conditions
+
 
 `dirichlet = :algebraic` (the default) keeps every dof as an unknown and makes each prescribed
 row the algebraic equation `u_d = g_d(t)`, so it accepts Dirichlet data of any time dependence.

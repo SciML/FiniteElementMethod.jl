@@ -19,7 +19,7 @@ responsibility and its main functions and types; the docstrings are on the [API]
 | `solution.jl` | Metadata and the solution wrapper |
 | `weakform.jl` | Weak form, term classification, test spaces |
 | `kernels.jl` | Compilation of terms to quadrature-point kernels |
-| `assembly.jl` | The generic cell and facet loop |
+| `assembly.jl` | The generic cell and facet loop, and the host stubs of device assembly |
 | `operators.jl` | Nonlinear operator and linear-operator cache |
 | `discretization.jl` | `FEMDiscretization` and the PDEBase mesh hooks |
 | `frontend.jl` | `PDESystem` to problem: `discretize`, `symbolic_discretize`, `operators` |
@@ -176,6 +176,15 @@ operators from a hand-built analysis), [`workload_discretize`](@ref) (`PDESystem
 meshes reach the package as the `Ferrite.Grid` that `FerriteGmsh.togrid` returns: physical
 groups of boundary dimension (one below the mesh's) become facet sets, groups of cell dimension
 become cell sets, and groups of other dimensions, such as points on a 2D mesh, are dropped.
+
+`ext/FiniteElementMethodKAExt.jl` loads with KernelAbstractions, Adapt, GPUArrays and
+GPUArraysCore. It prepares generated kernels for a device (`device_kernel`) and assembles the
+linear operators on a KernelAbstractions backend. `ext/FiniteElementMethodKAExt/assembly.jl`
+scatters cell contributions with Ferrite's KernelAbstractions assembler when Ferrite provides
+one, and with a local CSC scatter for `GenericSparseMatrixCSC`.
+`ext/FiniteElementMethodCUDAExt.jl` names `CuSparseMatrixCSC` for `CUDABackend()`.
+`ext/FiniteElementMethodGenericSparseArraysExt.jl` names `GenericSparseMatrixCSC` for a
+`KernelAbstractions.GPU` backend without a vendor sparse matrix.
 
 ## Other directories
 
