@@ -54,6 +54,27 @@ end
 
 _facet_key(fi::Ferrite.FacetIndex) = (fi[1], fi[2])
 
+# A node that no cell refers to has no finite-element value: Ferrite's `evaluate_at_grid_nodes`
+# leaves it `NaN`, which poisons `sol[u]`. Gmsh's built-in kernel leaves such arc-centre points.
+function _check_nodes_in_cells(grid::Ferrite.Grid)
+    nnodes = Ferrite.getnnodes(grid)
+    used = falses(nnodes)
+    for cell in Ferrite.getcells(grid), n in cell.nodes
+        used[n] = true
+    end
+    unused = findall(!, used)
+    isempty(unused) && return nothing
+    i = first(unused)
+    n = length(unused)
+    noun = n == 1 ? "node that belongs" : "nodes that belong"
+    throw(
+        ArgumentError(
+            "the mesh has $n $noun to no cell (first: node $i at $(Tuple(Ferrite.get_node_coordinate(grid, i)))); " *
+                "remove unused nodes from the mesh"
+        )
+    )
+end
+
 """
     check_facetsets(grid, names; disjoint = true)
 
