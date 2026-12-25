@@ -211,7 +211,9 @@ spaces, steady and transient problems and coupled fields with different spaces:
 | Pieces that are not translates of each other | error `periodic pieces Γa and Γb of u do not match under a translation: …` | `test/Interface/periodic.jl`, rejected pairs |
 | A periodic piece that also carries another condition for that field | error `… has a periodic condition on Γ and a Dirichlet condition on the same piece` | same |
 | `operators(...; periodic_identification = true)` | supported: `M`, `K`, `F` over all dofs, plus the identification `P` and the tied dofs; `P' * K * P` is the condensed system | `test/Interface/periodic_operators.jl` |
-| `dirichlet = :eliminate`, or `operators` by default on a pair that ties dofs | error `… does not support periodic conditions …` | same |
+| `dirichlet = :eliminate`, linear terms | supported: the Dirichlet dofs are removed and the tie rows of the pair stay as algebraic equations of the free dofs | `test/Interface/periodic.jl`, eliminated periodic heat |
+| `dirichlet = :eliminate`, nonlinear terms | error `… does not support periodic ties together with a nonlinear part …` | same |
+| `operators` by default on a pair that ties dofs | error `operators does not support periodic conditions …` | `test/Interface/periodic_operators.jl` |
 | A space that is not a scalar Lagrange space (edge elements need orientation signs across the map) | error `… is not a nodal Lagrange space; periodic conditions are supported for scalar Lagrange spaces only …` | same, edge-element case |
 
 The operators keep every dof as an unknown. Each node of a class other than its master is tied
@@ -219,8 +221,10 @@ to it by an algebraic row `u_node − u_master = 0`, and the Galerkin equation o
 added to its master's, which is the condensed system `PᵀKP` of the identification. No boundary
 integral is assembled on a periodic piece, since the two contributions cancel for a periodic
 solution. The initial value of a tied node is its master's. A piece of a periodic pair cannot
-also carry a Dirichlet, Neumann or Robin condition for that field. `dirichlet = :eliminate` does not
-support periodic conditions. [`operators`](@ref FiniteElementMethod.operators) rejects pairs that tie dofs unless
+also carry a Dirichlet, Neumann or Robin condition for that field. With `dirichlet = :eliminate` the Dirichlet dofs are
+removed as usual, together with any tied node whose master is prescribed; the tie rows of the other
+tied nodes stay among the unknowns, and periodic pairs together with nonlinear terms are not supported.
+[`operators`](@ref FiniteElementMethod.operators) rejects pairs that tie dofs unless
 `periodic_identification = true`; it then leaves the ties out of `M`, `K` and `F` and returns them as `P` instead
 (identity without periodic pairs).
 
@@ -272,7 +276,7 @@ is an error that names the problem; nothing falls back to `mtkcompile`.
 | A mesh with mixed cell types | error |
 | A periodic condition `u(t, Γa) ~ u(t, Γb)` between pieces that are not translates of each other | error naming both pieces |
 | A periodic piece that also carries a Dirichlet, Neumann or Robin condition for that field | error |
-| A periodic condition with `dirichlet = :eliminate`, or one that ties dofs in `operators` without `periodic_identification = true` | error |
+| A periodic condition with `dirichlet = :eliminate` and a nonlinear term, or one that ties dofs in `operators` without `periodic_identification = true` | error |
 | A time argument between spatial arguments, such as `u(x, t, y)` | error |
 | Two Dirichlet pieces of one field sharing nodes | the condition listed last wins |
 | Boundary facets with no condition for a field | natural zero-flux condition, with one warning per `discretize` call when that field's equation has a flux; `natural` declares them, `boundary_check = :error` or `:off` |
