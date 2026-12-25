@@ -107,7 +107,8 @@ boundary pieces are `boundarypiece.(Ω, (:left, :right, :bottom, :top))` in 2D a
 | `metadata_and_operators.jl` | `operators` gives the matrices for a hand-made steady solve | heat at its steady state | 2 | P2 | Dirichlet |
 | `periodic.jl` | periodic pairs: heat on a fully periodic box (rates 2, 3), periodic in x only, steady advection-diffusion with Galerkin and SUPG, coupled fields, rejected pairs | heat, advection-diffusion | 2 | P1, P2 | periodic, Dirichlet |
 | `periodic_navier_stokes.jl` | Kovasznay flow with periodic bottom and top (rates 3, 2); flow past a block in a channel periodic in y, mass conserved | steady and transient incompressible Navier-Stokes | 2 | P2/P1, Q2/Q1 | periodic, Dirichlet velocity, outlet pressure |
-| `rejections.jl` | rejected boundary conditions, equations, options, domains, shared facets, SUPG with a nonlinear term, observed expressions, `operators`, `ferrite_grid` | heat and others | 1 to 3 | | |
+| `rejections.jl` | rejected boundary conditions, equations, options, domains, shared facets, SUPG with a nonlinear term, observed expressions, `operators`, `ferrite_grid`, unsupported integrals | heat and others | 1 to 3 | | |
+| `integrals.jl` | state-free integral of `x^2`, exact in P2; integral of `u`, rate above 1.8; integral of `u²` with a finite-difference Jacobian; periodic mean; transient integral; nested 2D integral | Poisson with a scalar integral | 1, 2 | P1, P2 | Dirichlet, periodic |
 
 ## Not covered
 
