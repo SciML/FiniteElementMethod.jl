@@ -500,9 +500,6 @@ function _lower(pdesys, disc::FEMDiscretization)
                 "$(an.essential[timedep].piece.name) depends on time; use the default dirichlet = :algebraic"
         )
     )
-    disc.dirichlet === :eliminate && !isempty(periodic) && throw(
-        ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
-    )
     ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
     dirichlet_values!(view(u0, ops.prescribed), ops.load, t0)

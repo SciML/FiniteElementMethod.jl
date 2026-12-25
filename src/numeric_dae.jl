@@ -363,22 +363,31 @@ time, so `g' = 0` and the term `M[fr, cd] g'` vanishes; time-dependent data, and
 with every dof prescribed, throw an `ArgumentError`.
 The field ranges of `reduced` count free dofs only, and a field whose dofs are all prescribed
 is left out of them; `full_state(elimination, u_free)` rebuilds
-the full dof vector with `u[cd] = g`. A nonlinear part `N` is kept: it is evaluated at that
+the full dof vector with `u[cd] = g`. A periodic mirror whose master is prescribed takes the master's value
+and is eliminated with `cd`; the other ties between free dofs are kept, renumbered, in `reduced.ties`.
+A nonlinear part together with ties throws an `ArgumentError`. A nonlinear part `N` is kept: it is evaluated at that
 full vector, with its rows `fr` and its Jacobian block `[fr, fr]`.
 """
 function eliminate_dirichlet(ops::FEMOperators)
     F = ops.load
     F.values isa Union{Number, AbstractVector} ||
         throw(ArgumentError("eliminate_dirichlet needs Dirichlet data that are constant in time"))
+    ops.nonlinear === nothing || isempty(ops.ties) ||
+        throw(ArgumentError("eliminate_dirichlet does not support periodic ties together with a nonlinear part; use the default dirichlet = :algebraic"))
     n = size(ops.K, 1)
+    # A mirror tied to a prescribed master takes the master's value: it is eliminated with the Dirichlet dofs.
+    g0 = dirichlet_values!(zeros(length(ops.prescribed)), F, 0.0)
+    value = Dict(zip(ops.prescribed, g0))
+    fixed = [m => value[s] for (m, s) in ops.ties if haskey(value, s)]
+    prescribed = [ops.prescribed; first.(fixed)]
+    g = [g0; last.(fixed)]
     isfree = trues(n)
-    isfree[ops.prescribed] .= false
+    isfree[prescribed] .= false
     free = findall(isfree)
     isempty(free) && throw(
         ArgumentError("dirichlet = :eliminate leaves no unknowns because every dof is prescribed; use the default dirichlet = :algebraic")
     )
-    g = dirichlet_values!(zeros(length(ops.prescribed)), F, 0.0)
-    Kg = ops.K[free, ops.prescribed] * g
+    Kg = ops.K[free, prescribed] * g
     load = F.load isa AbstractVector ? F.load[free] - Kg :
         (out, t) -> (out .= view(F.load(zeros(n), t), free) .- Kg; out)
     stop = 0
@@ -390,7 +399,14 @@ function eliminate_dirichlet(ops::FEMOperators)
         stop += nfree
     end
     reduced = FEMOperators(ops.M[free, free], ops.K[free, free], load, fields)
-    elimination = DirichletElimination(n, free, ops.prescribed, g)
+    # The ties that remain, between free dofs, in the numbering of the free dofs.
+    position = zeros(Int, n)
+    position[free] = eachindex(free)
+    ties = Pair{Int, Int}[position[m] => position[s] for (m, s) in ops.ties if isfree[s]]
+    reduced = FEMOperators(
+        reduced.M, reduced.K, reduced.load, reduced.fields, reduced.prescribed, reduced.differential_vars, reduced.jac_prototype, nothing, ties
+    )
+    elimination = DirichletElimination(n, free, prescribed, g)
     N = ops.nonlinear
     N === nothing && return reduced, elimination
     # The positions of the stored entries of K[free, free], which has the pattern of N's Jacobian block.
