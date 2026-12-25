@@ -5,6 +5,7 @@ using Test
 using FiniteElementMethod: FiniteElementMethod, rectangle_grid
 using Ferrite: Ferrite, Triangle, Quadrilateral, Grid, Node, Vec, addfacetset!
 using PDEBase: PDEBase
+using NonlinearSolveFirstOrder: NewtonRaphson
 
 include(joinpath(@__DIR__, "..", "frontend.jl"))
 
@@ -189,6 +190,23 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         @test_throws ArgumentError(
             "the interpolation $ip for field u is discontinuous across cells; no interface (jump or flux) terms are assembled, so use a continuous space such as Lagrange"
         ) lower([heat], [dirichlet(Ω); ic], Ω; spaces = Dict(u => ip))
+    end
+
+    @testset "discontinuous interpolation on a single cell" begin
+        # One triangle with u = x: Dirichlet on the left and diagonal edges, zero flux on the bottom.
+        grid = Grid([Triangle((1, 2, 3))], [Node((0.0, 0.0)), Node((1.0, 0.0)), Node((0.0, 1.0))])
+        addfacetset!(grid, "bottom", x -> x[2] ≈ 0)
+        addfacetset!(grid, "left", x -> x[1] ≈ 0)
+        addfacetset!(grid, "diagonal", x -> x[1] + x[2] ≈ 1)
+        Ω = MeshDomain(grid)
+        left, diagonal = boundarypiece.(Ω, (:left, :diagonal))
+        eq = Dx(Dx(u(x, y))) + Dy(Dy(u(x, y))) ~ 0
+        @named pdesys = PDESystem([eq], [u(left) ~ 0, u(diagonal) ~ x], [(x, y) ∈ Ω], [x, y], [u(x, y)], [])
+        ip = Ferrite.DiscontinuousLagrange{Ferrite.RefTriangle, 3}()
+        prob = discretize(pdesys, FEMDiscretization(Ω; spaces = Dict(u => ip), natural = [boundarypiece(Ω, :bottom)]))
+        sol = solve(prob, NewtonRaphson(); abstol = 1.0e-12)
+        @test SciMLBase.successful_retcode(sol)
+        @test maximum(abs, sol[u(x, y)] - sol[x]) < 1.0e-12
     end
 
     @testset "unsupported line interpolation" begin
