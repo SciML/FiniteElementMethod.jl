@@ -49,8 +49,30 @@ include("discretization.jl")
 include("vector_ops.jl")
 include("frontend.jl")
 _is_normal_derivative(op) = op isa NormalDerivative
+
+"""
+    facet_normal(Γ)
+
+The outward unit normal of the boundary piece `Γ`, as a vector of symbolic components, one
+per mesh coordinate of the `(x, y) ∈ Ω` pairing.
+
+Use it to write a natural condition whose flux mixes derivative directions, such as an
+anisotropic flux `K ∇u` or an elasticity traction `σ n`:
+
+```
+n = facet_normal(Γ)
+n[1] * (2 * Dx(u(t, Γ)) + Dy(u(t, Γ))) + n[2] * (Dx(u(t, Γ)) + 2 * Dy(u(t, Γ))) ~ h
+```
+
+A Cartesian derivative of a trace on a mesh piece is accepted only in a condition that also
+contains `facet_normal` of that piece. `NormalDerivative` remains the geometric
+normal derivative `n · ∇u`. The name is `facet_normal` rather than `normal` so that a model
+can also `using DomainSets`, which exports its own `normal`.
+"""
+facet_normal(Γ) = PDEBase.normal(Γ)
+
 export FEMDiscretization, Galerkin, SUPG, add_boundary_pieces!, ferrite_grid
-export MeshDomain, Region, boundarypiece, boundarypieces, NormalDerivative
+export MeshDomain, Region, boundarypiece, boundarypieces, NormalDerivative, facet_normal
 # The integration-by-parts policy `ibp = Dict(eq => Weighted(w))` of `FEMDiscretization`.
 export Weighted
 

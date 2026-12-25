@@ -46,6 +46,8 @@ boundary pieces are `boundarypiece.(Ω, (:left, :right, :bottom, :top))` in 2D a
 | `neumann_robin.jl` | Robin with parameters `k`, `α` | heat | 2 | P2 | Dirichlet and Robin |
 | `neumann_robin.jl` | Dirichlet, Neumann and Robin together | heat | 2 | P2 | all three |
 | `neumann_robin.jl` | insulated box | heat | 2 | P1 | zero Neumann |
+| `anisotropic_neumann.jl` | anisotropic Neumann with `facet_normal` | anisotropic diffusion `K = [2 1; 1 2]` | 2 | P1 | Dirichlet and conormal Neumann |
+| `anisotropic_neumann.jl` | elasticity traction with `facet_normal` | two-component linear elasticity | 2 | P1 | Dirichlet and traction |
 | `solution_access.jl` | `sol[u]`, `sol[x]`, `sol[y]` shapes | heat with parameter `D` | 2 | P2 | Dirichlet |
 | `solution_access.jl` | `sol(t, x, y; dv)` points, grids, outside the mesh | heat | 2 | P2 | Dirichlet |
 | `solution_access.jl` | derivative and trace keys | heat | 2 | P2 | Dirichlet |
