@@ -466,6 +466,55 @@ function _check_boundary_conditions(disc::FEMDiscretization, an, ctx, periodic)
     return nothing
 end
 
+# Warn once per call when an algebraic saddle-point field (zero own diagonal block in K, coupled both ways to
+# another field) uses a Lagrange space of order <= that of the coupled field, such as the default P1/P1 or Q1/Q1
+# for Stokes or Navier-Stokes.
+function _check_equal_order_saddle(ops::FEMOperators, ips, selfnonlinear)
+    nf = length(ops.fields)
+    nf < 2 && return nothing
+    n = size(ops.K, 1)
+    free = trues(n)
+    free[ops.prescribed] .= false
+    free[first.(ops.ties)] .= false
+    row_field = zeros(Int, n)
+    has_free = falses(nf)
+    has_mass = falses(nf)
+    for (f, (_, r)) in enumerate(ops.fields), i in r
+        free[i] || continue
+        row_field[i] = f
+        has_free[f] = true
+        ops.differential_vars[i] && (has_mass[f] = true)
+    end
+    coupled = falses(nf, nf)
+    rv, vals = rowvals(ops.K), nonzeros(ops.K)
+    for (g, (_, grange)) in enumerate(ops.fields), col in grange, k in nzrange(ops.K, col)
+        iszero(vals[k]) && continue
+        f = row_field[rv[k]]
+        f != 0 && (coupled[f, g] = true)
+    end
+    lines = String[]
+    for (f, (fname, _)) in enumerate(ops.fields)
+        fip = ips[f]
+        fip isa Ferrite.Lagrange || continue
+        (!has_free[f] || fname in selfnonlinear || has_mass[f] || coupled[f, f]) && continue
+        forder = _order(fip)
+        bad = [
+            "$(ops.fields[g][1]) ($(ips[g]))" for g in 1:nf
+                if g != f && has_free[g] && ips[g] isa Ferrite.Lagrange && _order(ips[g]) <= forder &&
+                coupled[f, g] && coupled[g, f]
+        ]
+        isempty(bad) && continue
+        push!(lines, "  $fname ($fip) paired with $(join(bad, ", "))")
+    end
+    isempty(lines) && return nothing
+    shape = Ferrite.getrefshape(first(ips))
+    @warn "saddle-point system uses equal- or lower-order Lagrange spaces, which are not inf-sup (LBB) stable and " *
+        "there is no pressure stabilisation (e.g. PSPG):\n" * join(lines, "\n") *
+        "\nPass an inf-sup-stable pair in `FEMDiscretization(…; spaces = Dict(…))`, such as Taylor-Hood " *
+        "$(Ferrite.Lagrange{shape, 2}()) for the primal/velocity fields and $(Ferrite.Lagrange{shape, 1}()) for the multiplier/pressure."
+    return nothing
+end
+
 function _lower(pdesys, disc::FEMDiscretization)
     _check_domains(pdesys, disc)
     lowered, spans = _lowered_system(pdesys)
@@ -509,6 +558,8 @@ function _lower(pdesys, disc::FEMDiscretization)
     for (m, s) in ops.ties
         u0[m] = u0[s]
     end
+    selfnonlinear = Set(names[f] for f in 1:an.nfields if _nonlinear_in_own_field(wf, an, f))
+    _check_equal_order_saddle(ops, ips, selfnonlinear)
     elimination = nothing
     unknown_u0 = u0
     if disc.dirichlet === :eliminate
@@ -527,7 +578,6 @@ function _lower(pdesys, disc::FEMDiscretization)
     pieces = Dict{Any, String}(Γ => String(Γ.name) for Γ in PDEBase.boundarypieces(disc.domain))
     md = FEMMetadata(space, iv, v.x̄, fields, pieces, pdesys; u0, elimination)
     parameters = [q => v for (q, v) in zip(ctx.params, pvals)]
-    selfnonlinear = Set(names[f] for f in 1:an.nfields if _nonlinear_in_own_field(wf, an, f))
     return (; ops, u0 = unknown_u0, tspan = (t0, t1), md, iv, unknowns, name = nameof(pdesys), parameters, selfnonlinear, raw, full_u0 = u0)
 end
 
