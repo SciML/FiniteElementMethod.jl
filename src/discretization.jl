@@ -7,7 +7,7 @@ PDEBase.contains_point(grid::Ferrite.Grid, x) = _contains_point(grid, x)
 """
     FEMDiscretization(Ω::MeshDomain, t = nothing; spaces = Dict(), regions = Dict(),
         quadrature = nothing, test_space = Galerkin(), ibp = Dict(), pairing = Dict(),
-        codegen = :numeric, dirichlet = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check = :warn, kwargs...)
+        codegen = :numeric, dirichlet = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check = :warn, pin = (), kwargs...)
 
 Finite-element discretization of a `PDESystem` whose spatial domain is the mesh domain `Ω`
 (of a `Ferrite.Grid`), with time variable `t`. `discretize(pdesys, disc)` assembles the
@@ -45,6 +45,14 @@ gives a `PDENoTimeSolution`.
     `ArgumentError`, for strict completeness; `:off` skips the check. A facet claimed by two pieces that both carry
     conditions, and a piece that is not on the boundary, are errors whatever `boundary_check` is.
     A boundary given as a lower-dimensional mesh is made a piece with [`add_boundary_pieces!`](@ref).
+  - `pin`: dependent variable `=>` point, such as `[p => (0.0, 0.0)]`, for a steady problem in which a field is
+    determined only up to an additive constant (a pure Neumann Poisson problem, the pressure of an enclosed
+    flow). The free dof of that field nearest the point is prescribed to zero, which replaces its equation
+    row, so the solution takes the value zero there. For data that are compatible the other equations
+    determine the rest; with incompatible data the dropped equation absorbs the residual and the
+    problem still has a solution, so check the data. A field whose constant is already fixed (a Dirichlet condition, a Robin or
+    reaction term, a nonlinear term in its own value) raises an `ArgumentError`. Without a `pin`, `discretize` warns
+    for each field whose constant is free. A time-dependent discretization rejects `pin`.
   - `algebraic_abstol`: the absolute tolerance the `DAEProblem` carries for its algebraic rows
     (those with `differential_vars` false: algebraic fields and Dirichlet rows), so that they
     are left out of the solver's error control. `:auto` sets `1e8` when the system has index
@@ -114,6 +122,7 @@ struct FEMDiscretization{T} <: PDEBase.AbstractMeshDiscretization
     dirichlet::Symbol
     natural::Vector{Symbol}
     boundary_check::Symbol
+    pin::Dict{Any, Vector{Float64}}
     algebraic_abstol::Union{Symbol, Nothing, Float64}
     kwargs::NamedTuple
 end
@@ -147,7 +156,7 @@ end
 function FEMDiscretization(
         domain::PDEBase.MeshDomain, time = nothing; spaces = Dict(), regions = Dict(), quadrature = nothing,
         test_space = Galerkin(), ibp = Dict(), pairing = Dict(), codegen::Symbol = :numeric,
-        dirichlet::Symbol = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check::Symbol = :warn, kwargs...
+        dirichlet::Symbol = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check::Symbol = :warn, pin = (), kwargs...
     )
     domain.mesh isa Ferrite.Grid ||
         throw(ArgumentError("FEMDiscretization needs a MeshDomain of a Ferrite.Grid, got a mesh of type $(typeof(domain.mesh))"))
@@ -165,6 +174,15 @@ function FEMDiscretization(
         throw(ArgumentError("boundary_check must be :warn, :error or :off, got $(repr(boundary_check))"))
     natural = Symbol[p isa PDEBase.BoundaryPiece ? p.name : Symbol(p) for p in natural]
     check_facetsets(domain.mesh, natural; disjoint = false)
+    pin = Dict{Any, Vector{Float64}}(_field_op(k) => collect(Float64, x0) for (k, x0) in pin)
+    isempty(pin) || time === nothing || throw(
+        ArgumentError("pin applies to steady problems, but this FEMDiscretization has a time variable")
+    )
+    for (k, x0) in pin
+        length(x0) == _meshdim(domain.mesh) || throw(
+            ArgumentError("the pin point of $(nameof(k)) must have $(_meshdim(domain.mesh)) coordinates, the dimension of the mesh; got $(x0)")
+        )
+    end
     algebraic_abstol === :auto || algebraic_abstol === nothing || algebraic_abstol isa Real && algebraic_abstol > 0 ||
         throw(ArgumentError("algebraic_abstol must be :auto, nothing or a positive number, got $(repr(algebraic_abstol))"))
     time === nothing && algebraic_abstol isa Real && throw(
@@ -177,7 +195,7 @@ function FEMDiscretization(
         domain, time, Dict{Any, Ferrite.Interpolation}(_field_op(k) => ip for (k, ip) in spaces),
         Dict{Any, Any}(_field_op(k) => r for (k, r) in regions),
         quadrature, test_space, Dict{Any, StrongForm.IBPPolicy}(ibp), Dict{Equation, Any}(pairing),
-        codegen, dirichlet, unique(natural), boundary_check, algebraic_abstol isa Real ? Float64(algebraic_abstol) : algebraic_abstol, NamedTuple(kwargs)
+        codegen, dirichlet, unique(natural), boundary_check, pin, algebraic_abstol isa Real ? Float64(algebraic_abstol) : algebraic_abstol, NamedTuple(kwargs)
     )
 end
 

@@ -376,7 +376,42 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
     return F
 end
 
-function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
+# Whether adding a constant to each field leaves the equations of the unprescribed rows unchanged: the field has no
+# prescribed dof, its columns of `K` sum to zero in every such row, and no nonlinear term reads its value (`value_free`).
+# Then a steady problem is singular (a pure Neumann Poisson problem, the pressure of an enclosed flow).
+function _free_constants(K, fields, prescribed, value_free)
+    free = trues(size(K, 1))
+    free[prescribed] .= false
+    return map(enumerate(fields)) do (f, (_, r))
+        value_free[f] && !isempty(r) && !any(in(r), prescribed) || return false
+        block = K[:, r]
+        signed, absolute = vec(sum(block; dims = 2)), vec(sum(abs, block; dims = 2))
+        return all(i -> !free[i] || abs(signed[i]) <= 1.0e-10 * absolute[i], eachindex(free))
+    end
+end
+
+# The dof of each pinned field nearest its point, among the dofs that are neither prescribed nor tied to a master.
+function _pin_dofs(pins, names, space, coords, singular)
+    taken = falses(Ferrite.ndofs(space.dh))
+    taken[prescribed_dofs(space)] .= true
+    taken[first.(space.ties)] .= true
+    return Int[
+        _nearest_free_dof(f, x0, singular, names, space, coords, taken) for (f, x0) in pins
+    ]
+end
+
+function _nearest_free_dof(f, x0, singular, names, space, coords, taken)
+    singular[f] || throw(
+        ArgumentError(
+            "cannot pin $(names[f]): its constant is already fixed, by a Dirichlet condition on it, a term " *
+                "(Robin, reaction) in its equations that is not invariant under adding a constant, or a nonlinear term in its value"
+        )
+    )
+    candidates = [d for d in field_range(space, names[f]) if !taken[d]]
+    return argmin(d -> sum(k -> (coords[d][k] - x0[k])^2, eachindex(x0)), candidates)
+end
+
+function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet; pins = Tuple{Int, Vector{Float64}}[], value_free = nothing)
     kernels = emit_kernels(wf)
     # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
@@ -394,11 +429,16 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
         FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern), pvals) : nothing
     coords = _dof_coordinates(space)
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
+    fields = [name => field_range(space, name) for name in names]
+    prescribed = prescribed_dofs(space)
+    singular = value_free === nothing ? falses(length(names)) : _free_constants(K, fields, prescribed, value_free)
+    pinned = _pin_dofs(pins, names, space, coords, singular)
+    prescribed = [prescribed; pinned]
+    values0 = [values0; zeros(length(pinned))]
     ops = FEMOperators(
-        M, K, load, [name => field_range(space, name) for name in names];
-        prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
+        M, K, load, fields; prescribed, dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
     )
-    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet)
+    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed, dirichlet_values = values0, timedep_dirichlet, singular, pinned = first.(pins))
     return ops, coords, raw
 end
 
@@ -466,6 +506,16 @@ function _check_boundary_conditions(disc::FEMDiscretization, an, ctx, periodic)
     return nothing
 end
 
+# A steady field whose constant nothing fixes makes the Newton Jacobian singular: with compatible data the solution is
+# arbitrary up to that constant, with incompatible data there is none.
+function _warn_free_constants(names, raw)
+    free = [names[f] for f in eachindex(names) if raw.singular[f] && f ∉ raw.pinned]
+    isempty(free) && return nothing
+    @warn "the steady problem is singular: no condition fixes the constant of $(join(free, ", ")), so a solution is determined only up to an additive constant " *
+        "(and has none if the data are incompatible). Pin one point with `FEMDiscretization(…; pin = [$(first(free)) => point])` or add a Dirichlet condition"
+    return nothing
+end
+
 function _lower(pdesys, disc::FEMDiscretization)
     _check_domains(pdesys, disc)
     lowered, spans = _lowered_system(pdesys)
@@ -503,7 +553,14 @@ function _lower(pdesys, disc::FEMDiscretization)
     disc.dirichlet === :eliminate && !isempty(periodic) && throw(
         ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
     )
-    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing)
+    unknown_pins = [k for k in keys(disc.pin) if !any(op -> isequal(op, k), ctx.ops)]
+    isempty(unknown_pins) || throw(
+        ArgumentError("pin names $(join(nameof.(unknown_pins), ", ")), which is not a dependent variable of the system; they are $(join(nameof.(ctx.ops), ", "))")
+    )
+    pins = [(f, disc.pin[op]) for (f, op) in enumerate(ctx.ops) if haskey(disc.pin, op)]
+    value_free = !steady ? nothing : [!any(t -> t.kind === :nonlinear && _depends(unwrap(t.integrand), [an.slots.U[f]]), [wf.volume; wf.facet]) for f in 1:an.nfields]
+    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing; pins, value_free)
+    steady && _warn_free_constants(names, raw)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
     dirichlet_values!(view(u0, ops.prescribed), ops.load, t0)
     for (m, s) in ops.ties
@@ -745,8 +802,8 @@ builds its own system around them (such as a component with boundary ports). Ret
   - `F`: the load vector, the volume sources and natural boundary data, without Dirichlet values;
   - `fields`: `name => dof range` per field, in declared order;
   - `differential_vars`: rows of `M` with a nonzero entry;
-  - `prescribed`, `dirichlet_values`: the dofs of the `PDESystem`'s Dirichlet conditions and
-    their values (the rows `M` and `K` would have replaced);
+  - `prescribed`, `dirichlet_values`: the dofs of the `PDESystem`'s Dirichlet conditions, followed by
+    the dofs of the `pin` of the discretization, and their values (the rows `M` and `K` would have replaced);
   - `u0`: the initial dof vector, with the Dirichlet values on the prescribed dofs. It always has
     every dof, also under `dirichlet = :eliminate`, where the `DAEProblem`'s own `u0` holds the
     free dofs only;
