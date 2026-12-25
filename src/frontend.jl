@@ -645,6 +645,36 @@ function _abstol(algebraic, ops, selfnonlinear, abstol)
     return (; abstol = [d ? differential : algebraic for d in ops.differential_vars])
 end
 
+# `discretize` stores a per-row `abstol` when `algebraic_abstol` applies. SciMLBase merges
+# `solve`/`init` keywords over the problem's, so a scalar there would replace that vector and
+# put the algebraic rows back under error control.
+const _FEMDAEProblem = DAEProblem{<:Any, <:Any, <:Any, <:Any, <:Any, <:Any, <:Any, <:Any, <:FEMMetadata}
+
+function _solve_abstol(prob::_FEMDAEProblem, kwargs)
+    kwargs = NamedTuple(kwargs)
+    abstol = get(kwargs, :abstol, nothing)
+    abstol isa Real || return kwargs
+    stored = get(prob.kwargs, :abstol, nothing)
+    stored isa AbstractVector || return kwargs
+    differential_vars = prob.differential_vars
+    (differential_vars === nothing || length(stored) != length(differential_vars)) && return kwargs
+    return merge(kwargs, (; abstol = [d ? abstol : a for (d, a) in zip(differential_vars, stored)]))
+end
+
+function SciMLBase.solve(prob::_FEMDAEProblem, args...; kwargs...)
+    return invoke(
+        SciMLBase.solve, Tuple{SciMLBase.AbstractDEProblem, Vararg{Any}},
+        prob, args...; _solve_abstol(prob, kwargs)...
+    )
+end
+
+function SciMLBase.init(prob::_FEMDAEProblem, args...; kwargs...)
+    return invoke(
+        SciMLBase.init, Tuple{SciMLBase.AbstractDEProblem, Vararg{Any}},
+        prob, args...; _solve_abstol(prob, kwargs)...
+    )
+end
+
 function SciMLBase.DAEProblem(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; kwargs...)
     Base.depwarn("`DAEProblem(pdesys, disc)` is deprecated, use `discretize(pdesys, disc)` instead", :DAEProblem)
     return _daeproblem(pdesys, disc; kwargs...)
