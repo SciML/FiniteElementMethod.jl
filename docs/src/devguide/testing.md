@@ -26,6 +26,7 @@ What each one covers:
 | `NavierStokes` | `test/NavierStokes/` | the Navier–Stokes examples |
 | `Perf` | `test/Perf/` | time and allocation gates against hand-written Ferrite loops |
 | `MOLComparison`, `Library` | `test/MOLComparison/`, `test/Library/` | comparisons with MethodOfLines.jl and PDESystemLibrary.jl, in their own environments; not part of the default run (`in_all = false`) |
+| `GPU` | `test/GPU/` | KernelAbstractions device assembly on `KernelAbstractions.CPU()` and JLArrays, in its own environment; not part of the default run (`in_all = false`) |
 
 Shared code in `test/shared/` includes the helpers (`frontend.jl`, `interface_helpers.jl`,
 `convergence.jl`, the meshes in `annulus.jl` and `lshape.jl`), the hand-written Ferrite

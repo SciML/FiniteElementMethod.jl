@@ -52,7 +52,8 @@ which runs these stages in order:
     `CellValues` and `FacetValues` per field sharing one quadrature rule, the
     `ConstraintHandler` of the Dirichlet conditions, and the periodic ties.
  4. Operators. `_operators` compiles the kernels with [`emit_kernels`](@ref), assembles `M`,
-    `K` and `F` with [`assemble_linear!`](@ref), wraps the `:nonlinear` kernels in a
+    `K` and `F` with [`assemble_linear!`](@ref) on the host, or on a KernelAbstractions backend
+    when `FEMDiscretization` has a `backend`, wraps the `:nonlinear` kernels in a
     [`NonlinearOperator`](@ref) inside a [`FEMNonlinear`](@ref), and builds
     [`FEMOperators`](@ref), which folds the periodic ties into their masters (`apply_ties!`) and
     replaces each Dirichlet row by the algebraic equation ``u_d = g_d(t)``.
@@ -124,8 +125,9 @@ RuntimeGeneratedFunctions owned by the module (`RuntimeGeneratedFunctions.init` 
 conditions (`_initial_values`) and the observed expressions of the solution
 (`_compile_observed` in `solution.jl`) are compiled with `build_function` too.
 
-The numeric path is everything after that: Ferrite assembles the kernels into sparse matrices,
-and [`numeric_dae_problem`](@ref) builds the residual and Jacobian as hand-written closures.
+The numeric path is everything after that: Ferrite assembles the kernels into sparse matrices
+on the host, or a KernelAbstractions backend does when `backend` is set, and
+[`numeric_dae_problem`](@ref) builds the residual and Jacobian as hand-written closures.
 Nothing calls `mtkcompile`, and no residual code is generated from a symbolic system.
 
 The two paths meet in the compiled kernels, which the assembly driver calls at every quadrature
