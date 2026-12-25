@@ -36,6 +36,12 @@ end
         [heat, Dt(v(t, x, y)) ~ Dx(Dx(v(t, x, y))) + Dy(Dy(v(t, x, y)))],
         [u(t, left) + v(t, left) ~ 1, ic, v(0, x, y) ~ 0]; dvs = [u(t, x, y), v(t, x, y)]
     )
+    aniso = Dt(u(t, x, y)) ~ Dx(2 * Dx(u(t, x, y)) + Dy(u(t, x, y))) + Dy(Dx(u(t, x, y)) + 2 * Dy(u(t, x, y)))
+    aniso_dirichlet = [u(t, left) ~ 0, u(t, bottom) ~ 0, u(t, top) ~ 0, ic]
+    @test_throws "write the conormal condition" lower([aniso], [aniso_dirichlet; (NormalDerivative(right)(u(t, right)) ~ 1)])
+    @test_throws "write the normal derivative" lower(
+        [heat], [u(t, left) ~ 0, u(t, bottom) ~ 0, u(t, top) ~ 0, (Dx(u(t, right)) ~ 1), ic]
+    )
 end
 
 # PDE:    heat equations with a time-dependent coefficient, a state-dependent mass, third order in space, second
