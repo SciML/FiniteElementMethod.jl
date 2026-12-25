@@ -25,7 +25,7 @@ rendering.
 
 Restrictions of this release:
 
-  - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
+  - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are supported (defaulting to linear Lagrange on each cell's reference shape; pass a tuple of interpolations per reference shape in `spaces` for other orders).
   - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
   - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
   - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`. For `operators`, their identification is the matrix `P`. Pass `periodic_identification = true` to obtain `P`. The default call accepts periodic cases in which every dof of each pair is prescribed. Interface conditions between regions have no syntax; every field lives on the whole mesh.
@@ -269,7 +269,7 @@ is an error that names the problem; nothing falls back to `mtkcompile`.
 | In an equation with `Grad`, `Divergence`, `Curl` or `Laplacian`, an array without declared axes (`@parameters q::Vector{Float64}`) used as a whole, such as `grad ⋅ (u * q)` | error; declare the axes, as in `q[1:2]`. An element `q[1]` is a scalar to the operators |
 | A symbolic index into a computed vector, such as `grad(u)[i]` | error; use an integer or a range |
 | `FEMDiscretization(…; codegen = :mtk)` | error |
-| A mesh with mixed cell types | error |
+| A mesh with mixed cell types whose reference shapes are not all covered by `spaces` | error naming the field and missing reference shapes |
 | A periodic condition `u(t, Γa) ~ u(t, Γb)` between pieces that are not translates of each other | error naming both pieces |
 | A periodic piece that also carries a Dirichlet, Neumann or Robin condition for that field | error |
 | A periodic condition with `dirichlet = :eliminate`, or one that ties dofs in `operators` without `periodic_identification = true` | error |

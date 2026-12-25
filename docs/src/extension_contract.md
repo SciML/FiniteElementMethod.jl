@@ -64,7 +64,7 @@ The checks include:
     (`FEMDiscretization discretizes a ModelingToolkit.PDESystem; got ...`);
   - domains: no `(x, y) ∈ MeshDomain(mesh)` pairing, a `MeshDomain` other than the
     discretization's, a time variable not paired with an interval, a time interval with a steady
-    `disc` or the reverse, mixed cell types, interpolations on another reference shape;
+    `disc` or the reverse, interpolations on another reference shape;
   - equations: an equation count that differs from the number of dependent variables, unknown
     `pairing`, `spaces` or `regions` keys, time-dependent mass or stiffness coefficients,
     parameters without a numeric value, SUPG with parameters in `τ` or `b`;
