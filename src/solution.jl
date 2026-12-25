@@ -159,7 +159,55 @@ end
 
 SciMLBase.PDETimeSeriesSolution(sol::SciMLBase.PDETimeSeriesSolution, ::FEMMetadata) = sol
 
+# The metadata shared by remakes keeps the Dirichlet data of the original parameters. A solution
+# whose problem reassembled a parameter-dependent boundary keeps its own copy of that data.
+steady_boundary(::Any, prob) = nothing
+
+# A nonlinear solve replaces `prob.f.f` with an `AutoSpecializeCallable`. The Dirichlet
+# snapshot has to reach the `SteadyResidual` that assembled this problem's boundary.
+function _residual_callable(f, depth = 0)
+    depth > 8 && return f
+    inner = SciMLBase.unwrapped_f(f)
+    if inner isa SciMLBase.AbstractSciMLFunction && isdefined(inner, :f)
+        nxt = getfield(inner, :f)
+        nxt === f && return f
+        return _residual_callable(nxt, depth + 1)
+    end
+    inner === f && return f
+    return _residual_callable(inner, depth + 1)
+end
+
+function boundary_values_of(prob)
+    sys = prob.f.sys
+    if sys !== nothing
+        F = try
+            getp(sys, getproperty(sys, :Fop))(prob.p)
+        catch
+            nothing
+        end
+        F isa FEMLoad && !isempty(F.boundary) && return F.boundary
+    end
+    return steady_boundary(_residual_callable(prob.f), prob)
+end
+
+function _with_elimination(md::FEMMetadata{H, DH, PDE, Sp}, values) where {H, DH, PDE, Sp}
+    e = md.elimination
+    (e === nothing || length(values) != length(e.values) || values == e.values) && return md
+    e2 = DirichletElimination(e.n, e.free, e.prescribed, collect(Float64, values))
+    return FEMMetadata{H, DH, PDE, Sp}(
+        md.space, md.time, md.x̄, md.fields, md.pieces, md.pdesys, md.metadata, md.u0, e2
+    )
+end
+
+function _snapshot_metadata(sol, md::FEMMetadata)
+    md.elimination === nothing && return md
+    boundary = boundary_values_of(sol.prob)
+    boundary === nothing && return md
+    return _with_elimination(md, boundary)
+end
+
 function SciMLBase.PDETimeSeriesSolution(sol::SciMLBase.AbstractTimeseriesSolution{T}, md::FEMMetadata) where {T}
+    md = _snapshot_metadata(sol, md)
     umap, xs, dvs, interp = _wrap_parts(sol, md, sol.u)
     ivdomain = (sol.t, xs...)
     ivs = [Num(md.time), Num.(md.x̄)...]
@@ -176,6 +224,7 @@ end
 SciMLBase.PDENoTimeSolution(sol::SciMLBase.PDENoTimeSolution, ::FEMMetadata) = sol
 
 function SciMLBase.PDENoTimeSolution(sol::SciMLBase.NonlinearSolution{T}, md::FEMMetadata) where {T}
+    md = _snapshot_metadata(sol, md)
     umap, xs, dvs, interp = _wrap_parts(sol, md, [sol.u])
     umap = Dict{Any, Vector{eltype(sol.u)}}(k => vec(v) for (k, v) in umap)
     ivs = Num.(md.x̄)
@@ -688,6 +737,33 @@ end
 
 _check_field_call(dv, ex, f::FieldInfo) = _is_canonical(f, ex) || _observed_error(dv, _fixed_args_message(ex, f))
 
+# `q[1]` of a parameter, not an index into a computed expression.
+function _is_parameter_index(ex)
+    SymbolicUtils.iscall(ex) || return false
+    SymbolicUtils.operation(ex) === getindex || return false
+    return SymbolicUtils.issym(unwrap(first(SymbolicUtils.arguments(ex))))
+end
+
+# The PDESystem value of `ex`: the pair keyed by `ex`, or one entry of an array pair `q => [...]`.
+function _parameter_leaf(ps, ex)
+    for p in ps
+        p isa Pair || continue
+        isequal(unwrap(p.first), ex) && return Some(p.second)
+    end
+    _is_parameter_index(ex) || return nothing
+    args = SymbolicUtils.arguments(ex)
+    parent = unwrap(first(args))
+    idxs = map(SymbolicUtils.unwrap_const, args[2:end])
+    all(i -> i isa Integer, idxs) || return nothing
+    for p in ps
+        p isa Pair || continue
+        isequal(unwrap(p.first), parent) || continue
+        p.second isa AbstractArray || continue
+        return Some(p.second[idxs...])
+    end
+    return nothing
+end
+
 # Adds the leaves of `ex` to `terms` as `term => kind`, with kind `:field`, `:time` or `:coord`,
 # and the value of each parameter to `params`.
 function _observed_leaves!(terms, params, A, dv, ex)
@@ -710,14 +786,16 @@ function _observed_leaves!(terms, params, A, dv, ex)
             _observed_error(dv, "it contains the trace $ex; an expression is evaluated at every vertex, so write $(f.dv) instead")
         _check_field_call(dv, ex, f)
         terms[ex] = :field
-    elseif SymbolicUtils.issym(ex) || SymbolicUtils.issym(SymbolicUtils.operation(ex))
-        # The front end requires a numeric value for every parameter of the PDESystem.
+    elseif SymbolicUtils.issym(ex) || SymbolicUtils.issym(SymbolicUtils.operation(ex)) || _is_parameter_index(ex)
+        # The front end requires a numeric value for every parameter of the PDESystem. An
+        # observed expression keeps that value after `remake` has reassembled the operators.
+        # `q[1]` reads an entry of `q => [...]`, or a pair keyed by `q[1]` itself.
         ps = md.pdesys === nothing || md.pdesys.ps isa SciMLBase.NullParameters ? [] : md.pdesys.ps
-        i = findfirst(p -> p isa Pair && isequal(Symbolics.unwrap(p.first), ex), ps)
-        i === nothing && _observed_error(
+        found = _parameter_leaf(ps, ex)
+        found === nothing && _observed_error(
             dv, "$ex is not a dependent variable, an independent variable or a parameter; the dependent variables are $(join(A.dvs, ", ")) and the independent variables $(join(A.ivs, ", "))"
         )
-        params[ex] = ps[i].second
+        params[ex] = something(found)
     else
         foreach(a -> _observed_leaves!(terms, params, A, dv, a), SymbolicUtils.arguments(ex))
     end

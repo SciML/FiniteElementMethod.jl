@@ -18,7 +18,9 @@ Base.show(io::IO, ::FEMOp) = print(io, "FEMOp")
 The right-hand side `F(t)` of `M du + K u = F` with the Dirichlet rows `F[d] = g_d(t)`.
 `timedep` is `true` when the volume load or the Dirichlet data is a function. It holds no
 buffers: [`load!`](@ref) writes into the caller's vector, so problems that share a `FEMLoad`
-(remakes, ensembles) never share mutable state through it.
+(remakes, ensembles) never share mutable state through it. `assembled` is the parameter
+vector this load was built with, empty when that was not recorded; `boundary` is the full
+Dirichlet data of an eliminated problem, which the residual does not read.
 """
 struct FEMLoad
     load::Any
@@ -26,16 +28,18 @@ struct FEMLoad
     values::Any
     timedep::Bool
     n::Int
+    assembled::Vector{Float64}
+    boundary::Vector{Float64}
 end
 Base.show(io::IO, ::FEMLoad) = print(io, "FEMLoad")
 
-function FEMLoad(load, prescribed, values, n)
+function FEMLoad(load, prescribed, values, n; assembled = Float64[], boundary = Float64[])
     load isa AbstractVector && length(load) != n &&
         throw(DimensionMismatch("the load vector has length $(length(load)), the operators have $n rows"))
     values isa AbstractVector && length(values) != length(prescribed) &&
         throw(DimensionMismatch("dirichlet_values has length $(length(values)) for $(length(prescribed)) prescribed dofs"))
     timedep = !(load isa AbstractVector) || !(values isa Union{Number, AbstractVector})
-    return FEMLoad(load, prescribed, values, timedep, n)
+    return FEMLoad(load, prescribed, values, timedep, n, assembled, boundary)
 end
 
 """
@@ -534,8 +538,12 @@ analytic sparse Jacobian `K + γ M + ∂N/∂u` and the completed `System` of [`
 symbolic indexing. No initialization problem is built and nothing calls `mtkcompile`.
 
 `parameters` (`symbol => value` pairs) become parameters of the `System` at the values the
-operators were assembled with; the residual and Jacobian throw an `ArgumentError` naming the
-parameter if a `remake` has changed one. `metadata` becomes the problem's `problem_type`; a `SciMLBase.AbstractDiscretizationMetadata`
+operators were assembled with. Without `reassemble`, the residual and Jacobian throw an
+`ArgumentError` naming the parameter if a `remake` has changed one. `discretize` passes
+`reassemble` so a new value rebuilds the operators that depend on it and stores them in that
+problem's `p`; a replaced operator is kept when the parameter values are unchanged, and a
+`FEMLoad` that does not record its parameter values is still checked and not overwritten.
+`metadata` becomes the problem's `problem_type`; a `SciMLBase.AbstractDiscretizationMetadata`
 first gets the `System` through `PDEBase.add_metadata!`. `du0` defaults to the consistent one of
 [`consistent_du0`](@ref). `coordinate(dof)` is used in the error for a non-finite `u0`.
 Remaining keywords are passed to `DAEProblem`.
@@ -543,17 +551,26 @@ Remaining keywords are passed to `DAEProblem`.
 function numeric_dae_problem(
         ops::FEMOperators, u0, tspan, metadata = nothing;
         iv = ModelingToolkit.t_nounits, unknowns = nothing, du0 = nothing,
-        initializealg = default_initializealg(), coordinate = nothing, name = :fem, parameters = (), kwargs...
+        initializealg = default_initializealg(), coordinate = nothing, name = :fem, parameters = (),
+        reassemble = nothing, kwargs...
     )
     length(u0) == size(ops.K, 1) || throw(DimensionMismatch("u0 has length $(length(u0)), the operators have $(size(ops.K, 1)) rows"))
     check_finite_initial_condition(u0, ops.fields; coordinate)
     sys, _, pmap = fem_system(ops, iv; unknowns, metadata, name, parameters)
     p = MTKParameters(sys, pmap)
-    check_assembled = assembled_parameter_check(sys, parameters)
+    if reassemble === nothing
+        sync_parameters! = assembled_parameter_check(sys, parameters)
+    else
+        get_params = isempty(reassemble.syms) ? Returns(Float64[]) : getp(sys, reassemble.syms)
+        get_load = getp(sys, sys.Fop)
+        slots = ops.nonlinear === nothing ? (sys.Mop, sys.Kop, sys.Fop) : (sys.Mop, sys.Kop, sys.Fop, sys.Nop)
+        setter = setp(sys, slots)
+        sync_parameters! = p -> materialize_operators(reassemble, p, get_params, get_load, setter)
+    end
     getM, getK, getF = getp(sys, sys.Mop), getp(sys, sys.Kop), getp(sys, sys.Fop)
     getN = ops.nonlinear === nothing ? Returns(nothing) : getp(sys, sys.Nop)
     function residual!(res, du, u, p, t)
-        check_assembled(p)
+        sync_parameters!(p)
         ops.nonlinear === nothing || check_state(u)
         load!(res, getF(p), t)
         res .= .-res
@@ -566,7 +583,7 @@ function numeric_dae_problem(
     # The Dirichlet rows of K + γM are already e_d and N's Jacobian skips them, so the
     # stored values are added as they are.
     function jac!(J, du, u, p, γ, t)
-        check_assembled(p)
+        sync_parameters!(p)
         Kp, Mp = getK(p).A, getM(p).A
         check_pattern(J, Kp, "Kop")
         check_pattern(J, Mp, "Mop")
