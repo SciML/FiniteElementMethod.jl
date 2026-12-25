@@ -84,10 +84,14 @@ with these differences.
     Vector arguments give a tensor product and scalar arguments drop their axis;
     `sol(t, pts::Vector{<:Vec}; dv)` evaluates at scattered points, and `sol(t, x, y)` with no
     `dv` returns one value per dependent variable.
-  - **Only first spatial derivatives are accepted as keys.** `sol[Differential(x)(u(t, x, y))]`
-    is the cellwise gradient L2-projected onto the field's space and read at the nodes, and
-    `sol(t, x, y; dv = Differential(x)(u(t, x, y)))` is the pointwise gradient. Higher
-    derivatives are an error naming the accepted keys.
+  - **Only first spatial derivatives are accepted as keys, and indexing and calling compute
+    different quantities.** `sol[Differential(x)(u(t, x, y))]` is the cellwise gradient
+    L2-projected onto the field's space and read at the nodes (continuous across cells).
+    `sol(t, x, y; dv = Differential(x)(u(t, x, y)))` is the pointwise cellwise gradient,
+    which is discontinuous across cell boundaries and takes one neighbouring cell's value at a
+    shared node. The two can therefore disagree at the same point, including at mesh nodes;
+    use the indexed form for nodal values. Observed expressions follow the same split (see
+    [Observed expressions](@ref)). Higher derivatives are an error naming the accepted keys.
   - **Traces.** `sol[u(t, Γ)]` is `nt × length(piece_nodes(sol, Γ))`; [`piece_nodes`](@ref)
     also indexes `sol[x]`. `sol(t, Γ; dv)` is the trace at time `t`.
   - **`sol[Dn_Γ(u(t, Γ))]` is a post-processed flux, not the imposed datum.** It is the
@@ -112,9 +116,11 @@ time-last variables, `sol[u(x, y, t)^2]`, is `nnodes × nt` and is called as
 variables. An expression that mixes time-first and time-last variables, or names none in a
 system that mixes them, throws an `ArgumentError`: evaluate the parts separately.
 
-  - The expression is compiled once with `build_function` and broadcast over the vertex values
-    of its leaves; nothing is substituted per vertex. A first derivative such as
-    `Differential(x)(u(t, x, y))` uses the same values as `sol[Differential(x)(u(t, x, y))]`.
+  - The expression is compiled once with `build_function` and broadcast over the vertex or
+    point values of its leaves; nothing is substituted per vertex. A first derivative such as
+    `Differential(x)(u(t, x, y))` follows the split above: `sol[expr]` uses the L2-projected
+    nodal values of `sol[Differential(x)(u(t, x, y))]`, whereas `sol(t, x, y; dv = expr)` uses
+    the pointwise cellwise gradient of `sol(t, x, y; dv = Differential(x)(u(t, x, y)))`.
   - A parameter takes the value given in the `PDESystem`, as `k => 2.0`; the front end has
     assembled the operators with that value, so `remake` with a new one does not change it.
   - An expression that cannot be evaluated throws an `ArgumentError` beginning
