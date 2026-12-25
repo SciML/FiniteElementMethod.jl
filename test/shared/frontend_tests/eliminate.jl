@@ -161,13 +161,17 @@ bubble(a, b) = (t_, x_) -> a + b * x_ + x_ * (1 - x_) * (1 + t_)
         ) eliminated([eq], [[u(t, Γ) ~ 1 + x for Γ in pieces(Ω1)]; u(0, x, y) ~ 1 + x], Ω1, (x, y), t, [u(t, x, y)])
     end
 
-    @testset "time-dependent Dirichlet data are rejected" begin
+    @testset "time-dependent Dirichlet data agree with :algebraic" begin
         td = [u(t, Γl) ~ 1 + x; u(t, Γr) ~ (2 + x) * (1 + t); [u(t, Γ) ~ 1 + x for Γ in (Γb, Γt)]; u(0, x, y) ~ 1 + x]
-        @named pdesys = PDESystem([eq], td, [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [])
-        @test_throws ArgumentError(
-            "dirichlet = :eliminate needs Dirichlet data that are constant in time, but the condition on " *
-                "boundary piece right depends on time; use the default dirichlet = :algebraic"
-        ) discretize(pdesys, FEMDiscretization(Ω, t; dirichlet = :eliminate))
-        @test discretize(pdesys, FEMDiscretization(Ω, t)) isa SciMLBase.DAEProblem
+        td_alg, _ = fem_solve([eq], td, Ω, (x, y), t, [u(t, x, y)]; solve_kwargs)
+        td_sol, td_prob = eliminated([eq], td, Ω, (x, y), t, [u(t, x, y)]; solve_kwargs)
+        @test SciMLBase.successful_retcode(td_sol)
+        @test length(td_prob.u0) < length(alg_prob.u0)
+        @test maximum(abs, td_sol[u(t, x, y)] - td_alg[u(t, x, y)]) <= 1.0e-7
+        # The corners of Γr belong to Γb and Γt, whose data win there.
+        nodes = [i for i in piece_nodes(td_sol, Γr) if 0 < td_sol[y][i] < 1]
+        expected = [(2 + td_sol[x][i]) * (1 + τ) for τ in td_sol.t, i in nodes]
+        @test td_sol[u(t, x, y)][:, nodes] ≈ expected atol = 1.0e-14
+        @test td_alg[u(t, x, y)][:, nodes] ≈ expected atol = 1.0e-6
     end
 end

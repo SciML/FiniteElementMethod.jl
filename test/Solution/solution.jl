@@ -16,7 +16,7 @@ direct_eval(grid, dh, U, field, px, py) = evaluate_at_points(PointEvalHandler(gr
 function states_checks(sol)
     md = sol.disc_data
     saved = deepcopy(sol.original_sol.u)
-    expected = [FiniteElementMethod._full(md, U) for U in saved]
+    expected = [FiniteElementMethod._full(md, U, t) for (U, t) in zip(saved, sol.original_sol.t)]
     @test collect(FiniteElementMethod._states(sol)) == expected
     @test sol.original_sol.u == saved
     first(FiniteElementMethod._states(sol))
@@ -594,7 +594,7 @@ end
     @testset "$name" for (name, shape, order, options) in cases
         sol, (; t, x, y) = gradient_case(shape, order; options...)
         md = sol.disc_data
-        states = [FiniteElementMethod._full(md, U) for U in sol.original_sol.u]
+        states = [FiniteElementMethod._full(md, U, t) for (U, t) in zip(sol.original_sol.u, sol.original_sol.t)]
         for f in md.fields, (d, coordinate) in enumerate((x, y))
             projector = FiniteElementMethod._gradient_projector(md, f)
             rows = [FiniteElementMethod._nodal_gradient(md, f, d, U, projector) for U in states]
@@ -607,7 +607,7 @@ end
     md = sol.disc_data
     f = first(md.fields)
     projector = FiniteElementMethod._gradient_projector(md, f)
-    states = [FiniteElementMethod._full(md, U) for U in sol.original_sol.u]
+    states = [FiniteElementMethod._full(md, U, t) for (U, t) in zip(sol.original_sol.u, sol.original_sol.t)]
     reference = [FiniteElementMethod._nodal_gradient(md, f, 1, U, projector) for U in states]
     @test FiniteElementMethod._nodal_gradients(md, f, 1, states; max_bytes = 0) == reference
     @test FiniteElementMethod._nodal_gradients(md, f, 1, states[1:1]) == reference[1:1]
@@ -618,7 +618,7 @@ end
     # Below the minimum no tables are built: on Q2 quadrilaterals they would add 4% (0.5 MiB) for two states.
     quads, _ = gradient_case(Quadrilateral, 2; nel = 30)
     quad_md, quad_f = quads.disc_data, first(quads.disc_data.fields)
-    pair = [FiniteElementMethod._full(quad_md, U) for U in quads.original_sol.u[1:2]]
+    pair = [FiniteElementMethod._full(quad_md, U, t) for (U, t) in zip(quads.original_sol.u[1:2], quads.original_sol.t[1:2])]
     quad_per_state(states) = FiniteElementMethod._nodal_gradients(quad_md, quad_f, 1, states; max_bytes = 0)
     FiniteElementMethod._nodal_gradients(quad_md, quad_f, 1, pair), quad_per_state(pair)
     @test @allocated(FiniteElementMethod._nodal_gradients(quad_md, quad_f, 1, pair)) <= 1.01 * @allocated(quad_per_state(pair))
@@ -642,7 +642,7 @@ end
     @test length(md.space.dh.subdofhandlers) > 1
     for f in md.fields
         projector = FiniteElementMethod._gradient_projector(md, f)
-        states = [FiniteElementMethod._full(md, U) for U in sol.original_sol.u]
+        states = [FiniteElementMethod._full(md, U, t) for (U, t) in zip(sol.original_sol.u, sol.original_sol.t)]
         reference = FiniteElementMethod._stack(sol, f, [FiniteElementMethod._nodal_gradient(md, f, 1, U, projector) for U in states])
         @test isequal(sol[Differential(x)(Num(f.dv))], reference)
     end

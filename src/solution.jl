@@ -114,8 +114,8 @@ _ties(space::FEMSpace) = space.ties
 _ties(space) = ()
 # The full dof vector of a solver state. Every tied (non-prescribed) dof of a periodic class reads as its
 # master's value, whatever residual the solve left on the tie rows; prescribed dofs keep their Dirichlet data.
-function _full(md::FEMMetadata, U)
-    md.elimination === nothing || (U = full_state(md.elimination, U))
+function _full(md::FEMMetadata, U, t)
+    md.elimination === nothing || (U = full_state(md.elimination, U, t))
     ties = _ties(md)
     isempty(ties) && return U
     out = collect(U)    # `copy` of a range is read-only
@@ -141,14 +141,14 @@ _vertex_coordinates(md, d) = [Ferrite.get_node_coordinate(n)[d] for n in Ferrite
 _time_last(md::FEMMetadata, f::FieldInfo) =
     md.time !== nothing && isequal(last(SymbolicUtils.arguments(Symbolics.unwrap(f.dv))), Symbolics.unwrap(md.time))
 
-function _wrap_parts(sol, md::FEMMetadata, states)
+function _wrap_parts(sol, md::FEMMetadata, states, times)
     nt = length(states)
     T = eltype(eltype(states))
     umap = Dict{Any, Matrix{T}}()
     for f in md.fields
         out = Matrix{T}(undef, nt, Ferrite.getnnodes(_grid(md)))
-        for (k, U) in enumerate(states)
-            out[k, :] .= Ferrite.evaluate_at_grid_nodes(_dh(md), _full(md, U), f.name)
+        for (k, (U, t)) in enumerate(zip(states, times))
+            out[k, :] .= Ferrite.evaluate_at_grid_nodes(_dh(md), _full(md, U, t), f.name)
         end
         umap[Num(f.dv)] = _time_last(md, f) ? permutedims(out) : out
     end
@@ -160,7 +160,7 @@ end
 SciMLBase.PDETimeSeriesSolution(sol::SciMLBase.PDETimeSeriesSolution, ::FEMMetadata) = sol
 
 function SciMLBase.PDETimeSeriesSolution(sol::SciMLBase.AbstractTimeseriesSolution{T}, md::FEMMetadata) where {T}
-    umap, xs, dvs, interp = _wrap_parts(sol, md, sol.u)
+    umap, xs, dvs, interp = _wrap_parts(sol, md, sol.u, sol.t)
     ivdomain = (sol.t, xs...)
     ivs = [Num(md.time), Num.(md.x̄)...]
     return SciMLBase.PDETimeSeriesSolution{
@@ -176,7 +176,7 @@ end
 SciMLBase.PDENoTimeSolution(sol::SciMLBase.PDENoTimeSolution, ::FEMMetadata) = sol
 
 function SciMLBase.PDENoTimeSolution(sol::SciMLBase.NonlinearSolution{T}, md::FEMMetadata) where {T}
-    umap, xs, dvs, interp = _wrap_parts(sol, md, [sol.u])
+    umap, xs, dvs, interp = _wrap_parts(sol, md, [sol.u], (0.0,))
     umap = Dict{Any, Vector{eltype(sol.u)}}(k => vec(v) for (k, v) in umap)
     ivs = Num.(md.x̄)
     return SciMLBase.PDENoTimeSolution{
@@ -197,11 +197,11 @@ function Base.lastindex(::FEMSolution, ::Integer)
 end
 
 # Lazy for a time series, so that a periodic solution (whose `_full` copies) holds one folded vector at a time, not every saved one.
-_states(A::FEMTimeSolution) = _states(A.disc_data, A.original_sol.u)
+_states(A::FEMTimeSolution) = _states(A.disc_data, A.original_sol.u, A.original_sol.t)
 # A method of its own, so that the generator captures `md` and not the solution: its type, and with it the code of every
 # read that consumes it, then does not depend on the solver's solution type, and the precompile workload covers it.
-_states(md::FEMMetadata, saved) = (_full(md, U) for U in saved)
-_states(A::FEMSteadySolution) = [_full(A.disc_data, A.original_sol.u)]
+_states(md::FEMMetadata, saved, times) = (_full(md, U, t) for (U, t) in zip(saved, times))
+_states(A::FEMSteadySolution) = [_full(A.disc_data, A.original_sol.u, 0.0)]
 # `rows` holds one row per saved time.
 _stack(A::FEMTimeSolution, f, rows) = _time_last(A.disc_data, f) ? reduce(hcat, rows) : permutedims(reduce(hcat, rows))
 _stack(::FEMSteadySolution, f, rows) = only(rows)
@@ -548,7 +548,7 @@ Base.getindex(A::FEMSolution, sym::Num, args...) = A[sym][args...]
 function _dofs_at(A::FEMTimeSolution, t::Real)
     lo, hi = minmax(A.t[1], A.t[end])
     lo <= t <= hi || throw(DomainError(t, "outside the saved time span $(A.t[1]) .. $(A.t[end])"))
-    return _full(A.disc_data, A.original_sol(t))
+    return _full(A.disc_data, A.original_sol(t), t)
 end
 
 _axis(a) = a isa AbstractVector ? collect(a) : [a]
