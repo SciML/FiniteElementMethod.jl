@@ -115,8 +115,9 @@ system that mixes them, throws an `ArgumentError`: evaluate the parts separately
   - The expression is compiled once with `build_function` and broadcast over the vertex values
     of its leaves; nothing is substituted per vertex. A first derivative such as
     `Differential(x)(u(t, x, y))` uses the same values as `sol[Differential(x)(u(t, x, y))]`.
-  - A parameter takes the value given in the `PDESystem`, as `k => 2.0`; the front end has
-    assembled the operators with that value, so `remake` with a new one does not change it.
+  - A parameter takes the value given in the `PDESystem`, as `k => 2.0`, including after
+    `remake` has reassembled the operators at a new value. An element `q[1]` reads that entry
+    of an array value `q => [1.0, 2.0]`.
   - An expression that cannot be evaluated throws an `ArgumentError` beginning
     "cannot evaluate the expression … on this solution:", which names a variable that is not
     of the system, a trace `u(t, Γ)` (index the trace on its own, or pass `Γ` to the call
