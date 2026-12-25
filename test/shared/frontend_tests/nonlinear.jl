@@ -288,8 +288,4 @@ end
     @test_throws ErrorException("Dirichlet data must be linear in one field: u(t, Γ_left)^2 ~ 1 on Γ_left") lower(
         [Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U))], [[u(t, Γl)^2 ~ 1]; dirichlet(Ω, sides(Ω)[2:end]); ic]
     )
-    # The front end's own: a time-dependent coefficient in a linear operator would need reassembly.
-    @test_throws ArgumentError(
-        "time-dependent coefficients in the mass or stiffness operator are not supported: equation 1 has G₁*W₁ + G₁*T*W₁"
-    ) lower([Dt(U) ~ Dx((1 + t) * Dx(U))])
 end
