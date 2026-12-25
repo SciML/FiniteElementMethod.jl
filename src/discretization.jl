@@ -213,5 +213,6 @@ PDEBase.supported_conditions(::FEMDiscretization) = PDEBase.SupportedConditions(
       - Where two Dirichlet pieces of one field meet, the condition listed last in the `PDESystem` wins.
       - Every field with a time derivative needs an initial condition, linear in that one field and finite at every node.
       - Time-dependent mass or stiffness coefficients and `codegen = :mtk` are rejected.
+      - A scalar Integral over the whole mesh is supported when it covers every spatial coordinate, its limits are the bounding box of the mesh, and it is added to an equation or multiplies a term with no second derivative and no time derivative. The Jacobian is dense in the rows of that equation when the integrand depends on the unknown. Running integrals, integrals over part of the domain, integrals in boundary conditions, non-affine functions of an integral, and `dirichlet = :eliminate` or `SUPG` together with an integral are rejected.
     """
 )
