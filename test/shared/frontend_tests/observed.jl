@@ -70,21 +70,23 @@ observed_error(ex, why) = ArgumentError("cannot evaluate the expression $ex on t
         nodes = piece_nodes(sol, Γ)
         @test sol(0.5, Γ; dv = U + y) ≈ sol(0.5, Γ; dv = U) .+ sol[y][nodes] atol = 1.0e-14
         @test sol(T, Γ; dv = t * U) ≈ T .* sol[u(t, Γ)] atol = 1.0e-12
-        err = errmsg(() -> sol(0.5, Γ; dv = Dx(U) + 1))
-        @test occursin("traces of derivatives of u(t, x, y) are not supported", err)
+        @test sol(0.5, Γ; dv = Dx(U) + 1) ≈ sol(0.5, Γ; dv = Dx(U)) .+ 1 atol = 1.0e-12
+        @test sol(0.5, Γ; dv = Dx(U) + 1) ≈ fill(2.5, length(nodes)) atol = 1.0e-6
     end
 
     @testset "error paths" begin
         dvs, ivs = "u(t, x, y)", "t, x, y"
         unknown(s) = "$s is not a dependent variable, an independent variable or a parameter; the dependent variables are $dvs and the independent variables $ivs"
-        derivative(d) = "$d is not a first spatial derivative of a dependent variable, the only derivatives an expression accepts"
+        derivative(d) = "$d is not a derivative of a dependent variable with respect to $ivs"
         Γ = first(pieces(Ω))
+        @variables s
+        Ds = Differential(s)
         cases = [
             U * z(t, x, y) => unknown(z(t, x, y)),
             2w => unknown(w),
             u(t, Γ)^2 => "it contains the trace $(u(t, Γ)); an expression is evaluated at every vertex, so write u(t, x, y) instead",
-            Dx(Dx(U)) + 1 => derivative(Dx(Dx(U))),
-            2Dt(U) => derivative(Dt(U)),
+            Ds(U) + 1 => derivative(Ds(U)),
+            2 * Ds(U) => derivative(Ds(U)),
             u(t, 0, y) + 1 => "$(u(t, 0, y)) fixes arguments of u(t, x, y); write the dependent variable as u(t, x, y)",
             Dy(u(t, 0, y)) + 1 => "$(u(t, 0, y)) fixes arguments of u(t, x, y); write the dependent variable as u(t, x, y)",
         ]
@@ -92,8 +94,12 @@ observed_error(ex, why) = ArgumentError("cannot evaluate the expression $ex on t
             @test_throws observed_error(ex, why) sol[ex]
             @test_throws observed_error(ex, why) sol(0.5, 0.3, 0.2; dv = ex)
         end
+        # Expressions with higher spatial and time derivatives are evaluated.
+        @test sol[Dx(Dx(U)) + 1] ≈ sol[Dx(Dx(U))] .+ 1 atol = 1.0e-12
+        @test sol[2Dt(U)] ≈ 2 .* sol[Dt(U)] atol = 1.0e-12
+        @test sol(0.5, 0.3, 0.2; dv = Dt(U) + U) ≈ sol(0.5, 0.3, 0.2; dv = Dt(U)) + uexact(0.5, 0.3, 0.2) atol = 1.0e-6
         # A derivative key that is not an expression keeps the key error.
-        @test occursin("first", errmsg(() -> sol[Dx(Dx(U))]))
+        @test occursin("is not a key of this solution", errmsg(() -> sol[Ds(U)]))
     end
 
     @testset "a dependent variable at fixed arguments is rejected on every path" begin
