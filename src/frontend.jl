@@ -270,13 +270,17 @@ function _parameter_values(pdesys, ctx)
         key, val = unwrap(p.first), p.second
         if SymbolicUtils.symtype(key) <: AbstractArray
             elems = unwrap.(vec(collect(Symbolics.scalarize(key))))
-            val isa AbstractArray || throw(ArgumentError(
-                "parameter $key is an array, so its value must be an array of numbers with one entry per element, as $key => [...]"
-            ))
+            val isa AbstractArray || throw(
+                ArgumentError(
+                    "parameter $key is an array, so its value must be an array of numbers with one entry per element, as $key => [...]"
+                )
+            )
             flat = vec(collect(val))
-            length(flat) == length(elems) || throw(ArgumentError(
-                "parameter $key has $(length(elems)) elements but the value has length $(length(flat))"
-            ))
+            length(flat) == length(elems) || throw(
+                ArgumentError(
+                    "parameter $key has $(length(elems)) elements but the value has length $(length(flat))"
+                )
+            )
             for (e, v) in zip(elems, flat)
                 v isa Number || throw(ArgumentError("parameter $e needs a numeric value in the PDESystem, as $e => value"))
                 given[e] = v
