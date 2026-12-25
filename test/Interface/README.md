@@ -80,6 +80,7 @@ boundary pieces are `boundarypiece.(Ω, (:left, :right, :bottom, :top))` in 2D a
 | `wave_first_order.jl` | convergence of u and v on a line | wave as a first-order system | 1 | P1, P2 | zero Dirichlet |
 | `wave_first_order.jl` | wave speed `c` in `ps` | wave as a first-order system | 1 | P2 | zero Dirichlet |
 | `wave_first_order.jl` | 2D standing wave | wave as a first-order system | 2 | P2 | zero Dirichlet |
+| `wave_second_order.jl` | 1D/2D wave, damped wave, periodic, Neumann, time-dependent Dirichlet, `:eliminate`, mixed 1st/2nd order, name collision, rejections | wave with `Dt(Dt(u))` | 1, 2 | P1, P2 | Dirichlet, Neumann, periodic |
 | `mesh_domains.jl` | side split into two named pieces | heat | 2 | P2 | Dirichlet, Neumann and Robin on five pieces |
 | `mesh_domains.jl` | L-shaped Gmsh mesh read from a file | heat with parameters `k`, `α` | 2 | P2 | Dirichlet on inlet and wall, Robin on outlet |
 | `mesh_domains.jl` | Meshes.jl polygon with a hole, rings as pieces | heat | 2 | P2 | Dirichlet on outer and hole |
@@ -112,5 +113,5 @@ boundary pieces are `boundarypiece.(Ω, (:left, :right, :bottom, :top))` in 2D a
 ## Not covered
 
 The DFG cylinder (Navier-Stokes, about 149 000 unknowns) is the `NavierStokes` group. `codegen = :mtk`,
-time-dependent coefficients in the mass or stiffness operator, third-order and second-order-in-time equations are
+time-dependent coefficients in the mass or stiffness operator, and third-order-in-space equations are
 rejected, and `rejections.jl` asserts the messages.
