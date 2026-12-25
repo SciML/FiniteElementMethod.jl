@@ -193,13 +193,13 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         @test_throws ArgumentError("Ferrite does not implement the interpolation $ip for field u") SciMLBase.discretize(pdesys, disc)
     end
 
-    @testset "mixed cell types need a space per variable" begin
+    @testset "mixed cell types default to linear Lagrange per shape" begin
         nodes = [Node(Vec(0.0, 0.0)), Node(Vec(1.0, 0.0)), Node(Vec(0.0, 1.0)), Node(Vec(2.0, 0.0)), Node(Vec(1.0, 1.0))]
         grid = Grid(Ferrite.AbstractCell[Triangle((1, 2, 3)), Quadrilateral((2, 4, 5, 3))], nodes)
         Ω = MeshDomain(grid)
-        @test_throws ArgumentError(
-            "the mesh has mixed cell types, so every dependent variable needs a space in `spaces`; u(t, x, y) has none"
-        ) lower([heat], [ic], Ω)
+        prob = lower([heat], [ic], Ω)
+        @test prob isa SciMLBase.DAEProblem
+        @test length(prob.u0) == 5
     end
 
     @testset "opaque coefficient functions" begin

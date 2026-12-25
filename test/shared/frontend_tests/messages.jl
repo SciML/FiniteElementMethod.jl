@@ -17,8 +17,10 @@ const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
         heat = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))
         @named pdesys = PDESystem([heat], [u(0, x, y) ~ 0], [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [])
         disc = FEMDiscretization(Ω, t; spaces = Dict(u => Lagrange{RefTriangle, 1}()))
-        @test_throws ArgumentError("meshes with mixed cell types are not supported; use a mesh with a single cell type") discretize(
-            pdesys, disc
-        )
+        @test_throws ArgumentError(
+            "the mesh has mixed cell shapes, so field u needs an interpolation for each reference shape " *
+                "($(RefQuadrilateral), $(RefTriangle)); $(Lagrange{RefTriangle, 1}()) does not cover $(RefQuadrilateral). " *
+                "Pass a tuple of interpolations in `spaces`, one per reference shape"
+        ) discretize(pdesys, disc)
     end
 end

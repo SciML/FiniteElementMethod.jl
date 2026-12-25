@@ -96,16 +96,6 @@ function PDEBase.interface_errors(pdesys::ModelingToolkit.PDESystem, v::PDEBase.
             throw(ArgumentError("time must be the first or the last argument of $u, as in u(t, x, y) or u(x, y, t)"))
     end
     grid = disc.domain.mesh
-    if !isconcretetype(Ferrite.getcelltype(grid))
-        unset = [u for u in PDEBase.depvars(v) if !haskey(disc.spaces, _field_op(u))]
-        isempty(unset) || throw(
-            ArgumentError(
-                "the mesh has mixed cell types, so every dependent variable needs a space in " *
-                    "`spaces`; $(join(unset, ", ")) has none"
-            )
-        )
-        throw(ArgumentError("meshes with mixed cell types are not supported; use a mesh with a single cell type"))
-    end
     check_facetsets(grid, [Γ.name for Γ in _condition_pieces(pdesys.bcs)])
     return nothing
 end
@@ -272,27 +262,79 @@ function _parameter_values(pdesys, ctx)
     end
 end
 
-function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
-    grid = disc.domain.mesh
-    shape = Ferrite.getrefshape(Ferrite.getcelltype(grid))
-    names = Symbol[nameof(op) for op in ctx.ops]
-    ips = [get(disc.spaces, op, Ferrite.Lagrange{shape, 1}()) for op in ctx.ops]
-    for (name, ip) in zip(names, ips)
-        Ferrite.getrefshape(ip) == shape ||
-            throw(ArgumentError("the interpolation $ip is not on the reference shape $shape of the mesh cells"))
+function _field_shapes(grid, name, region_name)
+    if region_name === nothing
+        cells = 1:Ferrite.getncells(grid)
+    else
+        haskey(grid.cellsets, region_name) || throw(
+            ArgumentError("unknown cell set $(repr(Symbol(region_name))) for the region of field $name; the mesh has cell sets $(join(sort(repr.(Symbol.(collect(keys(grid.cellsets))))), ", "))")
+        )
+        cells = Ferrite.getcellset(grid, region_name)
+        isempty(cells) && throw(ArgumentError("the region $(repr(Symbol(region_name))) of field $name has no cells"))
+    end
+    return sort!(unique(Ferrite.getrefshape(Ferrite.getcelltype(grid, c)) for c in cells); by = string)
+end
+
+function _resolve_field_ips(op, name, disc, grid, region_name)
+    shapes = _field_shapes(grid, name, region_name)
+    haskey(disc.spaces, op) || return [Ferrite.Lagrange{shape, 1}() for shape in shapes]
+    spec = disc.spaces[op]
+    if spec isa Ferrite.Interpolation
+        applicable(Ferrite.getnbasefunctions, spec) ||
+            throw(ArgumentError("Ferrite does not implement the interpolation $spec for field $name"))
+        if length(shapes) == 1
+            shape = only(shapes)
+            Ferrite.getrefshape(spec) == shape ||
+                throw(ArgumentError("the interpolation $spec is not on the reference shape $shape of the mesh cells"))
+            return [spec]
+        end
+        missing_shapes = [shape for shape in shapes if Ferrite.getrefshape(spec) != shape]
+        isempty(missing_shapes) || throw(
+            ArgumentError(
+                "the mesh has mixed cell shapes, so field $name needs an interpolation for each reference shape " *
+                    "($(join(shapes, ", "))); $spec does not cover $(join(missing_shapes, ", ")). " *
+                    "Pass a tuple of interpolations in `spaces`, one per reference shape"
+            )
+        )
+        return [spec]
+    end
+    by_shape = Dict{Any, Ferrite.Interpolation}()
+    for ip in spec
         applicable(Ferrite.getnbasefunctions, ip) ||
             throw(ArgumentError("Ferrite does not implement the interpolation $ip for field $name"))
+        sh = Ferrite.getrefshape(ip)
+        haskey(by_shape, sh) && throw(
+            ArgumentError("`spaces` gives more than one interpolation on reference shape $sh for field $name")
+        )
+        by_shape[sh] = ip
     end
+    missing_shapes = [shape for shape in shapes if !haskey(by_shape, shape)]
+    isempty(missing_shapes) || throw(
+        ArgumentError(
+            "field $name is missing an interpolation in `spaces` for reference shape $(join(missing_shapes, ", ")) " *
+                "of the mesh cells (given: $(join(spec, ", ")))"
+        )
+    )
+    return [by_shape[shape] for shape in shapes]
+end
+
+function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
+    grid = disc.domain.mesh
+    names = Symbol[nameof(op) for op in ctx.ops]
+    regions = Dict(names[f] => String(disc.regions[op].name) for (f, op) in enumerate(ctx.ops) if haskey(disc.regions, op))
+    resolved = [_resolve_field_ips(op, name, disc, grid, get(regions, name, nothing)) for (op, name) in zip(ctx.ops, names)]
+    ips = [length(r) == 1 ? only(r) : Tuple(r) for r in resolved]
+    field_ips = [first(r) for r in resolved]
     bcs = [
         (names[bc.field], String(bc.piece.name), (x, t) -> g(x, t, pvals))
             for (bc, (_, _, g)) in zip(analysis.essential, dirichlet)
     ]
-    regions = Dict(names[f] => String(disc.regions[op].name) for (f, op) in enumerate(ctx.ops) if haskey(disc.regions, op))
     _check_region_pieces(grid, regions, names, analysis, periodic)
     for (f, Γa, Γb) in periodic
-        ips[f] isa Ferrite.Lagrange || throw(
+        nonlag = findfirst(ip -> !(ip isa Ferrite.Lagrange), resolved[f])
+        nonlag === nothing || throw(
             ArgumentError(
-                "$(names[f]) has a periodic condition on $Γa and $Γb but the space $(ips[f]) is not a nodal Lagrange space; " *
+                "$(names[f]) has a periodic condition on $Γa and $Γb but the space $(resolved[f][nonlag]) is not a nodal Lagrange space; " *
                     "periodic conditions are supported for scalar Lagrange spaces only, since other spaces (such as edge elements) " *
                     "need orientation signs across the periodic map"
             )
@@ -303,7 +345,7 @@ function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
         grid, names .=> ips; dirichlet = bcs, periodic = pairs, quadrature = disc.quadrature, t0, tend, regions,
         hessians = disc.test_space isa SUPG
     )
-    return space, names, ips
+    return space, names, field_ips
 end
 
 # A condition on a field restricted to a region must lie on the region: Ferrite would otherwise drop the facets

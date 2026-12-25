@@ -21,7 +21,7 @@ its state slots are zero.
 Each facet set is copied at construction, so changing the caller's set or the grid's facet sets afterwards does not
 affect the context; build a new one instead.
 """
-struct AssemblyContext{NF, DH <: Ferrite.DofHandler, CV <: NamedTuple, FV <: NamedTuple}
+struct AssemblyContext{NF, DH <: Ferrite.DofHandler, CV, FV}
     dh::DH
     fields::Vector{Symbol}
     cellvalues::CV
@@ -33,21 +33,30 @@ end
 function AssemblyContext(dh::Ferrite.DofHandler, fields, cv, fv, pieces = Dict())
     fields = collect(Symbol, fields)
     names = Tuple(fields)
-    cellvalues, facetvalues = _per_field(cv, names, "cell"), _per_field(fv, names, "facet")
     for f in fields
         any(sdh -> f in sdh.field_names, dh.subdofhandlers) ||
             throw(ArgumentError("field $f is not a field of the DofHandler, whose fields are $(dh.field_names)"))
     end
-    for sdh in dh.subdofhandlers, f in sdh.field_names
-        f in names || continue
-        n = length(Ferrite.dof_range(sdh, f))
-        for (what, vs) in (("CellValues", cellvalues), ("FacetValues", facetvalues))
-            nb = Ferrite.getnbasefunctions(vs[f])
-            n == nb || throw(ArgumentError("field $f has $n dofs per cell, but its $what have $nb base functions"))
+    if cv isa _SubValues
+        fv isa _SubValues || throw(ArgumentError("cellvalues and facetvalues must both be per-SubDofHandler values or neither"))
+        length(cv.values) == length(fv.values) == length(dh.subdofhandlers) ||
+            throw(ArgumentError("expected $(length(dh.subdofhandlers)) per-SubDofHandler values; got $(length(cv.values)) cell values and $(length(fv.values)) facet values"))
+        checked = [_check_sdh_values(sdh, fields, names, c, f) for (sdh, c, f) in zip(dh.subdofhandlers, cv.values, fv.values)]
+        cellvalues = _SubValues(Tuple(first.(checked)))
+        facetvalues = _SubValues(Tuple(last.(checked)))
+    else
+        cellvalues, facetvalues = _per_field(cv, names, "cell"), _per_field(fv, names, "facet")
+        for sdh in dh.subdofhandlers, f in sdh.field_names
+            f in names || continue
+            n = length(Ferrite.dof_range(sdh, f))
+            for (what, vs) in (("CellValues", cellvalues), ("FacetValues", facetvalues))
+                nb = Ferrite.getnbasefunctions(vs[f])
+                n == nb || throw(ArgumentError("field $f has $n dofs per cell, but its $what have $nb base functions"))
+            end
         end
+        _check_rules("CellValues", names, map(cv -> (cv.qr,), cellvalues))
+        _check_rules("FacetValues", names, map(fv -> Tuple(fv.fqr.facet_rules), facetvalues))
     end
-    _check_rules("CellValues", names, map(cv -> (cv.qr,), cellvalues))
-    _check_rules("FacetValues", names, map(fv -> Tuple(fv.fqr.facet_rules), facetvalues))
     facetsets = Dict{Any, Any}()
     for (piece, set) in pieces
         facetsets[piece] = Set{Ferrite.FacetIndex}(set isa AbstractString ? _named_facetset(dh.grid, piece, set) : set)
@@ -56,6 +65,22 @@ function AssemblyContext(dh::Ferrite.DofHandler, fields, cv, fv, pieces = Dict()
     facetcells = BitSet(fi[1] for set in values(facetsets) for fi in set if 1 ≤ fi[1] ≤ ncells)
     NF = length(fields)
     return AssemblyContext{NF, typeof(dh), typeof(cellvalues), typeof(facetvalues)}(dh, fields, cellvalues, facetvalues, facetsets, facetcells)
+end
+
+function _check_sdh_values(sdh, fields, names, cv, fv)
+    cellvalues, facetvalues = _per_field(cv, names, "cell"), _per_field(fv, names, "facet")
+    present = Tuple(f for f in names if f in sdh.field_names)
+    for f in present
+        n = length(Ferrite.dof_range(sdh, f))
+        for (what, vs) in (("CellValues", cellvalues), ("FacetValues", facetvalues))
+            vs[f] === nothing && throw(ArgumentError("no $what given for field $f in SubDofHandler for $(Ferrite.getcelltype(sdh))"))
+            nb = Ferrite.getnbasefunctions(vs[f])
+            n == nb || throw(ArgumentError("field $f has $n dofs per cell, but its $what have $nb base functions"))
+        end
+    end
+    isempty(present) || _check_rules("CellValues", present, map(f -> (cellvalues[f].qr,), present))
+    isempty(present) || _check_rules("FacetValues", present, map(f -> Tuple(facetvalues[f].fqr.facet_rules), present))
+    return cellvalues, facetvalues
 end
 
 # Test and trial functions of different fields are paired by quadrature point, so every field's values must use the
@@ -215,13 +240,25 @@ function _check_hessians(ctx, kernels)
         values, what = k.piece === nothing ? (ctx.cellvalues, "CellValues") : (ctx.facetvalues, "FacetValues")
         for b in k.coeffs.fields
             f = ctx.fields[b]
-            try
-                Ferrite.shape_hessian(values[f], 1, 1)
-            catch err
-                err isa MethodError || rethrow()
-                throw(ArgumentError("a stabilised (SUPG) kernel needs the shape-function Hessians of field $f: build its $what with update_hessians = true"))
-            end
+            _check_field_hessians(values, what, f)
         end
+    end
+    return nothing
+end
+
+function _check_field_hessians(values::NamedTuple, what, f)
+    try
+        Ferrite.shape_hessian(values[f], 1, 1)
+    catch err
+        err isa MethodError || rethrow()
+        throw(ArgumentError("a stabilised (SUPG) kernel needs the shape-function Hessians of field $f: build its $what with update_hessians = true"))
+    end
+    return nothing
+end
+function _check_field_hessians(values::_SubValues, what, f)
+    for nt in values.values
+        nt[f] === nothing && continue
+        _check_field_hessians(nt, what, f)
     end
     return nothing
 end
@@ -255,15 +292,34 @@ function _fuse(kernels)
     return Tuple(out)
 end
 
+_nonnothing(::Tuple{}) = ()
+_nonnothing(t::Tuple) = first(t) === nothing ? _nonnothing(Base.tail(t)) : (first(t), _nonnothing(Base.tail(t))...)
+
+_assemble_subdomains!(op, ctx::AssemblyContext, i, ::Tuple{}, ::Tuple{}, volume, groups, counts, p, t) = nothing
+function _assemble_subdomains!(op, ctx::AssemblyContext{NF}, i, cvs_all::Tuple, fvs_all::Tuple, volume, groups, counts, p, t) where {NF}
+    sdh = ctx.dh.subdofhandlers[i]
+    cvs, fvs = values(first(cvs_all)), values(first(fvs_all))
+    unique_cvs = Tuple(unique(objectid, _nonnothing(cvs)))
+    unique_fvs = Tuple(unique(objectid, _nonnothing(fvs)))
+    ranges = ntuple(f -> _field_range(sdh, ctx.fields[f]), Val(NF))
+    sop = _sized(op, Ferrite.ndofs_per_cell(sdh))
+    _assemble_cells!(sop, ctx, sdh, cvs, fvs, unique_cvs, unique_fvs, ranges, volume, groups, counts, p, t)
+    return _assemble_subdomains!(op, ctx, i + 1, Base.tail(cvs_all), Base.tail(fvs_all), volume, groups, counts, p, t)
+end
+
 function _assemble!(op, ctx::AssemblyContext{NF}, volume::Tuple, groups::Tuple, p, t) where {NF}
     counts = zeros(Int, length(groups))
-    # each values object once, also when fields share it
-    cvs, fvs = values(ctx.cellvalues), values(ctx.facetvalues)
-    unique_cvs, unique_fvs = Tuple(unique(objectid, cvs)), Tuple(unique(objectid, fvs))
-    for sdh in ctx.dh.subdofhandlers
-        ranges = ntuple(f -> _field_range(sdh, ctx.fields[f]), Val(NF))
-        sop = _sized(op, Ferrite.ndofs_per_cell(sdh))
-        _assemble_cells!(sop, ctx, sdh, cvs, fvs, unique_cvs, unique_fvs, ranges, volume, groups, counts, p, t)
+    if ctx.cellvalues isa _SubValues
+        _assemble_subdomains!(op, ctx, 1, ctx.cellvalues.values, ctx.facetvalues.values, volume, groups, counts, p, t)
+    else
+        # each values object once, also when fields share it
+        cvs, fvs = values(ctx.cellvalues), values(ctx.facetvalues)
+        unique_cvs, unique_fvs = Tuple(unique(objectid, cvs)), Tuple(unique(objectid, fvs))
+        for sdh in ctx.dh.subdofhandlers
+            ranges = ntuple(f -> _field_range(sdh, ctx.fields[f]), Val(NF))
+            sop = _sized(op, Ferrite.ndofs_per_cell(sdh))
+            _assemble_cells!(sop, ctx, sdh, cvs, fvs, unique_cvs, unique_fvs, ranges, volume, groups, counts, p, t)
+        end
     end
     for (g, (set, _, piece)) in enumerate(groups)
         counts[g] == length(set) ||
@@ -389,6 +445,8 @@ end
     return _mass_block!(Ae, row, ranges[B], tt[B], vals[B], q, dΩ)
 end
 _mass_block!(Ae, row, cols, ::StructuralZero, vb, q, dΩ) = nothing
+_mass_block!(Ae, row, cols, ::StructuralZero, ::Nothing, q, dΩ) = nothing
+_mass_block!(Ae, row, cols, coef, ::Nothing, q, dΩ) = nothing
 function _mass_block!(Ae, row, cols, coef, vb, q, dΩ)
     for j in eachindex(cols)
         _add!(Ae, row, cols[j], coef * Ferrite.shape_value(vb, q, j), dΩ)
@@ -407,6 +465,8 @@ end
     return _state_block!(Ae, row, ranges[B], tt[B], tG, vals[B], q, dΩ)
 end
 _state_block!(Ae, row, cols, ::StructuralZero, ::Tuple{Vararg{StructuralZero}}, vb, q, dΩ) = nothing
+_state_block!(Ae, row, cols, ::StructuralZero, ::Tuple{Vararg{StructuralZero}}, ::Nothing, q, dΩ) = nothing
+_state_block!(Ae, row, cols, tU, tG::NTuple{DIM, Any}, ::Nothing, q, dΩ) where {DIM} = nothing
 function _state_block!(Ae, row, cols, tU, tG::NTuple{DIM, Any}, vb, q, dΩ) where {DIM}
     for j in eachindex(cols)
         χ = _test_basis(vb, q, j)
@@ -433,6 +493,8 @@ end
 function _hessian_block!(Ae, row, cols, tU, tG::NTuple{DIM, Any}, ::Tuple{Vararg{StructuralZero}}, vb, q, dΩ) where {DIM}
     return _state_block!(Ae, row, cols, tU, tG, vb, q, dΩ)
 end
+_hessian_block!(Ae, row, cols, tU, tG::NTuple{DIM, Any}, ::Tuple{Vararg{StructuralZero}}, ::Nothing, q, dΩ) where {DIM} = nothing
+_hessian_block!(Ae, row, cols, tU, tG::NTuple{DIM, Any}, tH, ::Nothing, q, dΩ) where {DIM} = nothing
 function _hessian_block!(Ae, row, cols, tU, tG::NTuple{DIM, Any}, tH, vb, q, dΩ) where {DIM}
     for j in eachindex(cols)
         χ = _test_basis(vb, q, j)
@@ -520,6 +582,7 @@ end
 
 @inline function _unit_trial_block!(::Val{B}, Ae, row, ranges::NTuple{NF}, vals, k, mass, (V, W, X, t, N, p), q, dΩ) where {B, NF}
     vb, cols = vals[B], ranges[B]
+    (vb === nothing || isempty(cols)) && return nothing
     U0 = ntuple(_ -> 0.0, Val(NF))
     G0 = _unit_gradient(Val(NF), 0, zero(X))
     for j in eachindex(cols)
@@ -548,7 +611,9 @@ function _finish_cell!(op::NonlinearOp, dofs)
 end
 
 # State of each field at a quadrature point: zero where the field has no dofs.
+_field_value(::Nothing, q, u, range) = 0.0
 _field_value(vf, q, u, range) = isempty(range) ? 0.0 : Ferrite.function_value(vf, q, u, range)
+_field_gradient(::Nothing, q, u, range, X) = zero(X)
 _field_gradient(vf, q, u, range, X) = isempty(range) ? zero(X) : Ferrite.function_gradient(vf, q, u, range)
 _field_values(::Tuple{}, q, u, ::Tuple{}) = ()
 @inline function _field_values(vals::Tuple, q, u, ranges::Tuple)
@@ -593,6 +658,7 @@ end
 
 @inline function _tangent_block!(::Val{B}, Je, row, ranges::NTuple{NF}, vals, dI, q, dΩ) where {B, NF}
     vb, cols = vals[B], ranges[B]
+    (vb === nothing || isempty(cols)) && return nothing
     for j in eachindex(cols)
         φ, ∇φ = Ferrite.shape_value(vb, q, j), Ferrite.shape_gradient(vb, q, j)
         DIM = length(∇φ)

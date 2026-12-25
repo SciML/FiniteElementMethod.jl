@@ -125,6 +125,10 @@ end
 _grid(md::FEMMetadata) = _dh(md).grid
 # Ferrite's FE values default to linear geometry, which breaks on quadratic cells.
 _geometry(md::FEMMetadata) = Ferrite.geometric_interpolation(Ferrite.getcelltype(_grid(md)))
+_geometry(md::FEMMetadata, cell::Integer) = Ferrite.geometric_interpolation(Ferrite.getcelltype(_grid(md), cell))
+_field_ip(md::FEMMetadata, sdh_idx::Int, f::FieldInfo) = _field_ip(md.space, sdh_idx, f)
+_field_ip(space, sdh_idx::Int, f::FieldInfo) = f.ip
+_field_ip(space::FEMSpace, sdh_idx::Int, f::FieldInfo) = get(space.sdh_ips[sdh_idx], f.name, f.ip)
 # Local dofs of field `name` in `cell`, `nothing` where the field has no dofs (outside its region).
 function _cell_range(dh, cell, name)
     sdh = dh.cell_to_subdofhandler[cell]
@@ -267,10 +271,10 @@ Sorted vertex ids of the boundary piece `Γ`. They are the columns of `sol[u(t, 
 piece_nodes(A::FEMSolution, Γ) = piece_nodes(A.disc_data, Γ)
 function piece_nodes(md::FEMMetadata, Γ)
     grid = _grid(md)
-    # The geometric interpolation's facet dofs are the facet's local nodes, mid-edge nodes included.
-    facet_nodes = Ferrite.dirichlet_facetdof_indices(_geometry(md))
     ids = Int[]
     for fi in _sorted_facets(md, Γ)
+        # The geometric interpolation's facet dofs are the facet's local nodes, mid-edge nodes included.
+        facet_nodes = Ferrite.dirichlet_facetdof_indices(_geometry(md, fi[1]))
         cell_nodes = Ferrite.getcells(grid, fi[1]).nodes
         append!(ids, (cell_nodes[i] for i in facet_nodes[fi[2]]))
     end
@@ -349,22 +353,34 @@ throws, since its fields do not live on every cell.
 function cell_dofs(md::FEMMetadata, field)
     name = _field_name(md, field)
     dh = _dh(md)
-    (length(dh.subdofhandlers) == 1 && length(only(dh.subdofhandlers).cellset) == Ferrite.getncells(_grid(md))) ||
+    grid = _grid(md)
+    if !(length(dh.subdofhandlers) == 1 && length(only(dh.subdofhandlers).cellset) == Ferrite.getncells(grid))
+        length(unique(Ferrite.getcelltype(sdh) for sdh in dh.subdofhandlers)) > 1 &&
+            throw(ArgumentError("cell_dofs needs a mesh with a single cell type; this mesh has $(length(unique(Ferrite.getcelltype(sdh) for sdh in dh.subdofhandlers))) cell types"))
         throw(ArgumentError("cell_dofs needs a discretization without regions; this one has regions covering $(length(dh.subdofhandlers)) subdomains, not the whole mesh"))
+    end
     r = Ferrite.dof_range(dh, name)
-    return stack(c -> Ferrite.celldofs(dh, c)[r], 1:Ferrite.getncells(_grid(md)))
+    return stack(c -> Ferrite.celldofs(dh, c)[r], 1:Ferrite.getncells(grid))
 end
 
 function _facet_normal_flux(md, f::FieldInfo, Γ, U)
     dh = _dh(md)
     grid = _grid(md)
-    geometry = _geometry(md)
-    # The order grows with both interpolations: on a curved facet the integrand is rational in the facet coordinate.
-    order = 2 * (_order(f.ip) + _order(geometry))
-    fv = Ferrite.FacetValues(Ferrite.FacetQuadratureRule{Ferrite.getrefshape(f.ip)}(order), f.ip, geometry)
+    fvs = Dict{Int, Any}()
+    function facetvalues(cell)
+        sdh_idx = dh.cell_to_subdofhandler[cell]
+        return get!(fvs, sdh_idx) do
+            ip = _field_ip(md, sdh_idx, f)
+            geometry = _geometry(md, cell)
+            # The order grows with both interpolations: on a curved facet the integrand is rational in the facet coordinate.
+            order = 2 * (_order(ip) + _order(geometry))
+            Ferrite.FacetValues(Ferrite.FacetQuadratureRule{Ferrite.getrefshape(ip)}(order), ip, geometry)
+        end
+    end
     return map(_sorted_facets(md, Γ)) do fi
         r = _cell_range(dh, fi[1], f.name)
         r === nothing && return convert(eltype(U), NaN)
+        fv = facetvalues(fi[1])
         Ferrite.reinit!(fv, Ferrite.getcoordinates(grid, fi[1]), fi[2])
         u_cell = U[Ferrite.celldofs(dh, fi[1])[r]]
         flux = zero(eltype(U))
@@ -399,13 +415,48 @@ end
 # per field. Order 2p integrates both the mass matrix and the (p - 1)-degree gradient against
 # p-degree tests.
 function _gradient_projector(md, f::FieldInfo)
-    qr = Ferrite.QuadratureRule{Ferrite.getrefshape(f.ip)}(2 * _order(f.ip))
-    proj = Ferrite.L2Projector(f.ip, _grid(md); qr_lhs = qr, set = _field_cells(_dh(md), f.name))
-    return (; proj, qr, cv = Ferrite.CellValues(qr, f.ip, _geometry(md)))
+    dh = _dh(md)
+    grid = _grid(md)
+    field_sdhs = [(i, sdh) for (i, sdh) in enumerate(dh.subdofhandlers) if f.name in sdh.field_names]
+    kinds = unique((Ferrite.getcelltype(sdh), _field_ip(md, i, f)) for (i, sdh) in field_sdhs)
+    if length(kinds) == 1
+        CT, ip = only(kinds)
+        qr = Ferrite.QuadratureRule{Ferrite.getrefshape(ip)}(2 * _order(ip))
+        proj = Ferrite.L2Projector(ip, grid; qr_lhs = qr, set = _field_cells(dh, f.name))
+        return (; proj, qr, cv = Ferrite.CellValues(qr, ip, Ferrite.geometric_interpolation(CT)))
+    end
+    proj = Ferrite.L2Projector(grid)
+    entries = map(field_sdhs) do (i, sdh)
+        CT = Ferrite.getcelltype(sdh)
+        ip = _field_ip(md, i, f)
+        qr = Ferrite.QuadratureRule{Ferrite.getrefshape(ip)}(2 * _order(ip))
+        Ferrite.add!(proj, sdh.cellset, ip; qr_rhs = qr, qr_lhs = qr)
+        cv = Ferrite.CellValues(qr, ip, Ferrite.geometric_interpolation(CT))
+        (; sdh, cv, range = Ferrite.dof_range(sdh, f.name))
+    end
+    Ferrite.close!(proj)
+    return (; proj, qr = nothing, entries)
 end
 
 # Gradient component `d` of field `f` for dof vector `U`, projected and read at the vertices.
 function _nodal_gradient(md, f::FieldInfo, d, U, projector)
+    if projector.qr === nothing
+        (; proj, entries) = projector
+        qpvals = Dict{Int, Vector{eltype(U)}}()
+        for (; sdh, cv, range) in entries
+            nq = Ferrite.getnquadpoints(cv)
+            for cell in Ferrite.CellIterator(sdh)
+                Ferrite.reinit!(cv, cell)
+                u_cell = U[Ferrite.celldofs(cell)[range]]
+                vals = Vector{eltype(U)}(undef, nq)
+                for q in 1:nq
+                    vals[q] = Ferrite.function_gradient(cv, q, u_cell)[d]
+                end
+                qpvals[Ferrite.cellid(cell)] = vals
+            end
+        end
+        return _project_at_nodes(proj, qpvals, nothing)
+    end
     (; proj, qr, cv) = projector
     dh = _dh(md)
     qpvals = [zeros(eltype(U), Ferrite.getnquadpoints(cv)) for _ in 1:Ferrite.getncells(_grid(md))]
@@ -458,6 +509,7 @@ end
 # when there are at least `GRADIENT_TABLE_MIN_STATES` states. `states` may be lazy: each is read once.
 function _nodal_gradients(md, f::FieldInfo, d, states; max_bytes = GRADIENT_TABLE_MAX_BYTES)
     projector = _gradient_projector(md, f)
+    projector.qr === nothing && return map(U -> _nodal_gradient(md, f, d, U, projector), states)
     cv = projector.cv
     cells = _field_cells(_dh(md), f.name)
     nbasis, nq = Ferrite.getnbasefunctions(cv), Ferrite.getnquadpoints(cv)
@@ -470,8 +522,14 @@ function _nodal_gradients(md, f::FieldInfo, d, states; max_bytes = GRADIENT_TABL
     end
 end
 
-_project_at_nodes(proj, qpvals, qr) = Ferrite.evaluate_at_grid_nodes(proj, Ferrite.project(proj, qpvals, qr))
+_project_at_nodes(proj, qpvals::Dict, ::Nothing) = Ferrite.evaluate_at_grid_nodes(proj, Ferrite.project(proj, qpvals))
+_project_at_nodes(proj, qpvals::Vector, qr) = Ferrite.evaluate_at_grid_nodes(proj, Ferrite.project(proj, qpvals, qr))
 # Ferrite's projection assembles into real buffers, so complex data is projected part by part.
+function _project_at_nodes(proj, qpvals::Dict{Int, <:Vector{<:Complex}}, ::Nothing)
+    re = _project_at_nodes(proj, Dict(k => real.(v) for (k, v) in qpvals), nothing)
+    im = _project_at_nodes(proj, Dict(k => imag.(v) for (k, v) in qpvals), nothing)
+    return complex.(re, im)
+end
 function _project_at_nodes(proj, qpvals::Vector{<:Vector{<:Complex}}, qr)
     re = _project_at_nodes(proj, [real.(v) for v in qpvals], qr)
     im = _project_at_nodes(proj, [imag.(v) for v in qpvals], qr)
@@ -555,14 +613,22 @@ _axis(a) = a isa AbstractVector ? collect(a) : [a]
 
 function _point_gradient(ph, md, f, d, U)
     dh = _dh(md)
-    pv = Ferrite.PointValues(f.ip, _geometry(md))
+    pvs = Dict{Int, Any}()
+    function pointvalues(cell)
+        sdh_idx = dh.cell_to_subdofhandler[cell]
+        return get!(pvs, sdh_idx) do
+            Ferrite.PointValues(_field_ip(md, sdh_idx, f), _geometry(md, cell))
+        end
+    end
     out = fill(convert(eltype(U), NaN), length(ph.cells))
     for (i, loc) in enumerate(Ferrite.PointIterator(ph))
         loc === nothing && continue
-        r = _cell_range(dh, Ferrite.cellid(loc), f.name)
+        cell = Ferrite.cellid(loc)
+        r = _cell_range(dh, cell, f.name)
         r === nothing && continue
+        pv = pointvalues(cell)
         Ferrite.reinit!(pv, loc)
-        out[i] = Ferrite.function_gradient(pv, 1, U[Ferrite.celldofs(dh, Ferrite.cellid(loc))[r]])[d]
+        out[i] = Ferrite.function_gradient(pv, 1, U[Ferrite.celldofs(dh, cell)[r]])[d]
     end
     return out
 end
