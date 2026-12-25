@@ -34,11 +34,10 @@ bcs = [
     [ν => 1e-3, Umax => 0.3])
 Q2, Q1 = Lagrange{RefQuadrilateral, 2}(), Lagrange{RefQuadrilateral, 1}()
 disc = FEMDiscretization(Ω, t; spaces = Dict(u => Q2, v => Q2, p => Q1),
-    pairing = Dict(eqs[3] => p), natural = [Γout], initializealg = CheckInit())
+    pairing = Dict(eqs[3] => p), natural = [Γout])
 prob = discretize(dfg, disc)
-abstol = [d ? 1e-7 : 1e8 for d in prob.differential_vars]   # pressure and Dirichlet rows out of error control
 sol = solve(prob, DFBDF(linsolve = UMFPACKFactorization());
-    abstol, reltol = 1e-7)
+    abstol = 1e-7, reltol = 1e-7)
 ```
 
 ## Vortex shedding at Reynolds number 100
@@ -71,14 +70,14 @@ the benchmark), not the benchmark's amplitudes or lift oscillation.
   meshes from 5 000 to 149 000 unknowns.
 - **Index-2 DAE.** The continuity equation is paired with the pressure explicitly. The flow
   starts at rest and the inflow is ramped by `1 − exp(−t²)`, whose value and rate vanish at
-  `t = 0`, so the zero initial state is consistent and `CheckInit()` only verifies it. The
-  default initialiser would solve the algebraic rows for the algebraic variables, and the
-  continuity rows do not contain the pressure, so its Newton matrix would be singular in the
-  pressure columns. The zero
-  velocity is discretely divergence free; the pressure, an algebraic variable, starts at zero
-  and needs no initial condition, since every residual row vanishes at `t = 0`. The
-  pressure and the Dirichlet rows are left out of the error control: the local error of an
-  index-2 variable does not shrink with the step.
+  `t = 0`, so the zero initial state is consistent: every residual row vanishes, and the
+  default `BrownFullBasicInit` returns without solving the continuity rows for the pressure.
+  Those rows do not contain the pressure, so a start whose algebraic residual is not already
+  small cannot be repaired by that Newton solve. The zero velocity is discretely divergence
+  free; the pressure, an algebraic variable, starts at zero and needs no initial condition.
+  The pressure and the Dirichlet rows are left out of the error control: the local error of an
+  index-2 variable does not shrink with the step. A scalar `abstol` at `solve` applies to the
+  differential rows and keeps those algebraic entries.
 - **Steady state.** 2D-1 is steady; the DAE is integrated to `t = 60`, where the flow has
   settled to the solver tolerance, and the coefficients include the `∂ₜu` term of the
   functional.

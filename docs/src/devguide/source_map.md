@@ -156,7 +156,8 @@ The `PDESystem` front end: `_lower` and the stages listed in [Design overview](@
 `PDEBase.interface_errors` method, the checks of periodic pairs, regions, SUPG parameters and
 boundary completeness (`_check_boundary_conditions`), and the three entry points `discretize`,
 `symbolic_discretize` and [`operators`](@ref). It also holds `_steady_problem`, the index-2
-detection `_index2` with the `abstol` it implies, and the deprecated `DAEProblem(pdesys, disc)`
+detection `_index2` with the `abstol` it implies, the `solve` and `init` methods that keep that
+vector when a scalar `abstol` is passed at solve time, and the deprecated `DAEProblem(pdesys, disc)`
 and `NonlinearProblem(pdesys, disc)` methods.
 
 ## `src/precompile.jl`
