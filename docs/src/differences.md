@@ -84,10 +84,18 @@ with these differences.
     Vector arguments give a tensor product and scalar arguments drop their axis;
     `sol(t, pts::Vector{<:Vec}; dv)` evaluates at scattered points, and `sol(t, x, y)` with no
     `dv` returns one value per dependent variable.
-  - **Only first spatial derivatives are accepted as keys.** `sol[Differential(x)(u(t, x, y))]`
-    is the cellwise gradient L2-projected onto the field's space and read at the nodes, and
-    `sol(t, x, y; dv = Differential(x)(u(t, x, y)))` is the pointwise gradient. Higher
-    derivatives are an error naming the accepted keys.
+  - **Spatial, time and mixed derivatives are accepted as keys and `dv` values.**
+    `sol[Differential(x)(u(t, x, y))]` is the cellwise gradient L2-projected onto the field's
+    space and read at the nodes, and `sol(t, x, y; dv = Differential(x)(u(t, x, y)))` is the
+    pointwise gradient. Higher spatial derivatives (such as `sol[Dx(Dx(u(t, x, y)))]`) iterate
+    the L2 projection onto the field's space. Time derivatives (`sol[Dt(u(t, x, y))]`,
+    `sol(t, x, y; dv = Dt(u(t, x, y)))`) evaluate `sol.original_sol(t, Val{k})` (requiring a
+    dense solution: solve without `saveat`; prescribed dofs have zero time derivative under
+    `dirichlet = :eliminate`, and `OrdinaryDiffEqBDF`'s `Val{2}`/`Val{3}` interpolants zero
+    algebraic dofs), and mixed derivatives combine both. Boundary traces of derivatives (`sol(t, Γ; dv = Dx(u(t, x, y)))`) return
+    the nodal projected values on `piece_nodes(sol, Γ)`. Derivatives with respect to variables
+    that are not independent variables of the solution (including time derivatives on a steady
+    solution) are an error naming the accepted keys.
   - **Traces.** `sol[u(t, Γ)]` is `nt × length(piece_nodes(sol, Γ))`; [`piece_nodes`](@ref)
     also indexes `sol[x]`. `sol(t, Γ; dv)` is the trace at time `t`.
   - **`sol[Dn_Γ(u(t, Γ))]` is a post-processed flux, not the imposed datum.** It is the
@@ -99,12 +107,12 @@ with these differences.
 
 ## Observed expressions
 
-`sol[expr]` evaluates an expression in the dependent variables, their first spatial
-derivatives, the independent variables and the parameters of the `PDESystem`, for example
-`sol[u(t, x, y)^2 + k * v(t, x, y)]`, `sol[2u(t, x, y)]` or `sol[x^2 + y]`. It has the shape of
-`sol[u(t, x, y)]`, `nt × nnodes` (a vector for a steady solution), even when the expression
-names only coordinates. `sol(t, xs, ys; dv = expr)` and `sol(t, Γ; dv = expr)` evaluate it at
-points or on a boundary piece, with the shapes of a field, and `NaN` outside the mesh.
+`sol[expr]` evaluates an expression in the dependent variables, their derivatives with respect to
+the solution's independent variables, the independent variables and the parameters of the `PDESystem`,
+for example `sol[u(t, x, y)^2 + k * v(t, x, y)]`, `sol[2u(t, x, y)]` or `sol[x^2 + y]`. It has
+the shape of `sol[u(t, x, y)]`, `nt × nnodes` (a vector for a steady solution), even when the
+expression names only coordinates. `sol(t, xs, ys; dv = expr)` and `sol(t, Γ; dv = expr)` evaluate
+it at points or on a boundary piece, with the shapes of a field, and `NaN` outside the mesh.
 
 The time axis follows the expression's dependent variables, as for a field: an expression in
 time-last variables, `sol[u(x, y, t)^2]`, is `nnodes × nt` and is called as
@@ -120,8 +128,8 @@ system that mixes them, throws an `ArgumentError`: evaluate the parts separately
   - An expression that cannot be evaluated throws an `ArgumentError` beginning
     "cannot evaluate the expression … on this solution:", which names a variable that is not
     of the system, a trace `u(t, Γ)` (index the trace on its own, or pass `Γ` to the call
-    instead), a derivative that is not a first spatial derivative, or a dependent variable at
-    fixed arguments such as `u(t, 0, y)`.
+    instead), a derivative with respect to a variable that is not an independent variable of
+    the solution, or a dependent variable at fixed arguments such as `u(t, 0, y)`.
   - A dependent variable at fixed arguments, such as `u(t, 0, y)` or `u(0, x, y)`, is rejected
     wherever a dependent variable is accepted (`sol[…]`, `dv`, derivatives, [`normal_flux`](@ref))
     with the `ArgumentError` "u(t, 0, y) fixes arguments of u(t, x, y); write the dependent

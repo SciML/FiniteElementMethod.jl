@@ -103,14 +103,14 @@ line_system(eq) = PDESystem([eq], [u(t, ends[1]) ~ 0, u(t, ends[2]) ~ 1, u(0, x)
 end
 
 # PDE:    u_t = u_xx on a line, solved, then queried with expressions the solution cannot evaluate
-# Shows:  an observed expression may contain only the dependent variables, their first spatial derivatives, the
-#         coordinates, time and parameters; anything else is named in the error.
-@testset "observed expressions with unknown symbols, second derivatives or fixed arguments are rejected" begin
+# Shows:  an observed expression may contain only the dependent variables, their derivatives with respect to
+#         the solution's independent variables, the coordinates, time and parameters; anything else is named in the error.
+@testset "observed expressions with unknown symbols, unknown derivative variables or fixed arguments are rejected" begin
     sol = solve(discretize(line_system(Dt(u(t, x)) ~ Dx(Dx(u(t, x)))), FEMDiscretization(Ω1, t)), DFBDF())
     @test_throws "is not a dependent variable, an independent variable or a parameter" sol[u(t, x) * v(t, x)]
-    @test_throws "is not a first spatial derivative of a dependent variable" sol[Dx(Dx(u(t, x))) + 1]
+    @test_throws "is not a derivative of a dependent variable with respect to t, x" sol[Dy(u(t, x)) + 1]
     @test_throws "fixes arguments of u(t, x); write the dependent variable as u(t, x)" sol[u(0, x) + 1]
-    @test_throws "is not a dependent variable or a first spatial derivative of one" sol(0.5, 0.5; dv = Dt(u(t, x)))
+    @test_throws "is not a dependent variable or a derivative of one with respect to" sol(0.5, 0.5; dv = Dy(u(t, x)))
 end
 
 # PDE:    u_t = u_xx - u^3
