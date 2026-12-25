@@ -129,7 +129,7 @@ disc = FEMDiscretization(Ω, t; test_space = SUPG(τ))
 The stabilisation is consistent: the strong residual, time derivative and source included, is
 tested with `τ b·∇v`, which needs the shape-function Hessians, so the `CellValues` are built
 with them. Limits: linear terms only, `τ` and `b` must be numbers or expressions in the
-coordinates, time and `hK` (not parameters of the `PDESystem`), and boundary terms stay
+coordinates, time, `hK` and parameters of the `PDESystem`, and boundary terms stay
 Galerkin.
 
 ## Weighted and axisymmetric problems

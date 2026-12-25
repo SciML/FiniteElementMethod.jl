@@ -198,10 +198,20 @@ function _paired(an, eqs, ctx, disc)
     )
 end
 
+# Map the PDESystem's coordinates, time and parameters onto the kernel slots. A parameter whose name is
+# also a coordinate or time keeps that independent-variable slot. The reverse map sends each parameter
+# slot back to the PDESystem name, so an inferred `b` and a callable τ see the names the user wrote.
 function _slot_maps(ctx, slots)
     ivs = ctx.t === nothing ? ctx.sivs : [ctx.sivs; ctx.t]
-    to_slots = Dict(unwrap(iv) => unwrap(s) for (iv, s) in zip(ivs, ctx.t === nothing ? slots.X : [slots.X; slots.T]))
-    return to_slots, Dict(s => iv for (iv, s) in to_slots)
+    ivslots = ctx.t === nothing ? slots.X : [slots.X; slots.T]
+    to_slots = Dict(unwrap(iv) => unwrap(s) for (iv, s) in zip(ivs, ivslots))
+    from_slots = Dict(unwrap(s) => unwrap(iv) for (iv, s) in zip(ivs, ivslots))
+    for (p, P) in zip(ctx.params, slots.P)
+        pu, Pu = unwrap(p), unwrap(P)
+        haskey(to_slots, pu) || (to_slots[pu] = Pu)
+        from_slots[Pu] = pu
+    end
+    return to_slots, from_slots
 end
 
 # τ(h, b) of a SUPG called as the user wrote it, in the names of the PDESystem: on the explicit `b`, whose ordinary
@@ -225,28 +235,26 @@ function _slotted(space::SUPG, ctx, slots)
     return SUPG(τ, space.b === nothing ? nothing : map(slot, space.b))
 end
 
-# τ and b are compiled into the kernels as functions of the coordinates, time and hK only, so they cannot name a
-# parameter, whose value the kernels would not see. On the slots a parameter and a coordinate named like each other's
-# slot look alike, and the PDESystem may use the name of a state or test slot, so τ and b are checked in the names of
-# the PDESystem: an inferred `b` renamed from its slots and τ given a fresh hK. A parameter slot still in τ or `b` there
-# was written by hand, and the kernels bind it to a parameter unless it is also the name of a coordinate or time.
+# PDESystem parameters in τ and b are mapped onto the parameter slots, whose values the kernels receive at
+# assembly. On the slots a parameter and a coordinate named like each other's slot look alike, and the PDESystem
+# may use the name of a state or test slot, so τ and b are checked in the names of the PDESystem: an inferred `b`
+# renamed from its slots and τ given a fresh hK. A parameter slot still in τ or `b` there was written by hand, and
+# the kernels bind it to a parameter unless it is also the name of a coordinate or time.
 function _check_supg(space, an, ctx)
     test = TestSlots(an.dim)
     to_slots, from_slots = _slot_maps(ctx, an.slots)
-    params = [ctx.params; filter(P -> !haskey(to_slots, unwrap(P)), an.slots.P)]
-    named = merge(from_slots, Dict(unwrap(P) => unwrap(p) for (P, p) in zip(an.slots.P, ctx.params)))
+    param_slots = filter(P -> !haskey(to_slots, unwrap(P)), an.slots.P)
     h = Symbolics.variable(gensym(:hK))
     for e in eachindex(an.flux)
         b = streamline_velocity(space, an, e)
         b === nothing && continue
-        τ = space.τ isa Function ? _user_τ(space, h, b, named) : space.τ
-        space.b === nothing && (b = map(bd -> substitute(bd, named), b))
-        any(ex -> _depends(unwrap(Num(ex)), params), (τ, b...)) && throw(
+        τ = space.τ isa Function ? _user_τ(space, h, b, from_slots) : space.τ
+        space.b === nothing && (b = map(bd -> substitute(bd, from_slots), b))
+        any(ex -> _depends(unwrap(Num(ex)), param_slots), (τ, b...)) && throw(
             ArgumentError(
                 "SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and " *
                     "b·∇v = $(sum(b[d] * test.W[d] for d in 1:(an.dim))), " *
-                    "which reference parameters of the PDESystem; " *
-                    "τ and b must be numbers or expressions in the coordinates, time and hK, so write the parameter's value"
+                    "which reference parameter slots; write the parameter of the PDESystem"
             )
         )
     end

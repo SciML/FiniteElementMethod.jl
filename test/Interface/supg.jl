@@ -47,3 +47,22 @@ end
     @test error_function < 0.2
     @test nodal_constant ≈ nodal_function atol = 1.0e-8
 end
+
+# PDE, Domain, BCs, Exact: as in the first case, with the advection velocity and τ given as PDESystem parameters
+# Shows:  SUPG(τ) and the velocity read from the equation may use parameters, whose values are known at discretization;
+#         with τ = 0.05 and velocity 1 the steady state matches the same SUPG written with those numbers.
+@testset "SUPG τ and the advection velocity may be PDESystem parameters" begin
+    @parameters c τ
+    Ω = MeshDomain(generate_grid(Line, (20,), Vec(0.0), Vec(1.0)))
+    left, right = boundarypiece.(Ω, (:left, :right))
+    eq = Dt(u(t, x)) ~ ε * Dx(Dx(u(t, x))) - c * Dx(u(t, x))
+    @named pdesys = PDESystem(
+        [eq], [u(t, left) ~ 0, u(t, right) ~ 1, u(0, x) ~ x], [(x,) ∈ Ω, t ∈ Interval(0.0, 5.0)], [t, x], [u(t, x)],
+        [c => 1.0, τ => 1 / 40]
+    )
+    named = solve(discretize(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(τ))), DFBDF(); abstol = 1.0e-11, reltol = 1.0e-11)
+    literal, _ = boundary_layer(SUPG(1 / 40; b = [1.0]))
+    nodal = named[u(t, x)][end, :]
+    @test nodal ≈ literal atol = 1.0e-8
+    @test minimum(nodal) >= -1.0e-10 && maximum(nodal) <= 1 + 1.0e-10
+end

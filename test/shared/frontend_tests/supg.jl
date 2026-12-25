@@ -196,6 +196,46 @@ end
     @test derived.K ≈ direct.K atol = 1.0e-14
 end
 
+@testset "SUPG τ and b may use PDESystem parameters" begin
+    # Parameter values are known at discretization, and the kernels receive them, so τ = k, an explicit
+    # b = [c] and a velocity c Dx(u) read from the equation match the same SUPG written with the numbers.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    @parameters c k
+    function ops(eq, space, ps)
+        @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, x) ~ 0], [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], ps)
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space))
+    end
+    advected(β) = Dt(u(t, x)) ~ EPS * Dx(Dx(u(t, x))) - β * Dx(u(t, x))
+    numbered = ops(advected(1), SUPG(0.05), [])
+    @testset "τ = $τ" for τ in (k, (h, b) -> k)
+        named = ops(advected(1), SUPG(τ), [k => 0.05])
+        @test named.M ≈ numbered.M atol = 1.0e-14
+        @test named.K ≈ numbered.K atol = 1.0e-14
+    end
+    explicit = ops(advected(1), SUPG(0.05; b = [c]), [c => 1.0])
+    inferred = ops(advected(c), SUPG((h, b) -> h / (2abs(b[1]))), [c => 1.0])
+    literal_b = ops(advected(1), SUPG(0.05; b = [1]), [])
+    literal_inferred = ops(advected(1), SUPG((h, b) -> h / (2abs(b[1]))), [])
+    @test explicit.M ≈ literal_b.M atol = 1.0e-14
+    @test explicit.K ≈ literal_b.K atol = 1.0e-14
+    @test inferred.M ≈ literal_inferred.M atol = 1.0e-14
+    @test inferred.K ≈ literal_inferred.K atol = 1.0e-14
+    # τ sees the parameter in b under the name of the PDESystem, as it sees a coordinate.
+    seen = ops(advected(c), SUPG((h, b) -> isequal(b[1], c) ? 0.05 : 0.25), [c => 1.0])
+    @test seen.M ≈ numbered.M atol = 1.0e-14
+    @test seen.K ≈ numbered.K atol = 1.0e-14
+    # A different value of the velocity parameter changes the operators.
+    faster = ops(advected(c), SUPG(0.05), [c => 2.0])
+    slower = ops(advected(1), SUPG(0.05), [])
+    @test !(faster.K ≈ slower.K)
+    # A parameter named like a coordinate slot is still the parameter when τ uses it.
+    X₁ = Symbolics.variable(:X, 1)
+    named_τ = ops(advected(1), SUPG(X₁), [X₁ => 0.05])
+    @test named_τ.M ≈ numbered.M atol = 1.0e-14
+    @test named_τ.K ≈ numbered.K atol = 1.0e-14
+end
+
 @testset "SUPG accepts a parameter named like a coordinate slot when τ and b do not use it" begin
     # The diffusion parameter X₁ is the name of the first coordinate slot; τ = 0.05(1 + x) does not reference it.
     Ω = MeshDomain(rectangle_grid(Line, (4,)))
@@ -341,7 +381,7 @@ end
     @testset "error paths" begin
         Ω = MeshDomain(rectangle_grid(Line, (10,)))
         lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
-        @parameters c k
+        @parameters k
         bcs = [u(t, lo) ~ 0.0, u(t, hi) ~ 1.0, u(0, x) ~ x]
         lower(eq, ts; ps = []) = discretize(
             PDESystem([eq], bcs, [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], ps; name = :sys),
@@ -350,24 +390,6 @@ end
         @test_throws ArgumentError("test_space must be Galerkin() or SUPG(τ; b = nothing), got :supg") FEMDiscretization(
             Ω, t; test_space = :supg
         )
-        advected(β) = Dt(u(t, x)) ~ EPS * Dx(Dx(u(t, x))) - β * Dx(u(t, x))
-        W1 = Symbolics.variable(:W, 1)
-        @test_throws ArgumentError(
-            "SUPG: equation 1 has τ = 0.05 and b·∇v = $(c * W1), which reference parameters of the PDESystem; τ and b " *
-                "must be numbers or expressions in the coordinates, time and hK, so write the parameter's value"
-        ) lower(advected(c), SUPG(0.05; b = [c]); ps = [c => 1.0])
-        # The same error with b inferred from the equation, so τ and b·∇v are read back from the analysis' slots, whose
-        # printed form is the analysis' business: the fixed text around them is checked.
-        msg = errmsg(() -> lower(advected(c), SUPG((hK, b) -> hK / (2abs(b[1]))); ps = [c => 1.0]))
-        @test startswith(msg, "ArgumentError: SUPG: equation 1 has τ = ")
-        @test endswith(
-            msg, "which reference parameters of the PDESystem; τ and b must be numbers or expressions in the " *
-                "coordinates, time and hK, so write the parameter's value"
-        )
-        @test_throws ArgumentError(
-            "SUPG: equation 1 has τ = k and b·∇v = $W1, which reference parameters of the PDESystem; τ and b must be " *
-                "numbers or expressions in the coordinates, time and hK, so write the parameter's value"
-        ) lower(advected(1), SUPG(k); ps = [k => 0.05])
         # The kernels bind the parameter slot P₁ to the first parameter, so writing it names that parameter too.
         P1 = Symbolics.variable(:P, 1)
         diffused = Dt(u(t, x)) ~ k * Dx(Dx(u(t, x))) - Dx(u(t, x))
@@ -377,7 +399,7 @@ end
             )
             msg = errmsg(() -> lower(diffused, space; ps = [k => 0.01]))
             @test startswith(msg, "ArgumentError: SUPG: equation 1 has τ = ")
-            @test occursin("which reference parameters of the PDESystem", msg)
+            @test occursin("which reference parameter slots; write the parameter of the PDESystem", msg)
         end
         # A parameter elsewhere in the equation is fine.
         sol = solve(lower(Dt(u(t, x)) ~ k * Dx(Dx(u(t, x))) - Dx(u(t, x)), SUPG(0.05); ps = [k => 0.01]), EXACT_ROWS)
