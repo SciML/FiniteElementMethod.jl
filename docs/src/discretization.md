@@ -205,8 +205,8 @@ Conditions on the curved pieces are written as on any other piece, with `NormalD
 the derivative along the outward normal of the curved facets. With straight-sided cells
 (`setOrder(1)`) the boundary is a polygon and P2 drops from L2 rate 3 to 2 once boundary data
 or normals of the true curve enter; `test/shared/frontend_tests/curved.jl` measures both on
-this annulus. Use a mesh generator that does not leave nodes outside every cell, such as the
-centre point of Gmsh's built-in-kernel circle arcs: `sol[u]` is `NaN` at such nodes.
+this annulus. Every node of the mesh must belong to a cell: a leftover node, such as the
+centre point of Gmsh's built-in-kernel circle arcs, is an `ArgumentError` at discretization.
 
 ## Steady problems
 

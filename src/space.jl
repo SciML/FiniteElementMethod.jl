@@ -46,6 +46,7 @@ function FEMSpace(
     names = Symbol[first(f) for f in fields]
     ips = Tuple(last(f) for f in fields)
     allunique(names) || throw(ArgumentError("field names must be unique; got $(names)"))
+    _check_nodes_in_cells(grid)
     for (field, _, _) in dirichlet
         Symbol(field) in names ||
             throw(ArgumentError("Dirichlet condition on unknown field $(repr(Symbol(field))); fields are $(names)"))

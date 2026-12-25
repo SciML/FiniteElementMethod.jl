@@ -92,6 +92,17 @@ const P2 = Lagrange{RefTriangle, 2}()
     @test !_contains_point(graded, (11.0, 1.0))
 end
 
+@testset "nodes that belong to no cell are rejected" begin
+    base = rectangle_grid(Triangle, (2, 2))
+    grid = Grid(getcells(base), [getnodes(base); Node(Vec(1.5, 1.5))])
+    unused = getnnodes(grid)
+    @test_throws ArgumentError(
+        "the mesh has 1 node that belongs to no cell (first: node $unused at (1.5, 1.5)); remove unused nodes from the mesh"
+    ) FEMSpace(grid, [:u => P1])
+    # Every node of a generated grid belongs to a cell, including P2 mid-side nodes.
+    @test FEMSpace(rectangle_grid(Triangle, (2, 2)), [:u => P2]) isa FEMSpace
+end
+
 @testset "FieldWise blocks in declaration order" begin
     grid = rectangle_grid(Triangle, (4, 4))
     nn = getnnodes(grid)
