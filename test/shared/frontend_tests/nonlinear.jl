@@ -262,6 +262,14 @@ end
         msg = "parameter k was 1.0 when the operators were assembled but is 3.0 in this problem; operators are not reassembled for new parameter values, so build a new problem with discretize(pdesys, disc)"
         @test_throws ArgumentError(msg) solve(remake(prob; p = [k => 3.0]), EXACT_ROWS)
     end
+
+    @testset "nonlinear Dirichlet data u^2 = 1" begin
+        Ω = square()
+        Γl = first(sides(Ω))
+        bcs = [[u(t, Γl)^2 ~ 1]; [u(t, Γ) ~ 1 for Γ in sides(Ω)[2:end]]; u(0, x, y) ~ 1]
+        sol, _ = fem_solve([Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U))], bcs, Ω, (x, y), t, [U])
+        @test nodal_error(sol, U, (t_, x_, y_) -> 1.0) <= tol
+    end
 end
 
 @testset verbose = true "still-rejected nonlinear classes" begin
@@ -284,10 +292,6 @@ end
     # message up to the term.
     @test_throws "second derivative not in a divergence-compatible position: -" lower([Dt(U) ~ Dx(Dx(U)) * Dy(Dy(U))])
     @test_throws "second derivative not in a divergence-compatible position: -" lower([Dt(U) ~ Dx(U) * Dx(Dx(U)) + Dy(Dy(U))])
-    Γl = first(sides(Ω))
-    @test_throws ErrorException("Dirichlet data must be linear in one field: u(t, Γ_left)^2 ~ 1 on Γ_left") lower(
-        [Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U))], [[u(t, Γl)^2 ~ 1]; dirichlet(Ω, sides(Ω)[2:end]); ic]
-    )
     # The front end's own: a time-dependent coefficient in a linear operator would need reassembly.
     @test_throws ArgumentError(
         "time-dependent coefficients in the mass or stiffness operator are not supported: equation 1 has G₁*W₁ + G₁*T*W₁"
