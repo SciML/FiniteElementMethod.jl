@@ -24,5 +24,4 @@ julia --project=benchmarks/navier_stokes benchmarks/navier_stokes/ns_cylinder.jl
 The results go to `benchmarks/results/ns_cylinder.toml` (or `BENCHMARK_RESULTS_DIR`) with the environment record of
 `benchmarks/common.jl`: origin, date, commit, CPU, thread counts, Julia and package versions. Peak memory of the
 default run is about 6.5 GB, from the 149 094-unknown 2D-1 solve; the run takes about 10 minutes on one thread.
-The environment uses this repository's package and, until a PDEBase release has the mesh layer, PDEBase from the
-`forge/mesh-axis-order` branch (`[sources]`).
+The environment uses FiniteElementMethod from this checkout and resolves PDEBase from the registry.
