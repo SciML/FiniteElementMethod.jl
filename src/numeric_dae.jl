@@ -238,7 +238,7 @@ fem_nonlinear(op::FEMNonlinear, rows::UnitRange{Int}, t, x::AbstractVector) =
 end
 
 """
-    FEMOperators(M, K, load, fields; prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing)
+    FEMOperators(M, K, load, fields; prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing, constraints = nothing)
 
 Assembled operators of the semi-discrete system `M du + K u + N(u, t) = F(p, t)`, with Dirichlet
 conditions applied by algebraic row replacement: for each prescribed dof `d`, row `d` of `M`
@@ -253,6 +253,8 @@ that contains the diagonal entry of every prescribed dof.
   - `nonlinear`: `nothing`, or a [`FEMNonlinear`](@ref) whose Jacobian has the sparsity
     pattern of `M` and `K`. Its rows at prescribed dofs are dropped, so the Dirichlet rows
     stay `u_d = g_d(t)`.
+  - `constraints`: `nothing`, or the algebraic essential conditions that replace selected
+    rows by `B(u, t) = 0` (coupled, nonlinear, or normal-dependent Dirichlet data).
 
 The fields `M`, `K`, `load`, `fields`, `prescribed`, `differential_vars` and `jac_prototype`
 are read by [`numeric_dae_problem`](@ref). `differential_vars` is `false` on prescribed dofs
@@ -268,13 +270,16 @@ struct FEMOperators
     jac_prototype::SparseMatrixCSC{Float64, Int}
     nonlinear::Union{Nothing, FEMNonlinear}
     ties::Vector{Pair{Int, Int}}
+    constraints::Any
 end
 FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear) =
-    FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, Pair{Int, Int}[])
+    FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, Pair{Int, Int}[], nothing)
+FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, ties) =
+    FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, ties, nothing)
 
 function FEMOperators(
         M::SparseMatrixCSC, K::SparseMatrixCSC, load, fields;
-        prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing, ties = Pair{Int, Int}[]
+        prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing, ties = Pair{Int, Int}[], constraints = nothing
     )
     n = size(K, 1)
     size(M) == size(K) == (n, n) || throw(DimensionMismatch("M and K must be square of the same size; got $(size(M)) and $(size(K))"))
@@ -292,6 +297,8 @@ function FEMOperators(
     ties = collect(Pair{Int, Int}, ties)
     apply_ties!(M, K, ties, prescribed)
     replace_dirichlet_rows!(M, K, prescribed)
+    slaves = essential_slaves(constraints)
+    replace_essential_mass_rows!(M, slaves)
     differential_vars = falses(n)
     for (k, i) in enumerate(rowvals(M))
         iszero(nonzeros(M)[k]) || (differential_vars[i] = true)
@@ -312,9 +319,12 @@ function FEMOperators(
         J = nonlinear.op.J
         J.colptr == K.colptr && J.rowval == K.rowval ||
             throw(ArgumentError("the nonlinear operator's Jacobian must have the sparsity pattern of M and K, e.g. NonlinearOperator(ctx, kernels; ch) with the ConstraintHandler of allocate_matrix(dh, ch)"))
-        nonlinear = FEMNonlinear(nonlinear.op, nonlinear.p, isprescribed_mask(n, [prescribed; first.(ties)]), _tie_positions(J, ties, prescribed))
+        nonlinear = FEMNonlinear(
+            nonlinear.op, nonlinear.p, isprescribed_mask(n, [prescribed; first.(ties); slaves]),
+            _tie_positions(J, ties, prescribed),
+        )
     end
-    return FEMOperators(M, K, F, fields, prescribed, differential_vars, copy(K), nonlinear, ties)
+    return FEMOperators(M, K, F, fields, prescribed, differential_vars, copy(K), nonlinear, ties, constraints)
 end
 
 function isprescribed_mask(n, prescribed)
@@ -370,6 +380,12 @@ function eliminate_dirichlet(ops::FEMOperators)
     F = ops.load
     F.values isa Union{Number, AbstractVector} ||
         throw(ArgumentError("eliminate_dirichlet needs Dirichlet data that are constant in time"))
+    ops.constraints === nothing || throw(
+        ArgumentError(
+            "dirichlet = :eliminate does not support essential conditions that couple fields, are nonlinear, or use the facet normal; " *
+                "use the default dirichlet = :algebraic"
+        )
+    )
     n = size(ops.K, 1)
     isfree = trues(n)
     isfree[ops.prescribed] .= false
@@ -477,6 +493,8 @@ function consistent_du0(ops::FEMOperators, u0, t0)
     M = ops.M * fold
     isprescribed = falses(n)
     isprescribed[ops.prescribed] .= true
+    slaves = essential_slaves(ops.constraints)
+    isprescribed[slaves] .= true
     for j in axes(M, 2)
         dd[j] || isprescribed[j] || all(iszero, view(nonzeros(M), nzrange(M, j))) ||
             throw(ArgumentError("variable $j is algebraic (its row of M is zero) but its column of M is not, so a consistent du0 cannot be computed; pass du0 explicitly"))
@@ -561,6 +579,7 @@ function numeric_dae_problem(
         mul!(res, getK(p).A, u, true, true)
         N = getN(p)
         N === nothing || add_nonlinear!(res, N, u, t)
+        apply_essential_residual!(res, ops.constraints, u, t)
         return nothing
     end
     # The Dirichlet rows of K + γM are already e_d and N's Jacobian skips them, so the
@@ -573,6 +592,7 @@ function numeric_dae_problem(
         nonzeros(J) .= nonzeros(Kp) .+ γ .* nonzeros(Mp)
         N = getN(p)
         N === nothing || add_nonlinear_jacobian!(J, N, u, t)
+        apply_essential_jacobian!(J, ops.constraints, u, t)
         return nothing
     end
     u0 = collect(u0)
