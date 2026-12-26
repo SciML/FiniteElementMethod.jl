@@ -21,11 +21,9 @@ SymbolicUtils = "d1185830-fcd6-423d-90d6-eec64667417b"
 Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
 
 [weakdeps]
-FerriteGmsh = "4f95f4f8-b27c-4ae5-9a39-ea55e634e36b"
 Meshes = "eacbb407-ea5a-433e-ab97-5258b1ca43fa"
 
 [extensions]
-FiniteElementMethodFerriteGmshExt = "FerriteGmsh"
 FiniteElementMethodMeshesExt = "Meshes"
 
 [compat]
