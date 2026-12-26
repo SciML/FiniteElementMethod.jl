@@ -172,8 +172,7 @@ operators from a hand-built analysis), [`workload_discretize`](@ref) (`PDESystem
 `ferrite_grid(mesh::Meshes.Mesh)`, which converts a mesh in Cartesian coordinates to a
 `Ferrite.Grid` and reorders the nodes of cells with a negative orientation (`_cell`).
 
-`ext/FiniteElementMethodFerriteGmshExt.jl` loads with FerriteGmsh.jl and defines nothing. Gmsh
-meshes reach the package as the `Ferrite.Grid` that `FerriteGmsh.togrid` returns: physical
+Gmsh meshes reach the package as the `Ferrite.Grid` that `FerriteGmsh.togrid` returns: physical
 groups of boundary dimension (one below the mesh's) become facet sets, groups of cell dimension
 become cell sets, and groups of other dimensions, such as points on a 2D mesh, are dropped.
 
