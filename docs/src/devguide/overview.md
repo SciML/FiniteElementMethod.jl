@@ -23,7 +23,7 @@ building blocks on the [API](@ref) page. The guide has five pages:
 |:----- |:----- |:-------- |
 | Front end: checks, analysis of the strong form, pairing of equations with fields | `frontend.jl`, `discretization.jl` | ModelingToolkit, PDEBase (`MeshDomain`, `parse_bcs`, `StrongForm.analyse`) |
 | Weak form and kernels (symbolic) | `weakform.jl`, `kernels.jl` | Symbolics, RuntimeGeneratedFunctions |
-| Mesh and discrete space | `mesh.jl`, `periodic.jl`, `space.jl` | Ferrite (`Grid`, `DofHandler`, `ConstraintHandler`, `CellValues`) |
+| Mesh and discrete space | `mesh.jl`, `periodic.jl`, `essential.jl`, `space.jl` | Ferrite (`Grid`, `DofHandler`, `ConstraintHandler`, `CellValues`) |
 | Assembly and operators (numeric) | `assembly.jl`, `operators.jl` | Ferrite |
 | Problem construction | `numeric_dae.jl`, `frontend.jl` | SciMLBase, ModelingToolkit (`System`: symbolic indexing and the operator parameters) |
 | Solution | `solution.jl` | SciMLBase (`PDETimeSeriesSolution`, `PDENoTimeSolution`) |
@@ -41,9 +41,10 @@ which runs these stages in order:
  1. Checks and analysis. `_check_domains`, then PDEBase's `make_pdesys_compatible`,
     `VariableMap` and `interface_errors` (whose method for `FEMDiscretization` is in
     `frontend.jl`). After those, `_split_periodic` removes the periodic pairs
-    `u(t, Γa) ~ u(t, Γb)`, before PDEBase parses the remaining conditions (`_boundary_map`) and
-    `StrongForm.analyse` analyses the strong form. `_paired` then reorders the equations so
-    that equation `f` is the one tested with field `f`.
+    `u(t, Γa) ~ u(t, Γb)` and `_split_general_essential` removes essential conditions that
+    couple fields, are nonlinear, or use the facet normal, before PDEBase parses the remaining
+    conditions (`_boundary_map`) and `StrongForm.analyse` analyses the strong form. `_paired`
+    then reorders the equations so that equation `f` is the one tested with field `f`.
  2. Weak form. [`weak_form`](@ref) projects every equation onto its test space
     ([`Galerkin`](@ref) or [`SUPG`](@ref)); `_check_terms` rejects time-dependent mass and
     stiffness coefficients.
@@ -54,8 +55,9 @@ which runs these stages in order:
  4. Operators. `_operators` compiles the kernels with [`emit_kernels`](@ref), assembles `M`,
     `K` and `F` with [`assemble_linear!`](@ref), wraps the `:nonlinear` kernels in a
     [`NonlinearOperator`](@ref) inside a [`FEMNonlinear`](@ref), and builds
-    [`FEMOperators`](@ref), which folds the periodic ties into their masters (`apply_ties!`) and
-    replaces each Dirichlet row by the algebraic equation ``u_d = g_d(t)``.
+    [`FEMOperators`](@ref), which folds the periodic ties into their masters (`apply_ties!`),
+    replaces each Dirichlet row by the algebraic equation ``u_d = g_d(t)``, and replaces the
+    slave rows of coupled, nonlinear or normal-dependent essential conditions by ``B(u, t) = 0``.
  5. Initial state and metadata. `_initial_values` evaluates the initial conditions at the dof
     coordinates; with `dirichlet = :eliminate`, [`eliminate_dirichlet`](@ref) restricts the
     operators to the free dofs. `_lower` returns the operators, `u0`, the time span, the

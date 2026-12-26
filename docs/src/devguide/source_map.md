@@ -19,6 +19,7 @@ responsibility and its main functions and types; the docstrings are on the [API]
 | `solution.jl` | Metadata and the solution wrapper |
 | `weakform.jl` | Weak form, term classification, test spaces |
 | `kernels.jl` | Compilation of terms to quadrature-point kernels |
+| `essential.jl` | Coupled, nonlinear and normal-dependent essential conditions |
 | `assembly.jl` | The generic cell and facet loop |
 | `operators.jl` | Nonlinear operator and linear-operator cache |
 | `discretization.jl` | `FEMDiscretization` and the PDEBase mesh hooks |
@@ -119,6 +120,15 @@ ones. `build` calls `Symbolics.build_function`; with common-subexpression elimin
 `literal_pow`. `assert_differentiated` rejects a term whose derivative Symbolics leaves
 unevaluated, which `build_function` would otherwise compile to zero. [`emit_dirichlet`](@ref)
 compiles the Dirichlet data and [`emit_strong`](@ref) the strong residual.
+
+## `src/essential.jl`
+
+Essential conditions that PDEBase's analysis rejects: a residual that couples fields, is
+nonlinear in the field, or uses the facet normal without a derivative. `_split_general_essential`
+takes them out of the conditions PDEBase parses. `_compile_general_essential` slots and compiles
+`B(U, N, X, T, P)`. `build_essential_constraints` matches the nodes of the piece, picks a free
+slave dof and projects `u0`. The residual and Jacobian closures write `B` and `∂B/∂U` on those
+slave rows; `dirichlet = :eliminate` and [`operators`](@ref) reject the conditions.
 
 ## `src/assembly.jl`
 
