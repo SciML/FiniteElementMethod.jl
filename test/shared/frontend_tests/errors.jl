@@ -182,10 +182,23 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         bcs = [u(t, left) ~ 0, u(t, right) ~ 0, u(0, x) ~ 0, v(0) ~ 1]
         msg = "v(t) depends on time only, but unknowns that depend on time alone are not supported: " *
             "every unknown is a field on the mesh, so a lumped or global unknown cannot be coupled to the fields"
-        # listed as a dependent variable, listed as a parameter and listed nowhere
-        for (dvs, ps) in (([u(t, x), v(t)], []), ([u(t, x)], [v(t)]), ([u(t, x)], []))
+        for (dvs, ps) in (([u(t, x), v(t)], []), ([u(t, x), v(t)], [v(t) => 1.0]), ([u(t, x)], [v(t)]), ([u(t, x)], []))
             @named pdesys = PDESystem(eqs, bcs, [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], dvs, ps)
             @test_throws ArgumentError(msg) discretize(pdesys, FEMDiscretization(Ω, t))
+        end
+    end
+
+    @testset "numeric parameters written as calls of time" begin
+        Ω = MeshDomain(rectangle_grid(Ferrite.Line, (4,)))
+        left, right = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+        @parameters k(..)
+        @discretes d(t)
+        @testset "$a" for a in (k(t), d, v(t))
+            eqs = [Dt(u(t, x)) ~ a * Dx(Dx(u(t, x))) + a]
+            bcs = [u(t, left) ~ a * t, NormalDerivative(right)(u(t, right)) ~ a, u(0, x) ~ 2x]
+            sol, _ = fem_solve(eqs, bcs, Ω, (x,), t, [u(t, x)]; ps = [a => 2.0])
+            @test SciMLBase.successful_retcode(sol)
+            @test nodal_error(sol, u(t, x), (t_, x_) -> 2 * (t_ + x_)) < 1.0e-8
         end
     end
 

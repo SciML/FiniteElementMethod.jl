@@ -76,8 +76,7 @@ function _check_domains(pdesys, disc::FEMDiscretization)
     return nothing
 end
 
-# Every unknown is a field on the mesh. A function of time alone, `v(t)`, would be discretized as a spatial field (or fail
-# later with an unrelated message), so it is rejected whether it is a dependent variable, a parameter or in neither list.
+# Every unknown is a field on the mesh. A call of time alone, `v(t)`, is allowed only as a parameter with a numeric value.
 function _check_time_only(pdesys, t)
     t === nothing && return nothing
     found = []
@@ -87,6 +86,11 @@ function _check_time_only(pdesys, t)
             args = SymbolicUtils.arguments(ex)
             length(args) == 1 && isequal(_unwrap_arg(only(args)), unwrap(t)) && push!(found, ex)
         end
+    end
+    isempty(found) && return nothing
+    given = _parameter_defaults(pdesys)
+    filter!(found) do ex
+        return !(get(given, ex, nothing) isa Number) || any(u -> isequal(_unwrap_arg(u), ex), pdesys.dvs)
     end
     isempty(found) && return nothing
     throw(
@@ -284,9 +288,13 @@ function _check_terms(wf)
     return nothing
 end
 
-function _parameter_values(pdesys, ctx)
+function _parameter_defaults(pdesys)
     ps = pdesys.ps isa SciMLBase.NullParameters ? () : pdesys.ps
-    given = Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
+    return Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
+end
+
+function _parameter_values(pdesys, ctx)
+    given = _parameter_defaults(pdesys)
     return map(ctx.params) do p
         haskey(given, p) && given[p] isa Number ||
             throw(ArgumentError("parameter $p needs a numeric value in the PDESystem, as $p => value"))
