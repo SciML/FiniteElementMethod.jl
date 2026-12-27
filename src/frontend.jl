@@ -14,12 +14,13 @@ _unwrap_arg(a) = SymbolicUtils.unwrap_const(unwrap(a))
 
 # Calls `f` once on each distinct subexpression of `ex`: one that occurs many times is stored once, and following every
 # occurrence takes time exponential in the depth of `c = sin(c) + cos(c)`.
-function _walk(f, ex, seen = Base.IdSet{Any}())
+function _walk(f, ex, seen = Base.IdSet{Any}(), skip = Returns(false))
     ex = _unwrap_arg(ex)
     ex in seen && return nothing
     push!(seen, ex)
+    skip(ex) && return nothing
     f(ex)
-    SymbolicUtils.iscall(ex) && foreach(a -> _walk(f, a, seen), SymbolicUtils.arguments(ex))
+    SymbolicUtils.iscall(ex) && foreach(a -> _walk(f, a, seen, skip), SymbolicUtils.arguments(ex))
     return nothing
 end
 
@@ -77,25 +78,26 @@ function _check_domains(pdesys, disc::FEMDiscretization)
 end
 
 # Every unknown is a field on the mesh. A call of time alone, `v(t)`, is allowed only as a parameter with a numeric value.
-function _check_time_only(pdesys, t)
+function _check_time_only(pdesys, t, dvs)
     t === nothing && return nothing
-    found = []
-    for eq in [pdesys.eqs; pdesys.bcs]
-        _walk(eq.lhs - eq.rhs) do ex
-            SymbolicUtils.iscall(ex) && SymbolicUtils.issym(SymbolicUtils.operation(ex)) || return
-            args = SymbolicUtils.arguments(ex)
-            length(args) == 1 && isequal(_unwrap_arg(only(args)), unwrap(t)) && push!(found, ex)
-        end
+    found = String[]
+    function check(ex)
+        SymbolicUtils.iscall(ex) && SymbolicUtils.issym(SymbolicUtils.operation(ex)) || return nothing
+        args = SymbolicUtils.arguments(ex)
+        length(args) == 1 && isequal(_unwrap_arg(only(args)), unwrap(t)) && push!(found, string(ex))
+        return nothing
     end
-    isempty(found) && return nothing
+    foreach(u -> check(_unwrap_arg(u)), dvs)
     given = _parameter_defaults(pdesys)
-    filter!(found) do ex
-        return !(get(given, ex, nothing) isa Number) || any(u -> isequal(_unwrap_arg(u), ex), pdesys.dvs)
+    skip(ex) = !isempty(given) && get(given, ex, nothing) isa Number
+    seen = Base.IdSet{Any}()
+    for eq in Iterators.flatten((pdesys.eqs, pdesys.bcs))
+        _walk(check, eq.lhs - eq.rhs, seen, skip)
     end
     isempty(found) && return nothing
     throw(
         ArgumentError(
-            "$(join(unique(string.(found)), ", ")) depends on time only, but unknowns that depend on time alone are not " *
+            "$(join(unique(found), ", ")) depends on time only, but unknowns that depend on time alone are not " *
                 "supported: every unknown is a field on the mesh, so a lumped or global unknown cannot be coupled to the fields"
         )
     )
@@ -115,7 +117,7 @@ function PDEBase.interface_errors(pdesys::ModelingToolkit.PDESystem, v::PDEBase.
         )
     end
     t = v.time
-    _check_time_only(pdesys, t)
+    _check_time_only(pdesys, t, dvs)
     for u in dvs
         args = SymbolicUtils.arguments(unwrap(u))
         t !== nothing && any(a -> isequal(a, t), args[2:(end - 1)]) &&

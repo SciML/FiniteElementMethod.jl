@@ -2,7 +2,7 @@
 # `discretize(pdesys, disc)`) before any solver runs. Documented user-facing messages are matched
 # exactly; errors raised inside PDEBase's analysis are matched by substring.
 using Test
-using FiniteElementMethod: FiniteElementMethod, rectangle_grid
+using FiniteElementMethod: FiniteElementMethod, operators, rectangle_grid
 using Ferrite: Ferrite, Triangle, Quadrilateral, Grid, Node, Vec, addfacetset!
 using PDEBase: PDEBase
 
@@ -186,6 +186,13 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
             @named pdesys = PDESystem(eqs, bcs, [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], dvs, ps)
             @test_throws ArgumentError(msg) discretize(pdesys, FEMDiscretization(Ω, t))
         end
+        @variables outer(..)
+        source = outer(v(t))
+        @named pdesys = PDESystem(
+            [Dt(u(t, x)) ~ Dx(Dx(u(t, x))) + source], bcs[1:3],
+            [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x), v(t)], [source => 2.0]
+        )
+        @test_throws ArgumentError(msg) discretize(pdesys, FEMDiscretization(Ω, t))
     end
 
     @testset "numeric parameters written as calls of time" begin
@@ -199,6 +206,30 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
             sol, _ = fem_solve(eqs, bcs, Ω, (x,), t, [u(t, x)]; ps = [a => 2.0])
             @test SciMLBase.successful_retcode(sol)
             @test nodal_error(sol, u(t, x), (t_, x_) -> 2 * (t_ + x_)) < 1.0e-8
+        end
+    end
+
+    @testset "numeric parameter expressions containing time-only calls" begin
+        Ω = MeshDomain(rectangle_grid(Ferrite.Line, (4,)))
+        left, right = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+        @parameters A(..)[1:2]
+        @variables outer(..)
+        @testset "array parameter" begin
+            a, b = A(t)[1], A(t)[2]
+            eqs = [Dt(u(t, x)) ~ a * Dx(Dx(u(t, x))) + b]
+            bcs = [u(t, left) ~ b * t, NormalDerivative(right)(u(t, right)) ~ a, u(0, x) ~ 2x]
+            sol, _ = fem_solve(eqs, bcs, Ω, (x,), t, [u(t, x)]; ps = [a => 2.0, b => 2.0])
+            @test SciMLBase.successful_retcode(sol)
+            @test nodal_error(sol, u(t, x), (t_, x_) -> 2 * (t_ + x_)) < 1.0e-8
+        end
+        @testset "$source" for source in (A(t)[1], outer(v(t)))
+            eqs = [Dt(u(t, x)) ~ Dx(Dx(u(t, x))) + source]
+            bcs = [u(t, left) ~ 0, u(t, right) ~ 0, u(0, x) ~ 0]
+            @named pdesys = PDESystem(
+                eqs, bcs, [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], [source => 2.0]
+            )
+            ops = operators(pdesys, FEMDiscretization(Ω, t))
+            @test sum(ops.F) ≈ 2.0 atol = 8eps(2.0) rtol = 0
         end
     end
 
