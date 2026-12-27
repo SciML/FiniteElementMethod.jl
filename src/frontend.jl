@@ -466,7 +466,7 @@ function _check_boundary_conditions(disc::FEMDiscretization, an, ctx, periodic)
     return nothing
 end
 
-function _lower(pdesys, disc::FEMDiscretization)
+function _lower(pdesys, disc::FEMDiscretization; check_nodes::Bool = false)
     _check_domains(pdesys, disc)
     lowered, spans = _lowered_system(pdesys)
     sys, replaced = PDEBase.make_pdesys_compatible(lowered)
@@ -492,6 +492,7 @@ function _lower(pdesys, disc::FEMDiscretization)
     dirichlet = emit_dirichlet(an)
     t0, t1 = steady ? (0.0, 0.0) : v.intervals[v.time]
     space, names, ips = _space(disc, ctx, an, dirichlet, periodic, pvals, t0, t1)
+    check_nodes && _check_nodes_in_cells(disc.domain.mesh, space.dh)
     _check_boundary_conditions(disc, an, ctx, periodic)
     timedep = findfirst(bc -> _depends(bc.g, [an.slots.T]), an.essential)
     disc.dirichlet === :eliminate && timedep !== nothing && throw(
@@ -606,7 +607,7 @@ size change and holds `u(t, Γ) ~ g(t)` to round-off.
 """
 function SciMLBase.discretize(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; kwargs...)
     _check_reserved(kwargs)
-    parts = _lower(pdesys, disc)
+    parts = _lower(pdesys, disc; check_nodes = true)
     disc.time === nothing && return _steady_problem(parts; disc.kwargs..., kwargs...)
     kwargs = merge(disc.kwargs, values(kwargs))
     return numeric_dae_problem(

@@ -698,14 +698,29 @@ end
     @test FiniteElementMethod.workload_solution() === nothing
 end
 
-@testset "Nodes that belong to no cell are rejected" begin
+function raw_constant_field(grid, ip)
+    dh = DofHandler(grid)
+    add!(dh, :u, ip)
+    close!(dh)
+    md, (; x, y, u) = heat_metadata(dh, (; u = ip); steady = true)
+    U = ones(ndofs(dh))
+    prob = NonlinearProblem{true}(NonlinearFunction{true}((res, u, p) -> nothing), U, SciMLBase.NullParameters(), md)
+    raw = SciMLBase.build_solution(prob, nothing, U, zero(U); retcode = SciMLBase.ReturnCode.Success)
+    return raw, u(x, y)
+end
+
+@testset "Nonconforming grid supports nodal solution wrapping" begin
+    grid = creategrid(ForestBWG(generate_grid(Quadrilateral, (2, 2))))
+    raw, u = raw_constant_field(grid, Lagrange{RefQuadrilateral, 1}())
+    @test SciMLBase.wrap_sol(raw)[u] == ones(9)
+end
+
+@testset "Solution wrapping rejects nodes that belong to no cell" begin
     base = square_grid(2)
     grid = Grid(getcells(base), [getnodes(base); Node(Vec(0.3, 0.3))])
     unused = getnnodes(grid)
-    dh = DofHandler(grid)
-    add!(dh, :u, P1)
-    close!(dh)
+    raw, _ = raw_constant_field(grid, P1)
     @test_throws ArgumentError(
         "the mesh has 1 node that belongs to no cell (first: node $unused at (0.3, 0.3)); remove unused nodes from the mesh"
-    ) heat_metadata(dh, (; u = P1); steady = true)
+    ) SciMLBase.wrap_sol(raw)
 end

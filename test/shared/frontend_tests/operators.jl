@@ -2,7 +2,7 @@
 # `facet_dofs`, `dof_coordinates` and `cell_dofs`.
 using Test
 using FiniteElementMethod: FiniteElementMethod, rectangle_grid, facet_dofs, dof_coordinates, cell_dofs, prescribed_dofs
-using Ferrite: Quadrilateral, Triangle
+using Ferrite: Grid, Node, Quadrilateral, Triangle, getcells, getnodes
 
 include(joinpath(@__DIR__, "..", "frontend.jl"))
 
@@ -32,6 +32,21 @@ end
         @test iszero(ops.F) && isempty(ops.prescribed)
         X = dof_coordinates(ops.metadata)
         @test ops.u0 ≈ X[1, :]
+    end
+
+    @testset "unused nodes do not affect dof assembly" begin
+        grid = rectangle_grid(Triangle, (2, 2))
+        augmented = Grid(getcells(grid), [getnodes(grid); Node((0.3, 0.3))])
+        function assemble(mesh)
+            Ω = MeshDomain(mesh)
+            disc = FEMDiscretization(Ω, t; boundary_check = :off)
+            return FiniteElementMethod.operators(heat_system(Ω, Equation[]), disc)
+        end
+        clean, extra = assemble(grid), assemble(augmented)
+        @test extra.M == clean.M
+        @test extra.K == clean.K
+        @test extra.F == clean.F
+        @test extra.u0 == clean.u0
     end
 
     @testset "Dirichlet rows are left unconstrained" begin

@@ -80,6 +80,9 @@ initial condition. The [Discretization](@ref) page describes what is supported.
 
 ## Metadata and the solution
 
+When wrapping a solution built from manual [`FEMMetadata`](@ref), a mesh node that belongs
+to no cell raises `ArgumentError` before nodal values are evaluated.
+
 The problem's `problem_type` is a [`FEMMetadata`](@ref), a subtype of
 `SciMLBase.AbstractDiscretizationMetadata{hasTime}` that holds the dof handler, the fields,
 the boundary pieces and the `PDESystem`. After the solve, `SciMLBase.wrap_sol` passes the

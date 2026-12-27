@@ -45,7 +45,6 @@ struct FEMMetadata{hasTime, DH, PDE, Sp} <: SciMLBase.AbstractDiscretizationMeta
 end
 
 function FEMMetadata(space, time, x̄, fields, pieces, pdesys; u0 = Float64[], elimination = nothing)
-    _check_nodes_in_cells(space.dh.grid)
     hasTime = time === nothing ? Val(false) : Val(true)
     return FEMMetadata{hasTime, typeof(space.dh), typeof(pdesys), typeof(space)}(
         space, time, collect(Any, x̄), collect(FieldInfo, fields),
@@ -143,6 +142,7 @@ _time_last(md::FEMMetadata, f::FieldInfo) =
     md.time !== nothing && isequal(last(SymbolicUtils.arguments(Symbolics.unwrap(f.dv))), Symbolics.unwrap(md.time))
 
 function _wrap_parts(sol, md::FEMMetadata, states)
+    isempty(md.fields) || _check_nodes_in_cells(_grid(md), _dh(md))
     nt = length(states)
     T = eltype(eltype(states))
     umap = Dict{Any, Matrix{T}}()
