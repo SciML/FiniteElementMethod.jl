@@ -222,8 +222,7 @@ function _user_τ(space::SUPG, h, b, names)
     return space.τ(h, user_b)
 end
 
-function _slotted(space::SUPG, ctx, slots)
-    to_slots, from_slots = _slot_maps(ctx, slots)
+function _slotted(space::SUPG, to_slots, from_slots)
     slot(ex) = substitute(ex, to_slots)
     # τ is called on a fresh symbol for hK (a coordinate may be named like a slot), and one simultaneous substitution
     # puts the result onto the slots.
@@ -235,30 +234,52 @@ function _slotted(space::SUPG, ctx, slots)
     return SUPG(τ, space.b === nothing ? nothing : map(slot, space.b))
 end
 
+struct _SlottedSUPG{S <: SUPG} <: AbstractTestSpace
+    space::S
+    zero_velocity::BitVector
+end
+
+function test_weight(space::_SlottedSUPG, analysis, e, test)
+    space.zero_velocity[e] && return nothing
+    return test_weight(space.space, analysis, e, test)
+end
+
 # PDESystem parameters in τ and b are mapped onto the parameter slots, whose values the kernels receive at
 # assembly. On the slots a parameter and a coordinate named like each other's slot look alike, and the PDESystem
 # may use the name of a state or test slot, so τ and b are checked in the names of the PDESystem: an inferred `b`
 # renamed from its slots and τ given a fresh hK. A parameter slot still in τ or `b` there was written by hand, and
 # the kernels bind it to a parameter unless it is also the name of a coordinate or time.
-function _check_supg(space, an, ctx)
+function _lower_supg(space, an, ctx, sys)
     test = TestSlots(an.dim)
     to_slots, from_slots = _slot_maps(ctx, an.slots)
     param_slots = filter(P -> !haskey(to_slots, unwrap(P)), an.slots.P)
+    has_parameter_slot(ex) = _depends(unwrap(Num(ex)), param_slots)
+    given = _given_parameters(sys)
+    values = Dict(
+        p => given[p] for (p, P) in zip(ctx.params, an.slots.P)
+            if isequal(to_slots[p], unwrap(P)) && get(given, p, nothing) isa Number
+    )
+    zero_velocity = falses(length(an.flux))
     h = Symbolics.variable(gensym(:hK))
     for e in eachindex(an.flux)
         b = streamline_velocity(space, an, e)
         b === nothing && continue
+        named_b = space.b === nothing ? map(bd -> substitute(bd, from_slots), b) : b
+        invalid_slots = any(has_parameter_slot, named_b) || (!(space.τ isa Function) && has_parameter_slot(space.τ))
+        if !invalid_slots && !isempty(values) && all(bd -> iszero(Num(substitute(bd, values; fold = Val(true)))), named_b)
+            zero_velocity[e] = true
+            continue
+        end
         τ = space.τ isa Function ? _user_τ(space, h, b, from_slots) : space.τ
-        space.b === nothing && (b = map(bd -> substitute(bd, from_slots), b))
-        any(ex -> _depends(unwrap(Num(ex)), param_slots), (τ, b...)) && throw(
+        (invalid_slots || has_parameter_slot(τ)) && throw(
             ArgumentError(
                 "SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and " *
-                    "b·∇v = $(sum(b[d] * test.W[d] for d in 1:(an.dim))), " *
+                    "b·∇v = $(sum(named_b[d] * test.W[d] for d in 1:(an.dim))), " *
                     "which reference parameter slots; write the parameter of the PDESystem"
             )
         )
     end
-    return nothing
+    return _SlottedSUPG(_slotted(space, to_slots, from_slots), zero_velocity)
 end
 
 function _check_terms(wf)
@@ -270,9 +291,13 @@ function _check_terms(wf)
     return nothing
 end
 
-function _parameter_values(pdesys, ctx)
+function _given_parameters(pdesys)
     ps = pdesys.ps isa SciMLBase.NullParameters ? () : pdesys.ps
-    given = Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
+    return Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
+end
+
+function _parameter_values(pdesys, ctx)
+    given = _given_parameters(pdesys)
     return map(ctx.params) do p
         haskey(given, p) && given[p] isa Number ||
             throw(ArgumentError("parameter $p needs a numeric value in the PDESystem, as $p => value"))
@@ -488,8 +513,7 @@ function _lower(pdesys, disc::FEMDiscretization)
     an = _paired(strong, lowered.eqs, ctx, disc)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
     _check_periodic_conflicts(periodic, an, ctx)
-    test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
-    disc.test_space isa SUPG && _check_supg(disc.test_space, an, ctx)
+    test_space = disc.test_space isa SUPG ? _lower_supg(disc.test_space, an, ctx, sys) : disc.test_space
     wf = weak_form(an; test_space)
     steady = disc.time === nothing
     _check_terms(wf)

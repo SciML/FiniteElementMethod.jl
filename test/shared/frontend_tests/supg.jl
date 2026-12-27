@@ -236,6 +236,43 @@ end
     @test named_τ.K ≈ numbered.K atol = 1.0e-14
 end
 
+@testset "SUPG with zero advection parameters stays Galerkin" begin
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    U = u(t, x)
+    @parameters c d
+    bcs = [u(t, lo) ~ 0, u(t, hi) ~ 1, u(0, x) ~ x]
+    dom = [x ∈ Ω, t ∈ Interval(0.0, 1.0)]
+    diffusion = EPS * Dx(Dx(U))
+    @named constant = PDESystem([Dt(U) ~ diffusion - c * Dx(U)], bcs, dom, [t, x], [U], [c => 0.0])
+    @named varying = PDESystem([Dt(U) ~ diffusion - c * x * Dx(U)], bcs, dom, [t, x], [U], [c => 0.0])
+    τ(h, b) = h / (2sqrt(sum(abs2, b)))
+    unused_τ(h, b) = error("τ is undefined at zero advection velocity")
+    ops(sys, mesh, space) = FiniteElementMethod.operators(sys, FEMDiscretization(mesh, t; test_space = space))
+    @testset "$name" for (name, sys, space) in (
+            ("inferred", constant, SUPG(τ)), ("explicit", constant, SUPG(τ; b = [c])),
+            ("optimal τ", constant, SUPG(optimal_τ)), ("coordinate dependence", varying, SUPG(unused_τ)),
+        )
+        expected, actual = ops(sys, Ω, Galerkin()), ops(sys, Ω, space)
+        @test actual.M == expected.M
+        @test actual.K == expected.K
+    end
+    Ω₂ = MeshDomain(rectangle_grid(Quadrilateral, (3, 3)))
+    V = u(t, x, y)
+    bcs₂ = [[u(t, g) ~ 0 for g in boundarypieces(Ω₂)]; u(0, x, y) ~ 0]
+    @named diffusion₂ = PDESystem(
+        [Dt(V) ~ EPS * (Dx(Dx(V)) + Dy(Dy(V))) - c * Dx(V) - d * Dy(V)],
+        bcs₂, [(x, y) ∈ Ω₂, t ∈ Interval(0.0, 1.0)], [t, x, y], [V], [c => 0.0, d => 0.0]
+    )
+    expected, actual = ops(diffusion₂, Ω₂, Galerkin()), ops(diffusion₂, Ω₂, SUPG(τ))
+    @test actual.M == expected.M
+    @test actual.K == expected.K
+
+    prob = discretize(constant, FEMDiscretization(Ω, t; test_space = SUPG(τ)))
+    sol = solve(prob, DFBDF())
+    @test SciMLBase.successful_retcode(sol)
+end
+
 @testset "SUPG accepts a parameter named like a coordinate slot when τ and b do not use it" begin
     # The diffusion parameter X₁ is the name of the first coordinate slot; τ = 0.05(1 + x) does not reference it.
     Ω = MeshDomain(rectangle_grid(Line, (4,)))
