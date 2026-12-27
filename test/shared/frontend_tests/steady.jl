@@ -217,7 +217,7 @@ end
         eqs = [laplacian(U) + V ~ 0, laplacian(V) - V ~ 0]
         bcs = [
             [NormalDerivative(Γ)(u(Γ)) ~ 0 for Γ in sides(Ω2)];
-            v(Γl) ~ 0,
+            v(Γl) ~ 0;
             [NormalDerivative(Γ)(v(Γ)) ~ 0 for Γ in (Γr, Γb, Γt)]
         ]
         @named coupled = PDESystem(eqs, bcs, [(x, y) ∈ Ω2], [x, y], [U, V], [])
