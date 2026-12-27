@@ -2,8 +2,9 @@
 
 Tests follow the SciML grouped layout (as in MethodOfLines.jl). `test/runtests.jl` calls
 `SciMLTesting.run_tests()`, which picks the group from the `GROUP` environment variable and
-discovers test files from folders. `test/test_groups.toml` is the single source of truth for
-the group list and for the CI matrix: `.github/workflows/Tests.yml` fans out one job per entry.
+discovers test files from folders. `test/test_groups.toml` declares the groups and drives the
+test matrix for pushes and pull requests. Groups that run on Julia prereleases only in the
+weekly job are listed in the `scheduled-pre` matrix in `.github/workflows/Tests.yml`.
 
 | Group  | Files run                                  | Environment            |
 |--------|--------------------------------------------|------------------------|
@@ -31,7 +32,7 @@ GROUP=QA julia --project=. -e 'using Pkg; Pkg.test()'
 
    ```toml
    [<Group>]
-   versions = ["lts", "1", "pre"]
+   versions = ["lts", "1"]
    ```
 
 3. Optional: if the group needs extra dependencies, add `test/<Group>/Project.toml`; it is
