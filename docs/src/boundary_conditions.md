@@ -262,18 +262,23 @@ Poisson problem and the pressure of a flow enclosed by Dirichlet velocity condit
 examples. With compatible data the solver returns an arbitrary constant; with incompatible data it
 returns `MaxIters`.
 
-`discretize` finds such a field from the assembled operators (a constant added to the field leaves
-every equation row that is not a Dirichlet row unchanged) and logs one warning naming it. A
-nonlinear term that reads only the gradient of the field does not fix the constant. The check does
+`discretize` looks for genuine shift invariance of the weak form: no state-dependent term may read
+the field's value (a constant added to the field then leaves every equation unchanged), and it logs
+one warning naming the field. A nonlinear term that reads only the gradient of the field does not
+fix the constant. A weak reaction means that the constant is not treated as free, even when
+quadrature or numerical cancellation hides that reaction in the assembled operator. The check does
 not look for other null vectors, such as the rigid-body modes of elasticity.
 
 `pin = [p => (0.0, 0.0)]` on [`FEMDiscretization`](@ref) fixes the constant: the dof of `p`
 nearest the point is prescribed to zero, which replaces its equation row. The pinned value is
 arbitrary, since a constant in a field with no other condition is free; shift the solution
-afterwards for another level. With compatible data the remaining rows determine the rest of the
-field. With incompatible data the dropped row absorbs the residual and a solution is returned,
-so check the data. Pinning a field whose constant is already fixed is an `ArgumentError`, and a
-time-dependent discretization rejects `pin`.
+afterwards for another level. The row is replaced only when the weak form establishes that it is
+redundant after prescribed and periodic constraints are condensed, as in the conservative pure
+Neumann problem and the continuity rows of an enclosed flow. In a coupled or nonconservative system
+where this redundancy cannot be established, `pin` raises an `ArgumentError`. With compatible data
+the remaining rows determine the rest of the field. With incompatible data the dropped row absorbs
+the residual and a solution is returned, so check the data. Pinning a field whose constant is
+already fixed is an `ArgumentError`, and a time-dependent discretization rejects `pin`.
 
 ## Validation
 

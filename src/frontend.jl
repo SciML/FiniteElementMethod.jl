@@ -419,7 +419,9 @@ end
 
 # Row redundancy is read after the same row condensation the solver applies. Prescribed and tied columns are left
 # out because their constraint rows eliminate them from the row-space calculation.
-function _redundant_rows(M, K, fields, prescribed, ties, wf, pvals)
+function _redundant_rows(M, K, fields, prescribed, ties, wf, pvals, pinfields)
+    redundant = falses(length(fields))
+    isempty(pinfields) && return redundant
     n = size(K, 1)
     Mcond, Kcond = copy(M), copy(K)
     apply_ties!(Mcond, Kcond, ties, prescribed)
@@ -429,14 +431,16 @@ function _redundant_rows(M, K, fields, prescribed, ties, wf, pvals)
     masters = [d for d in 1:n if !(d in mirrors)]
     independent = [c for (c, d) in enumerate(masters) if !(d in constrained)]
     condensed = isempty(ties) ? Kcond : Kcond * periodic_projection(n, ties)
-    return map(enumerate(fields)) do (f, (_, r))
+    for f in pinfields
+        r = fields[f][2]
         rows = [i for i in r if !(i in mirrors) && !(i in constrained)]
-        !isempty(rows) || return false
+        isempty(rows) && continue
         block = isempty(ties) ? Kcond[rows, independent] : condensed[rows, independent]
         signed, absolute = vec(sum(block; dims = 1)), vec(sum(abs, block; dims = 1))
-        all(j -> abs(signed[j]) <= 1.0e-10 * absolute[j], eachindex(signed)) || return false
-        return _nonlinear_rows_vanish(wf, f, pvals)
+        redundant[f] = all(j -> abs(signed[j]) <= 1.0e-10 * absolute[j], eachindex(signed)) &&
+            _nonlinear_rows_vanish(wf, f, pvals)
     end
+    return redundant
 end
 
 # The dof of each pinned field nearest its point, among the dofs that are neither prescribed nor tied to a master.
@@ -487,7 +491,8 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet; p
     fields = [name => field_range(space, name) for name in names]
     prescribed = prescribed_dofs(space)
     singular = value_free === nothing ? falses(length(names)) : _free_constants(fields, prescribed, value_free)
-    redundant = value_free === nothing ? falses(length(names)) : _redundant_rows(M, K, fields, prescribed, space.ties, wf, pvals)
+    redundant = value_free === nothing ? falses(length(names)) :
+        _redundant_rows(M, K, fields, prescribed, space.ties, wf, pvals, unique(first.(pins)))
     pinned = _pin_dofs(pins, names, space, coords, singular, redundant)
     prescribed = [prescribed; pinned]
     values0 = [values0; zeros(length(pinned))]

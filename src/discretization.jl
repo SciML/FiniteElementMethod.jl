@@ -48,11 +48,13 @@ gives a `PDENoTimeSolution`.
   - `pin`: dependent variable `=>` point, such as `[p => (0.0, 0.0)]`, for a steady problem in which a field is
     determined only up to an additive constant (a pure Neumann Poisson problem, the pressure of an enclosed
     flow). The free dof of that field nearest the point is prescribed to zero, which replaces its equation
-    row, so the solution takes the value zero there. For data that are compatible the other equations
-    determine the rest; with incompatible data the dropped equation absorbs the residual and the
-    problem still has a solution, so check the data. A field whose constant is already fixed (a Dirichlet condition, a Robin or
-    reaction term, a nonlinear term in its own value) raises an `ArgumentError`. Without a `pin`, `discretize` warns
-    for each field whose constant is free. A time-dependent discretization rejects `pin`.
+    row, so the solution takes the value zero there. The row is replaced only when the weak form establishes
+    that it is redundant after prescribed and periodic constraints are condensed; otherwise the pin raises an
+    `ArgumentError`. For data that are compatible the other equations determine the rest; with incompatible data
+    the dropped equation absorbs the residual and the problem still has a solution, so check the data. A field
+    whose constant is already fixed (a Dirichlet condition, a Robin or reaction term, a nonlinear term in its own
+    value) raises an `ArgumentError`. Without a `pin`, `discretize` warns for each field whose constant is free.
+    A time-dependent discretization rejects `pin`.
   - `algebraic_abstol`: the absolute tolerance the `DAEProblem` carries for its algebraic rows
     (those with `differential_vars` false: algebraic fields and Dirichlet rows), so that they
     are left out of the solver's error control. `:auto` sets `1e8` when the system has index
