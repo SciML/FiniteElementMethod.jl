@@ -686,8 +686,10 @@ function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
     end
     pts, pshape = _points(md, xs)
     ph = _located(A, pts, outside)
-    rows = [g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
-            _point_gradient(ph, md, f, g[2], U) for U in states]
+    rows = [
+        g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
+            _point_gradient(ph, md, f, g[2], U) for U in states
+    ]
     out = isempty(rows) ? Matrix{_values_eltype(A)}(undef, 0, length(pts)) : permutedims(reduce(hcat, rows))
     return _shaped(out, tshape, pshape, _time_last(md, f))
 end
