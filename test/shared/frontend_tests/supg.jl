@@ -8,7 +8,7 @@ using LinearAlgebra: norm, tr, ⋅
 include(joinpath(@__DIR__, "..", "frontend.jl"))
 
 using ModelingToolkit: t_nounits as t
-using Symbolics: Symbolics, expand_derivatives
+using Symbolics: Symbolics, @register_symbolic, expand_derivatives
 
 @variables x y u(..) w(..)
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
@@ -273,6 +273,55 @@ end
     prob = discretize(constant, FEMDiscretization(Ω, t; test_space = SUPG(τ)))
     sol = solve(prob, DFBDF())
     @test SciMLBase.successful_retcode(sol)
+end
+
+supg_velocity_lookup(z) = sqrt(z)
+@register_symbolic supg_velocity_lookup(z)
+
+@testset "SUPG keeps guarded velocity branches lazy" begin
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    U = u(t, x)
+    @parameters c k
+    function ops(β, space, ps)
+        eq = Dt(U) ~ k * Dx(Dx(U)) - β * Dx(U)
+        @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, x) ~ 0], [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [U], [k => EPS; ps])
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space))
+    end
+
+    @testset "spatial guard without velocity parameters" begin
+        b = ifelse(x >= 0, 0.5, Symbolics.term(supg_velocity_lookup, -1.0))
+        expected = ops(1, SUPG(0.05; b = [0.5]), [])
+        actual = ops(1, SUPG(0.05; b = [b]), [])
+        @test actual.M ≈ expected.M atol = 1.0e-14
+        @test actual.K ≈ expected.K atol = 1.0e-14
+    end
+
+    @testset "spatial guard with a velocity parameter" begin
+        b = ifelse(x >= 0, 0.5, sqrt(c))
+        expected = ops(1, SUPG(0.05; b = [0.5]), [])
+        actual = ops(1, SUPG(0.05; b = [b]), [c => -1.0])
+        @test actual.M ≈ expected.M atol = 1.0e-14
+        @test actual.K ≈ expected.K atol = 1.0e-14
+    end
+
+    @testset "parameter guard at c = $value" for (value, speed) in ((-1.0, 0.5), (4.0, 2.0))
+        b = ifelse(c > 0, sqrt(c), 0.5)
+        expected = ops(speed, SUPG(0.05), [])
+        for space in (SUPG(0.05; b = [b]), SUPG(0.05))
+            actual = ops(b, space, [c => value])
+            @test actual.M ≈ expected.M atol = 1.0e-14
+            @test actual.K ≈ expected.K atol = 1.0e-14
+        end
+    end
+
+    @testset "guard selects zero in a spatial velocity" begin
+        b = x * ifelse(c > 0, sqrt(c), 0.0)
+        expected = ops(0, Galerkin(), [])
+        actual = ops(b, SUPG((h, b) -> h / (2abs(b[1]))), [c => -1.0])
+        @test actual.M == expected.M
+        @test actual.K == expected.K
+    end
 end
 
 @testset "SUPG accepts a parameter named like a coordinate slot when τ and b do not use it" begin

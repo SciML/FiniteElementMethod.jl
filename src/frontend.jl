@@ -244,6 +244,32 @@ function test_weight(space::_SlottedSUPG, analysis, e, test)
     return test_weight(space.space, analysis, e, test)
 end
 
+function _fold_supg_velocity(ex, cache)
+    SU.iscall(ex) || return ex
+    return get!(cache, ex) do
+        args = SU.arguments(ex)
+        if SU.operation(ex) === ifelse
+            condition = SU.unwrap_const(_fold_supg_velocity(args[1], cache))
+            condition isa Bool || return ex
+            return _fold_supg_velocity(args[condition ? 2 : 3], cache)
+        end
+        foreach(arg -> _fold_supg_velocity(arg, cache), args)
+        # Fold only this call, reusing the results for its arguments.
+        return substitute(ex, cache; fold = Val(true), filterer = isequal(ex))
+    end
+end
+
+function _is_zero_supg_velocity(b, values)
+    iszero(Num(b)) && return true
+    ex = unwrap(Num(b))
+    any(in(keys(values)), Symbolics.get_variables(ex)) || return false
+    if has_ifelse(ex)
+        substituted = substitute(ex, values)
+        return iszero(Num(_fold_supg_velocity(substituted, IdDict{typeof(substituted), typeof(substituted)}())))
+    end
+    return iszero(Num(substitute(ex, values; fold = Val(true))))
+end
+
 # PDESystem parameters in τ and b are mapped onto the parameter slots, whose values the kernels receive at
 # assembly. On the slots a parameter and a coordinate named like each other's slot look alike, and the PDESystem
 # may use the name of a state or test slot, so τ and b are checked in the names of the PDESystem: an inferred `b`
@@ -270,7 +296,7 @@ function _lower_supg(space, an, ctx, sys)
         b === nothing && continue
         named_b = space.b === nothing ? map(bd -> substitute(bd, from_slots), b) : b
         invalid_slots = any(has_parameter_slot, named_b) || (!(space.τ isa Function) && has_parameter_slot(space.τ))
-        if !invalid_slots && !isempty(values) && all(bd -> iszero(Num(substitute(bd, values; fold = Val(true)))), named_b)
+        if !invalid_slots && !isempty(values) && all(bd -> _is_zero_supg_velocity(bd, values), named_b)
             zero_velocity[e] = true
             continue
         end
