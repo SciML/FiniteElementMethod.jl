@@ -173,3 +173,60 @@ end
     )
     @test_throws "no free dof at a node shared with another general essential condition" discretize(corner, FEMDiscretization(Ω, t))
 end
+
+@testset "splitting an inclined wall preserves its normal-dependent essential rows" begin
+    square = generate_grid(Triangle, (4, 3), Vec(0.0, 0.0), Vec(1.0, 1.0))
+    nodes = map(Ferrite.getnodes(square)) do node
+        a, b = Ferrite.get_node_coordinate(node)
+        Node(Vec(a, b + 0.1a))
+    end
+    grid = Grid(Ferrite.getcells(square), nodes)
+    Ferrite.addfacetset!(grid, "left", p -> p[1] == 0)
+    Ferrite.addfacetset!(grid, "right", p -> p[1] == 1)
+    Ferrite.addfacetset!(grid, "bottom", p -> abs(p[2] - 0.1p[1]) < 1.0e-12)
+    is_top(p) = abs(p[2] - 0.1p[1] - 1) < 1.0e-12
+    Ferrite.addfacetset!(grid, "top", is_top)
+    Ferrite.addfacetset!(grid, "top_left", p -> is_top(p) && p[1] <= 0.5)
+    Ferrite.addfacetset!(grid, "top_right", p -> is_top(p) && p[1] >= 0.5)
+    Ω = MeshDomain(grid)
+    left, right, bottom, top = sides(Ω)
+    top_left, top_right = boundarypiece.(Ω, (:top_left, :top_right))
+    domains = [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.1)]
+    eqs = [Dt(U) ~ laplacian(U)]
+    data = [u(t, Γ) ~ 1 for Γ in (left, right, bottom)]
+    push!(data, u(0, x, y) ~ 1)
+
+    @testset "normal component $component" for component in (1, 2)
+        condition(Γ) = PDEBase.normal(Γ)[component] * u(t, Γ)^2 ~ PDEBase.normal(Γ)[component]
+        @named whole = PDESystem(eqs, [data; condition(top)], domains, [t, x, y], [U], [])
+        @named split = PDESystem(eqs, [data; condition(top_left); condition(top_right)], domains, [t, x, y], [U], [])
+        disc = FEMDiscretization(Ω, t)
+        whole_prob = discretize(whole, disc)
+        split_prob = discretize(split, disc)
+        @test split_prob.differential_vars == whole_prob.differential_vars
+        @test count(split_prob.differential_vars) == 6
+        sol = solve(split_prob, DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+        @test maximum(abs, sol[U][end, :] .- 1) < 1.0e-7
+    end
+end
+
+@testset "time-dependent essential rows require a nonsingular initial root" begin
+    Ω = unit_square(2)
+    left, right, bottom, top = sides(Ω)
+    domains = [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.1)]
+    eqs = [Dt(U) ~ 1]
+    disc = FEMDiscretization(Ω, t)
+
+    data = [u(t, Γ) ~ t for Γ in (right, bottom, top)]
+    @named singular = PDESystem(
+        eqs, [data; u(t, left)^2 ~ t^2; u(0, x, y) ~ 0], domains, [t, x, y], [U], []
+    )
+    @test_throws "time-dependent essential condition has a singular initial root" discretize(singular, disc)
+
+    data = [u(t, Γ) ~ 1 + t for Γ in (right, bottom, top)]
+    @named regular = PDESystem(
+        eqs, [data; u(t, left)^2 ~ (1 + t)^2; u(0, x, y) ~ 1], domains, [t, x, y], [U], []
+    )
+    sol = solve(discretize(regular, disc), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test maximum(abs, sol[U][end, :] .- 1.1) < 1.0e-7
+end

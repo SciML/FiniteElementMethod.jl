@@ -7,7 +7,8 @@ struct CompiledEssential
     eq::Equation
     piece::Any
     fields::Vector{Int}
-    needs_normal::Bool
+    normal_components::Vector{Int}
+    time_dependent::Bool
     residual::Num
     B::Any
     dB::Vector{Any}
@@ -166,26 +167,30 @@ function _slot_essential(eq, piece, ctx, slots)
     _essential_rules!(rules, eq.rhs, piece, ctx, slots)
     B = Num(PDEBase.substitute_traces(eq.lhs, rules)) - Num(PDEBase.substitute_traces(eq.rhs, rules))
     PDEBase.assert_no_traces(B)
+    variables = Symbolics.get_variables(B)
     allowed = Set(unwrap.(vcat(slots.U, slots.X, [slots.T], slots.N, slots.P)))
-    leftover = unique(filter(s -> !(unwrap(s) in allowed), Symbolics.get_variables(B)))
+    leftover = unique(filter(s -> !(unwrap(s) in allowed), variables))
     isempty(leftover) || throw(
         ArgumentError("unresolved symbols $(Num.(leftover)) in essential condition $eq on $piece; declare them as parameters")
     )
     (_depends(B, slots.G) || _depends(B, slots.Ud)) && throw(
         ArgumentError("an essential condition cannot contain a derivative of a trace: $eq")
     )
-    return B
+    return B, variables
 end
 
 function _compile_general_essential(general, ctx, slots)
     compiled = CompiledEssential[]
     for (eq, piece, fields) in general
-        B = _slot_essential(eq, piece, ctx, slots)
+        B, variables = _slot_essential(eq, piece, ctx, slots)
+        depends_on(s) = any(isequal(unwrap(s)), variables)
+        normal_components = findall(depends_on, slots.N)
+        time_dependent = depends_on(slots.T)
         slotargs = (slots.U, slots.N, slots.X, slots.T, slots.P)
         push!(
             compiled,
             CompiledEssential(
-                eq, piece, fields, _condition_has_normal(eq) || _depends(B, slots.N), B,
+                eq, piece, fields, normal_components, time_dependent, B,
                 compile(assert_differentiated(B), slotargs),
                 Any[compile(checked_derivative(B, Uf), slotargs) for Uf in slots.U],
             ),
@@ -366,7 +371,7 @@ function build_essential_constraints(compiled, space, coords, u0, pvals, t0, pre
         set = String(c.piece.name)
         piece_dofs = [_piece_dofs(space.dh, names[f], space.grid, set) for f in 1:nfields]
         seeds = unique(vcat((piece_dofs[f] for f in c.fields)...))
-        normals = c.needs_normal ? _piece_nodal_normals(space.grid, set) : nothing
+        normals = isempty(c.normal_components) ? nothing : _piece_nodal_normals(space.grid, set)
         nodes = EssentialNode[]
         seen = Set{Any}()
         for seed in seeds
@@ -384,7 +389,7 @@ function build_essential_constraints(compiled, space, coords, u0, pvals, t0, pre
                 )
             end
             X = collect(Float64, Tuple(x))
-            N = c.needs_normal ? _node_normal(normals, x, tol) : zeros(dim)
+            N = normals === nothing ? zeros(dim) : _node_normal(normals, x, tol)
             shared = false
             redundant = false
             for f in c.fields
@@ -392,7 +397,9 @@ function build_essential_constraints(compiled, space, coords, u0, pvals, t0, pre
                 prior === nothing && continue
                 shared = true
                 residual, node = prior
-                if isequal(residual, c.residual) && isequal(node.N, N) && all(g -> node.dofs[g] == dofs[g], c.fields)
+                if isequal(residual, c.residual) &&
+                        all(g -> node.dofs[g] == dofs[g], c.fields) &&
+                        all(g -> isapprox(node.N[g], N[g]; atol = 32eps(Float64), rtol = 0), c.normal_components)
                     redundant = true
                     break
                 end
@@ -475,7 +482,15 @@ end
 function project_essential!(u, constraints, t)
     constraints === nothing && return u
     for cond in constraints.conditions, node in cond.nodes
-        _project_node!(u, cond.compiled, node, constraints.pvals, t)
+        c = cond.compiled
+        _project_node!(u, c, node, constraints.pvals, t)
+        if c.time_dependent
+            field = findfirst(==(node.slave), node.dofs)
+            derivative = _eval_essential(c.dB[field], node, u, constraints.pvals, t)
+            iszero(derivative) && throw(
+                ArgumentError(lazy"time-dependent essential condition has a singular initial root in $(c.eq) on $(c.piece) at $(Tuple(node.X))")
+            )
+        end
     end
     return u
 end
