@@ -37,7 +37,7 @@ Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
     @test isnan(sol(0.5, 2.0, 0.0; dv = 2x))
 
     left = first(sides)
-    for ex in (x, t, x + t)
+    for ex in (2x, 2t, x + t)
         @test_throws DomainError sol(-0.25, 0.3, 0.2; dv = ex)
         @test_throws DomainError sol([-0.25, 0.25], 0.3, 0.2; dv = ex)
         @test_throws DomainError sol([-0.25, 0.25], left; dv = ex)
