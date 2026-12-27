@@ -443,7 +443,8 @@ function _redundant_rows(M, K, fields, prescribed, ties, wf, pvals, pinfields)
         isempty(rows) && continue
         block = isempty(ties) ? Kcond[rows, independent] : condensed[rows, independent]
         signed, absolute = vec(sum(block; dims = 1)), vec(sum(abs, block; dims = 1))
-        redundant[f] = all(j -> abs(signed[j]) <= 1.0e-10 * absolute[j], eachindex(signed)) &&
+        scale = isempty(absolute) ? 0.0 : maximum(absolute)
+        redundant[f] = all(j -> abs(signed[j]) <= max(1.0e-10 * absolute[j], 1.0e-12 * scale), eachindex(signed)) &&
             _nonlinear_rows_vanish(wf, f, pvals)
     end
     return redundant
