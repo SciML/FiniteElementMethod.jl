@@ -246,12 +246,14 @@ end
     diffusion = EPS * Dx(Dx(U))
     @named constant = PDESystem([Dt(U) ~ diffusion - c * Dx(U)], bcs, dom, [t, x], [U], [c => 0.0])
     @named varying = PDESystem([Dt(U) ~ diffusion - c * x * Dx(U)], bcs, dom, [t, x], [U], [c => 0.0])
+    @named rounded = PDESystem([Dt(U) ~ diffusion - c * Dx(U)], bcs, dom, [t, x], [U], [c => big"1e-400"])
     τ(h, b) = h / (2sqrt(sum(abs2, b)))
     unused_τ(h, b) = error("τ is undefined at zero advection velocity")
     ops(sys, mesh, space) = FiniteElementMethod.operators(sys, FEMDiscretization(mesh, t; test_space = space))
     @testset "$name" for (name, sys, space) in (
             ("inferred", constant, SUPG(τ)), ("explicit", constant, SUPG(τ; b = [c])),
             ("optimal τ", constant, SUPG(optimal_τ)), ("coordinate dependence", varying, SUPG(unused_τ)),
+            ("rounds to zero at assembly precision", rounded, SUPG(τ)),
         )
         expected, actual = ops(sys, Ω, Galerkin()), ops(sys, Ω, space)
         @test actual.M == expected.M

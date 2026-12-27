@@ -255,10 +255,14 @@ function _lower_supg(space, an, ctx, sys)
     param_slots = filter(P -> !haskey(to_slots, unwrap(P)), an.slots.P)
     has_parameter_slot(ex) = _depends(unwrap(Num(ex)), param_slots)
     given = _given_parameters(sys)
-    values = Dict(
-        p => given[p] for (p, P) in zip(ctx.params, an.slots.P)
-            if isequal(to_slots[p], unwrap(P)) && get(given, p, nothing) isa Number
-    )
+    # Check zero at the same precision used by the assembly kernels.
+    values = Dict{keytype(given), Float64}()
+    for (p, P) in zip(ctx.params, an.slots.P)
+        value = _unwrap_arg(get(given, p, nothing))
+        if value isa Number && isreal(value) && isequal(to_slots[p], unwrap(P))
+            values[p] = Float64(value)
+        end
+    end
     zero_velocity = falses(length(an.flux))
     h = Symbolics.variable(gensym(:hK))
     for e in eachindex(an.flux)
