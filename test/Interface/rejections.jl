@@ -34,6 +34,14 @@ end
     )
 end
 
+@testset "general essential conditions preserve boundary validation" begin
+    @test_throws "fixes a non-spatial argument" lower([heat], [u(0, left)^2 ~ 1, ic])
+    @test_throws ArgumentError lower([heat], [u(t + 1, left)^2 ~ 1, ic])
+    @test_throws "impose both an essential and a natural condition" lower(
+        [heat], [u(t, left)^2 ~ 1, NormalDerivative(left)(u(t, left)) ~ 0, ic]
+    )
+end
+
 # PDE:    heat equations with a time-dependent coefficient, a state-dependent mass, third order in space or second
 #         order in time, with zero Dirichlet data
 # Shows:  an operator the Galerkin weak form cannot assemble is named in the error.

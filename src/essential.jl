@@ -8,6 +8,7 @@ struct CompiledEssential
     piece::Any
     fields::Vector{Int}
     needs_normal::Bool
+    residual::Num
     B::Any
     dB::Vector{Any}
 end
@@ -88,12 +89,38 @@ function _is_general_essential(eq, ctx)
     return !_linear_in_one_field(eq, ctx, only(fields))
 end
 
-function _split_general_essential(bcs, ctx)
-    general, rest = Tuple{Equation, Any}[], []
+function _split_general_essential(bcs, ctx, v)
+    general, rest = Tuple{Equation, PDEBase.BoundaryPiece, Vector{Int}}[], Equation[]
+    seen = Set{Tuple{PDEBase.BoundaryPiece, Int}}()
     for eq in bcs
-        _is_general_essential(eq, ctx) ? push!(general, (eq, only(_trace_pieces(eq.lhs - eq.rhs)))) : push!(rest, eq)
+        if !_is_general_essential(eq, ctx)
+            push!(rest, eq)
+            continue
+        end
+        PDEBase.classify_condition(v, eq)
+        piece = only(_trace_pieces(eq.lhs - eq.rhs))
+        fields = _trace_fields(eq, ctx)
+        for f in fields
+            (piece, f) in seen && throw(ArgumentError(lazy"general essential conditions on the same piece share a field: $(nameof(ctx.ops[f])) on $piece in $eq"))
+            push!(seen, (piece, f))
+        end
+        push!(general, (eq, piece, fields))
     end
     return general, rest
+end
+
+function _check_general_essential_conflicts(general, an, ctx)
+    for (eq, piece, fields) in general
+        for bc in an.natural
+            isequal(bc.piece, piece) && bc.eq in fields || continue
+            field = nameof(ctx.ops[bc.eq])
+            throw(ArgumentError(lazy"boundary conditions impose both an essential and a natural condition on field $field on $piece: $eq"))
+        end
+        if all(f -> any(bc -> isequal(bc.piece, piece) && bc.field == f, an.essential), fields)
+            throw(ArgumentError(lazy"the general essential condition $eq on $piece cannot be imposed because all its fields already have Dirichlet data on the same piece"))
+        end
+    end
+    return nothing
 end
 
 function _essential_rules!(rules, ex, piece, ctx, slots)
@@ -152,13 +179,13 @@ end
 
 function _compile_general_essential(general, ctx, slots)
     compiled = CompiledEssential[]
-    for (eq, piece) in general
+    for (eq, piece, fields) in general
         B = _slot_essential(eq, piece, ctx, slots)
         slotargs = (slots.U, slots.N, slots.X, slots.T, slots.P)
         push!(
             compiled,
             CompiledEssential(
-                eq, piece, _trace_fields(eq, ctx), _condition_has_normal(eq) || _depends(B, slots.N),
+                eq, piece, fields, _condition_has_normal(eq) || _depends(B, slots.N), B,
                 compile(assert_differentiated(B), slotargs),
                 Any[compile(checked_derivative(B, Uf), slotargs) for Uf in slots.U],
             ),
@@ -276,8 +303,7 @@ function _trial_state(u, compiled, dofs, unavailable)
     return trial
 end
 
-# A free involved dof with the largest `|∂B/∂U|`. Returns `0` when every involved dof is already
-# prescribed or a slave: a corner shared with a Dirichlet piece keeps the Dirichlet values.
+# A free involved dof with the largest `|∂B/∂U|`. Returns `0` when every involved dof is unavailable.
 function _pick_slave(compiled, dofs, X, N, u, pvals, t, unavailable, piece, names)
     node = EssentialNode(0, dofs, X, N)
     best, bestabs, free = _slave_score(compiled, node, u, pvals, t, unavailable)
@@ -331,6 +357,7 @@ function build_essential_constraints(compiled, space, coords, u0, pvals, t0, pre
     tol = _mesh_tol(coords)
     unavailable = Set{Int}(prescribed)
     foreach(((m, _),) -> push!(unavailable, m), ties)
+    imposed = Dict{Int, Tuple{Num, EssentialNode}}()
     conditions = EssentialCondition[]
     slaves = Int[]
     nfields = length(names)
@@ -358,11 +385,28 @@ function build_essential_constraints(compiled, space, coords, u0, pvals, t0, pre
             end
             X = collect(Float64, Tuple(x))
             N = c.needs_normal ? _node_normal(normals, x, tol) : zeros(dim)
+            shared = false
+            redundant = false
+            for f in c.fields
+                prior = get(imposed, dofs[f], nothing)
+                prior === nothing && continue
+                shared = true
+                residual, node = prior
+                if isequal(residual, c.residual) && isequal(node.N, N) && all(g -> node.dofs[g] == dofs[g], c.fields)
+                    redundant = true
+                    break
+                end
+            end
+            redundant && continue
             slave = _pick_slave(c, dofs, X, N, u0, pvals, t0, unavailable, c.piece, names)
-            slave == 0 && continue
+            if slave == 0
+                shared && throw(ArgumentError(lazy"the essential condition $(c.eq) on $(c.piece) has no free dof at a node shared with another general essential condition"))
+                continue
+            end
             push!(unavailable, slave)
             push!(slaves, slave)
             node = EssentialNode(slave, dofs, X, collect(Float64, N))
+            imposed[slave] = (c.residual, node)
             _project_node!(u0, c, node, pvals, t0)
             push!(nodes, node)
         end

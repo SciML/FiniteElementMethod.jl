@@ -145,3 +145,31 @@ end
     sol = solve(discretize(pdesys, FEMDiscretization(Ω)), NewtonRaphson(); abstol = 1.0e-10)
     @test l2_error(sol, u(x, y), (x_, y_) -> 1.0, sample_points(20), sample_points(20)) < 1.0e-7
 end
+
+@testset "overlapping essential conditions cannot silently lose a residual" begin
+    Ω = unit_square(2)
+    left, right, bottom, top = sides(Ω)
+    other_bcs = [
+        [u(t, Γ) ~ 1 for Γ in (right, top)]..., [v(t, Γ) ~ 2 for Γ in (right, bottom, top)]...,
+        u(0, x, y) ~ 1, v(0, x, y) ~ 2,
+    ]
+    eqs = [Dt(U) ~ laplacian(U), Dt(V) ~ laplacian(V)]
+    domains = [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.1)]
+    @named same_piece = PDESystem(
+        eqs, [u(t, left) + v(t, left) ~ 3; u(t, left)^2 ~ 1; u(t, bottom) ~ 1; other_bcs],
+        domains, [t, x, y], [U, V], []
+    )
+    @test_throws "general essential conditions on the same piece share a field" discretize(same_piece, FEMDiscretization(Ω, t))
+
+    @named prescribed = PDESystem(
+        eqs, [u(t, left)^2 ~ 1; u(t, left) ~ 2; u(t, bottom) ~ 1; other_bcs],
+        domains, [t, x, y], [U, V], []
+    )
+    @test_throws "all its fields already have Dirichlet data on the same piece" discretize(prescribed, FEMDiscretization(Ω, t))
+
+    @named corner = PDESystem(
+        eqs, [u(t, left)^2 ~ 1; u(t, bottom)^2 ~ 4; other_bcs],
+        domains, [t, x, y], [U, V], []
+    )
+    @test_throws "no free dof at a node shared with another general essential condition" discretize(corner, FEMDiscretization(Ω, t))
+end

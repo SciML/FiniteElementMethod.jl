@@ -119,13 +119,17 @@ n[1] * u(t, Γ) + n[2] * v(t, Γ) ~ 0
 
 `PDEBase.normal(Γ)` is the outward unit normal of the piece. These conditions need the default
 `dirichlet = :algebraic`. At a node whose involved dofs are already prescribed by another
-Dirichlet condition, the prescribed values stay. `test/Interface/essential.jl` runs the three
-forms above.
+piece's Dirichlet data, the prescribed values stay. A coupled condition may use Dirichlet
+data for some of its fields on the same piece. It needs at least one field without Dirichlet
+data there. Two general essential conditions on one piece cannot share a field, and an
+involved field cannot have an explicit Neumann or Robin condition on that piece.
+At a shared node, identical general residuals use one row. Distinct general residuals need
+separate free dofs. `test/Interface/essential.jl` runs the three forms above.
 
 With default solver settings these rows hold to about the solver tolerance; see "Exact
 Dirichlet rows" in [Getting started](@ref) for the setting that holds them to round-off.
 
-**Corners.** Where two pieces with Dirichlet conditions on the same field meet, the shared
+**Corners.** Where two pieces with standard Dirichlet conditions on the same field meet, the shared
 nodes take the condition listed last in the `PDESystem`'s boundary conditions, as in Ferrite's
 `ConstraintHandler`. Listing a Dirichlet condition on the same piece and field twice is an
 error.
