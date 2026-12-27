@@ -381,8 +381,15 @@ function _substitute_parameters(ex, slots, pvals)
     return substitute(ex, Dict{Any, Any}(unwrap(P) => v for (P, v) in zip(slots.P, pvals)))
 end
 
-# Adding a constant to field `f` changes only its value slot. Any remaining read of that slot in a state-dependent
-# weak term is a reaction (or a nonlinear dependence), so shift invariance is not proven.
+function _shift_dependent(ex, U)
+    _depends(ex, [U]) || return false
+    shift = Symbolics.variable(gensym(:shift))
+    moved = substitute(ex, Dict{Any, Any}(unwrap(U) => unwrap(U) + shift))
+    return !isequal(Symbolics.simplify(Symbolics.expand(moved - ex)), 0)
+end
+
+# Adding a constant to field `f` changes only its value slot. Any remaining change of a state-dependent weak term
+# under that shift is a reaction (or a nonlinear dependence), so shift invariance is not proven.
 function _value_free(wf, pvals)
     slots = wf.analysis.slots
     terms = [wf.volume; wf.facet]
@@ -391,7 +398,7 @@ function _value_free(wf, pvals)
         !any(terms) do term
             term.kind in (:bilinear, :nonlinear) || return false
             ex = _substitute_parameters(unwrap(term.integrand), slots, pvals)
-            return _depends(ex, [U])
+            return _shift_dependent(ex, U)
         end
     end
 end
