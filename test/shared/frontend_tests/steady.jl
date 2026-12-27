@@ -2,7 +2,7 @@
 # solve -> PDENoTimeSolution, checked against manufactured solutions.
 using Test
 using FiniteElementMethod: FiniteElementMethod, rectangle_grid, field_range
-using Ferrite: Ferrite, Triangle
+using Ferrite: Ferrite, Line, Triangle
 using NonlinearSolveFirstOrder: NewtonRaphson
 
 include(joinpath(@__DIR__, "..", "frontend.jl"))
@@ -190,13 +190,39 @@ end
             @named pdesys = PDESystem([laplacian(u(x, y)) ~ 4], bcs, [(x, y) ∈ Ω], [x, y], [u(x, y)], [])
             # A fixed constant is no singular problem: no warning without a pin, an error with one.
             @test_logs discretize(pdesys, FEMDiscretization(Ω; spaces = Dict(u => P2)))
-            @test_throws ArgumentError("cannot pin u: its constant is already fixed, by a Dirichlet condition on it, a term (Robin, reaction) in its equations that is not invariant under adding a constant, or a nonlinear term in its value") discretize(
+            @test_throws ArgumentError("cannot pin u: its constant is already fixed or its shift invariance cannot be proven, because of a Dirichlet condition on it, a weak reaction, or a nonlinear term in its value") discretize(
                 pdesys, FEMDiscretization(Ω; spaces = Dict(u => P2), pin = [u => (0.0, 0.0)])
             )
         end
         @test_throws ArgumentError discretize(neumann, FEMDiscretization(Ω; pin = [v => (0.0, 0.0)]))
         @test_throws ArgumentError FEMDiscretization(Ω; pin = [u => (0.0, 0.0, 0.0)])
         @test_throws ArgumentError FEMDiscretization(Ω, ModelingToolkit.t_nounits; pin = [u => (0.0, 0.0)])
+    end
+
+    @testset "a weak reaction is not shift invariant when quadrature hides it" begin
+        Ω1 = MeshDomain(rectangle_grid(Line, (4,)))
+        Γl, Γr = boundarypiece.(Ω1, (:x1_lo, :x1_hi))
+        reaction = prod(x - (i - 0.5) / 4 for i in 1:4) * u(x)
+        eq = Dx(Dx(u(x))) - reaction ~ 0
+        bcs = [NormalDerivative(Γl)(u(Γl)) ~ 0, NormalDerivative(Γr)(u(Γr)) ~ 0]
+        @named hidden_reaction = PDESystem([eq], bcs, [(x,) ∈ Ω1], [x], [u(x)], [])
+        disc = FEMDiscretization(Ω1; quadrature = 1, pin = [u => (0.0,)])
+        @test_throws ArgumentError discretize(hidden_reaction, disc)
+    end
+
+    @testset "a coupled equation is not redundant" begin
+        Ω2 = MeshDomain(rectangle_grid(Triangle, (3, 3)))
+        Γl, Γr, Γb, Γt = sides(Ω2)
+        U, V = u(x, y), v(x, y)
+        eqs = [laplacian(U) + V ~ 0, laplacian(V) - V ~ 0]
+        bcs = [
+            [NormalDerivative(Γ)(u(Γ)) ~ 0 for Γ in sides(Ω2)];
+            v(Γl) ~ 0,
+            [NormalDerivative(Γ)(v(Γ)) ~ 0 for Γ in (Γr, Γb, Γt)]
+        ]
+        @named coupled = PDESystem(eqs, bcs, [(x, y) ∈ Ω2], [x, y], [U, V], [])
+        disc = FEMDiscretization(Ω2; pin = [u => (0.0, 0.0)])
+        @test_throws ArgumentError discretize(coupled, disc)
     end
 
     @testset "nonlinear terms that read only the gradient keep the problem singular" begin

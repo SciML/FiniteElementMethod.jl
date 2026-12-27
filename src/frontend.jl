@@ -376,35 +376,90 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
     return F
 end
 
-# Whether adding a constant to each field leaves the equations of the unprescribed rows unchanged: the field has no
-# prescribed dof, its columns of `K` sum to zero in every such row, and no nonlinear term reads its value (`value_free`).
-# Then a steady problem is singular (a pure Neumann Poisson problem, the pressure of an enclosed flow).
-function _free_constants(K, fields, prescribed, value_free)
-    free = trues(size(K, 1))
-    free[prescribed] .= false
+function _substitute_parameters(ex, slots, pvals)
+    isempty(slots.P) && return ex
+    return substitute(ex, Dict{Any, Any}(unwrap(P) => v for (P, v) in zip(slots.P, pvals)))
+end
+
+# Adding a constant to field `f` changes only its value slot. Any remaining read of that slot in a state-dependent
+# weak term is a reaction (or a nonlinear dependence), so shift invariance is not proven.
+function _value_free(wf, pvals)
+    slots = wf.analysis.slots
+    terms = [wf.volume; wf.facet]
+    return map(1:(wf.analysis.nfields)) do f
+        U = slots.U[f]
+        !any(terms) do term
+            term.kind in (:bilinear, :nonlinear) || return false
+            ex = _substitute_parameters(unwrap(term.integrand), slots, pvals)
+            return _depends(ex, [U])
+        end
+    end
+end
+
+# Whether the field has no prescribed dof and no state-dependent weak term reads its value. Then adding a constant
+# to it leaves the continuous weak residual unchanged.
+function _free_constants(fields, prescribed, value_free)
     return map(enumerate(fields)) do (f, (_, r))
-        value_free[f] && !isempty(r) && !any(in(r), prescribed) || return false
-        block = K[:, r]
-        signed, absolute = vec(sum(block; dims = 2)), vec(sum(abs, block; dims = 2))
-        return all(i -> !free[i] || abs(signed[i]) <= 1.0e-10 * absolute[i], eachindex(free))
+        value_free[f] && !isempty(r) && !any(in(r), prescribed)
+    end
+end
+
+# Whether the nonlinear rows of equation `f` vanish under the constant test function. Together with a zero row sum
+# of the linear operator this makes every row of the equation redundant, so one can be replaced by a pin.
+function _nonlinear_rows_vanish(wf, f, pvals)
+    rules = Dict{Any, Any}(unwrap(wf.test.V) => 1)
+    foreach(w -> rules[unwrap(w)] = 0, wf.test.W)
+    slots = wf.analysis.slots
+    return all([wf.volume; wf.facet]) do term
+        (term.eq == f && term.kind === :nonlinear) || return true
+        ex = _substitute_parameters(unwrap(term.integrand), slots, pvals)
+        return isequal(Symbolics.expand(substitute(ex, rules)), 0)
+    end
+end
+
+# Row redundancy is read after the same row condensation the solver applies. Prescribed and tied columns are left
+# out because their constraint rows eliminate them from the row-space calculation.
+function _redundant_rows(M, K, fields, prescribed, ties, wf, pvals)
+    n = size(K, 1)
+    Mcond, Kcond = copy(M), copy(K)
+    apply_ties!(Mcond, Kcond, ties, prescribed)
+    replace_dirichlet_rows!(Mcond, Kcond, prescribed)
+    mirrors = Set(first.(ties))
+    constrained = Set(prescribed)
+    masters = [d for d in 1:n if !(d in mirrors)]
+    independent = [c for (c, d) in enumerate(masters) if !(d in constrained)]
+    condensed = isempty(ties) ? Kcond : Kcond * periodic_projection(n, ties)
+    return map(enumerate(fields)) do (f, (_, r))
+        rows = [i for i in r if !(i in mirrors) && !(i in constrained)]
+        !isempty(rows) || return false
+        block = isempty(ties) ? Kcond[rows, independent] : condensed[rows, independent]
+        signed, absolute = vec(sum(block; dims = 1)), vec(sum(abs, block; dims = 1))
+        all(j -> abs(signed[j]) <= 1.0e-10 * absolute[j], eachindex(signed)) || return false
+        return _nonlinear_rows_vanish(wf, f, pvals)
     end
 end
 
 # The dof of each pinned field nearest its point, among the dofs that are neither prescribed nor tied to a master.
-function _pin_dofs(pins, names, space, coords, singular)
+function _pin_dofs(pins, names, space, coords, singular, redundant)
     taken = falses(Ferrite.ndofs(space.dh))
     taken[prescribed_dofs(space)] .= true
     taken[first.(space.ties)] .= true
     return Int[
-        _nearest_free_dof(f, x0, singular, names, space, coords, taken) for (f, x0) in pins
+        _nearest_free_dof(f, x0, singular, redundant, names, space, coords, taken) for (f, x0) in pins
     ]
 end
 
-function _nearest_free_dof(f, x0, singular, names, space, coords, taken)
+function _nearest_free_dof(f, x0, singular, redundant, names, space, coords, taken)
     singular[f] || throw(
         ArgumentError(
-            "cannot pin $(names[f]): its constant is already fixed, by a Dirichlet condition on it, a term " *
-                "(Robin, reaction) in its equations that is not invariant under adding a constant, or a nonlinear term in its value"
+            "cannot pin $(names[f]): its constant is already fixed or its shift invariance cannot be proven, " *
+                "because of a Dirichlet condition on it, a weak reaction, or a nonlinear term in its value"
+        )
+    )
+    redundant[f] || throw(
+        ArgumentError(
+            "cannot pin $(names[f]): replacing one of its equation rows is unsupported; " *
+                "row redundancy could not be established from the weak form"
         )
     )
     candidates = [d for d in field_range(space, names[f]) if !taken[d]]
@@ -431,8 +486,9 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet; p
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
     fields = [name => field_range(space, name) for name in names]
     prescribed = prescribed_dofs(space)
-    singular = value_free === nothing ? falses(length(names)) : _free_constants(K, fields, prescribed, value_free)
-    pinned = _pin_dofs(pins, names, space, coords, singular)
+    singular = value_free === nothing ? falses(length(names)) : _free_constants(fields, prescribed, value_free)
+    redundant = value_free === nothing ? falses(length(names)) : _redundant_rows(M, K, fields, prescribed, space.ties, wf, pvals)
+    pinned = _pin_dofs(pins, names, space, coords, singular, redundant)
     prescribed = [prescribed; pinned]
     values0 = [values0; zeros(length(pinned))]
     ops = FEMOperators(
@@ -558,7 +614,7 @@ function _lower(pdesys, disc::FEMDiscretization)
         ArgumentError("pin names $(join(nameof.(unknown_pins), ", ")), which is not a dependent variable of the system; they are $(join(nameof.(ctx.ops), ", "))")
     )
     pins = [(f, disc.pin[op]) for (f, op) in enumerate(ctx.ops) if haskey(disc.pin, op)]
-    value_free = !steady ? nothing : [!any(t -> t.kind === :nonlinear && _depends(unwrap(t.integrand), [an.slots.U[f]]), [wf.volume; wf.facet]) for f in 1:an.nfields]
+    value_free = !steady ? nothing : _value_free(wf, pvals)
     ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing; pins, value_free)
     steady && _warn_free_constants(names, raw)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
