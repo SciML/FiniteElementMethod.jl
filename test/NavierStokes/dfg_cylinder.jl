@@ -49,13 +49,16 @@ include(joinpath(@__DIR__, "..", "..", "examples", "dfg_cylinder", "reference.jl
         # The relative linear residual should be near Float64 rounding error.
         @test norm(W * refined.u - b) <= 100eps(Float64) * norm(b)
 
-        cache = LinearSolve.init(linear_prob; alias = LinearAliasSpecifier(alias_A = true))
+        # Start with a compact pattern so the solver can alias the input matrix.
+        dropzeros!(W)
+        cache = LinearSolve.init(LinearProblem(W, b); alias = LinearAliasSpecifier(alias_A = true))
         @test LinearSolve.solve!(cache).u ≈ x
 
         stored_entries = nnz(W)
-        dropzeros!(W)
-        @test nnz(W) < stored_entries
+        W[end, 1] = eps(Float64)
+        @test nnz(W) == stored_entries + 1
         cache.A = W
+        cache.b = W * x
         @test LinearSolve.solve!(cache).u ≈ x
     end
 
