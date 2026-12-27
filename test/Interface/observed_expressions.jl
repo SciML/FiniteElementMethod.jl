@@ -35,4 +35,16 @@ Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
     xs, ys = range(0, 1, length = 5), range(0, 1, length = 4)
     @test sol(T, xs, ys; dv = t * U) ≈ [T[n] * (a^2 + b^2 + 8T[n]) for n in eachindex(T), a in xs, b in ys] atol = 1.0e-6
     @test isnan(sol(0.5, 2.0, 0.0; dv = 2x))
+
+    left = first(sides)
+    for ex in (x, t, x + t)
+        @test_throws DomainError sol(-0.25, 0.3, 0.2; dv = ex)
+        @test_throws DomainError sol([-0.25, 0.25], 0.3, 0.2; dv = ex)
+        @test_throws DomainError sol([-0.25, 0.25], left; dv = ex)
+    end
+    @test_throws DomainError sol(-0.25, left; dv = x + t)
+    @test sol(0.5, 0.3, 0.2; dv = x + t) ≈ 0.8
+    @test sol([0.25, 0.5], 0.3, 0.2; dv = x + t) ≈ [0.55, 0.8]
+    valid_trace = sol(0.5, left; dv = x + t)
+    @test valid_trace ≈ fill(0.5, length(valid_trace))
 end

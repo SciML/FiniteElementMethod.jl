@@ -545,32 +545,69 @@ end
 
 Base.getindex(A::FEMSolution, sym::Num, args...) = A[sym][args...]
 
-_values_eltype(A::FEMTimeSolution) = eltype(A.original_sol.u[1])
+_values_eltype(A::FEMTimeSolution) = eltype(eltype(A.original_sol.u))
 _values_eltype(A::FEMSteadySolution) = eltype(A.original_sol.u)
+
+_dofs_at(A::FEMTimeSolution, t::Real) = _full(A.disc_data, A.original_sol(t))
 
 # In-place interpolation into `buf`, then the full dof vector. Reusing `buf` keeps a call at many
 # times from allocating one solver state per time.
 function _dofs_at!(buf, A::FEMTimeSolution, t::Real)
-    lo, hi = minmax(A.t[1], A.t[end])
-    lo <= t <= hi || throw(DomainError(t, "outside the saved time span $(A.t[1]) .. $(A.t[end])"))
     A.original_sol(buf, t)
     return _full(A.disc_data, buf)
 end
 
-# Interpolated states at `ts`, produced one at a time from a reused buffer, so `sol(ts, ...)` does
-# not keep `length(ts)` full dof vectors. `_full` may still copy for ties or elimination; that
-# copy is discarded after the time is evaluated.
+function _time_eltype(ts)
+    isempty(ts) && return Union{}
+    T = eltype(ts)
+    isconcretetype(T) && return T
+    return mapreduce(typeof, promote_type, ts)
+end
+
+function _supports_mutating_interpolation(sol, buf, t)
+    hasmethod(sol, Tuple{typeof(buf), typeof(t)}) || return false
+    hasproperty(sol, :interp) || return true
+    p = hasproperty(sol, :prob) && hasproperty(sol.prob, :p) ? sol.prob.p : nothing
+    return hasmethod(sol.interp, Tuple{typeof(buf), typeof(t), Nothing, DataType, typeof(p), Symbol})
+end
+function _supports_mutating_interpolation(sol, buf, ts::AbstractVector)
+    T = eltype(ts)
+    isconcretetype(T) && return _supports_mutating_interpolation(sol, buf, ts[1])
+    return all(t -> _supports_mutating_interpolation(sol, buf, t), ts)
+end
+
+# Interpolated states at `ts`, produced one at a time, so `sol(ts, ...)` does not keep
+# `length(ts)` full dof vectors. Consumers must finish reading each vector before advancing:
+# when interpolation can write into `buf`, the next state overwrites it. `_full` may still copy
+# for ties or elimination; that copy is discarded after the time is evaluated.
 struct _QueryStates{S, T, B}
     sol::S
     ts::T
     buf::B
 end
-_query_states(A::FEMTimeSolution, ts) = _QueryStates(A, ts, similar(A.original_sol.u[1]))
+function _query_states(A::FEMTimeSolution, ts)
+    isempty(ts) && return _QueryStates(A, ts, nothing)
+    T = promote_type(_values_eltype(A), _time_eltype(ts), _time_eltype(A.original_sol.t))
+    if isconcretetype(T)
+        buf = similar(A.original_sol.u[1], T)
+        _supports_mutating_interpolation(A.original_sol, buf, ts) && return _QueryStates(A, ts, buf)
+    end
+    return _QueryStates(A, ts, nothing)
+end
 Base.length(s::_QueryStates) = length(s.ts)
-Base.eltype(s::_QueryStates) = typeof(s.buf)
+_state_at(buf::AbstractVector, A, t) = _dofs_at!(buf, A, t)
+_state_at(::Nothing, A, t) = _dofs_at(A, t)
 function Base.iterate(s::_QueryStates, i = 1)
     i > length(s.ts) && return nothing
-    return _dofs_at!(s.buf, s.sol, s.ts[i]), i + 1
+    return _state_at(s.buf, s.sol, s.ts[i]), i + 1
+end
+
+function _check_time_span(A::FEMTimeSolution, ts)
+    isempty(ts) && return nothing
+    lo, hi = minmax(A.t[1], A.t[end])
+    i = findfirst(t -> !(lo <= t <= hi), ts)
+    i === nothing || throw(DomainError(ts[i], "outside the saved time span $(A.t[1]) .. $(A.t[end])"))
+    return nothing
 end
 
 _axis(a) = a isa AbstractVector ? collect(a) : [a]
@@ -649,11 +686,9 @@ function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
     end
     pts, pshape = _points(md, xs)
     ph = _located(A, pts, outside)
-    out = Matrix{_values_eltype(A)}(undef, length(states), length(pts))
-    for (k, U) in enumerate(states)
-        out[k, :] .= g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
-            _point_gradient(ph, md, f, g[2], U)
-    end
+    rows = [g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
+            _point_gradient(ph, md, f, g[2], U) for U in states]
+    out = isempty(rows) ? Matrix{_values_eltype(A)}(undef, 0, length(pts)) : permutedims(reduce(hcat, rows))
     return _shaped(out, tshape, pshape, _time_last(md, f))
 end
 
@@ -685,7 +720,8 @@ function (A::FEMTimeSolution)(args::Vararg{_CallArg}; dv = nothing, outside::Sym
     )
     xs = last_ ? Base.front(args) : Base.tail(args)
     ts = _axis(t)
-    states = _query_states(A, ts)
+    _check_time_span(A, ts)
+    states = t isa AbstractVector ? _query_states(A, ts) : [_dofs_at(A, only(ts))]
     tshape = t isa AbstractVector ? (length(t),) : ()
     f === nothing && return _evaluate_observed(A, ts, states, tshape, xs, compiled, last_, outside)
     return _evaluate(A, states, tshape, xs, f, g, outside)

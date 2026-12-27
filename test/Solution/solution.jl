@@ -1,4 +1,4 @@
-using FiniteElementMethod, Ferrite, SciMLBase, Symbolics, Test
+using FiniteElementMethod, Ferrite, SciMLBase, Symbolics, Test, ForwardDiff
 using OrdinaryDiffEqBDF: DFBDF
 using ModelingToolkit: PDESystem, @named, t_nounits
 using FiniteElementMethod: FEMMetadata, piece_nodes, normal_flux, write_vtk
@@ -61,6 +61,33 @@ end
 _stack_rows(rows) = permutedims(reduce(hcat, rows))
 
 inside(grid, px, py) = PointEvalHandler(grid, [Vec(px, py)]; warn = false).cells[1] !== nothing
+
+struct AllocatingOnlyLinear{T, U} <: SciMLBase.AbstractDiffEqInterpolation
+    inner::SciMLBase.LinearInterpolation{T, U}
+end
+(interp::AllocatingOnlyLinear)(tvals, idxs, deriv, p, continuity::Symbol = :left) =
+    interp.inner(tvals, idxs, deriv, p, continuity)
+
+# Two saved states of (1 + 2t) (x + 2y), linearly interpolated in time.
+function affine_series(T = Float64; interpolator = nothing)
+    grid = with_inlet(square_grid(2))
+    dh = DofHandler(grid)
+    add!(dh, :u, P1)
+    close!(dh)
+    G = zeros(T, ndofs(dh))
+    apply_analytical!(G, dh, :u, p -> p[1] + 2p[2])
+    prob, syms = constant_problem(dh, (; u = P1), G, (0.0, 1.0))
+    ts = [0.0, 1.0]
+    states = [copy(G), T.(3G)]
+    raw = if interpolator === nothing
+        SciMLBase.build_solution(prob, DFBDF(), ts, states; retcode = SciMLBase.ReturnCode.Success)
+    else
+        SciMLBase.build_solution(
+            prob, DFBDF(), ts, states; interp = interpolator(ts, states), retcode = SciMLBase.ReturnCode.Success
+        )
+    end
+    return SciMLBase.wrap_sol(raw), syms
+end
 
 @testset "Unit square, P1" begin
     grid = with_inlet(square_grid(8))
@@ -692,6 +719,94 @@ end
             end
         end
     end
+end
+
+@testset "Interpolated queries preserve the time scalar type" begin
+    sol, syms = affine_series()
+    (; t, x, y, u, Γ) = syms
+    U = u(t, x, y)
+    Dx = Differential(x)
+
+    @test ForwardDiff.derivative(τ -> sol(τ, 0.2, 0.3; dv = U), 0.25) ≈ 1.6
+    @test ForwardDiff.derivative(τ -> maximum(sol(τ, Γ; dv = U)), 0.25) ≈ 4.0
+    @test ForwardDiff.derivative(τ -> sol(τ, 0.2, 0.3; dv = Dx(U)), 0.25) ≈ 2.0
+    @test ForwardDiff.derivative(τ -> sol(τ, 0.2, 0.3; dv = 2U), 0.25) ≈ 3.2
+    @test ForwardDiff.derivative(τ -> sum(sol([τ], 0.2, 0.3; dv = U)), 0.25) ≈ 1.6
+    @test ForwardDiff.derivative(τ -> maximum(sol([τ], Γ; dv = U)), 0.25) ≈ 4.0
+    @test ForwardDiff.derivative(τ -> sum(sol([τ], 0.2, 0.3; dv = 2U)), 0.25) ≈ 3.2
+
+    @test sol(big"0.25", 0.2, 0.3; dv = U) isa BigFloat
+    @test sol(big"0.25", 0.2, 0.3; dv = U) ≈ 1.2
+    big_point = sol([big"0.25", big"0.5"], 0.2, 0.3; dv = U)
+    @test eltype(big_point) == BigFloat
+    @test big_point ≈ [1.2, 1.6]
+    @test eltype(sol([big"0.25"], Γ; dv = U)) == BigFloat
+    @test eltype(sol([big"0.25"], 0.2, 0.3; dv = 2U)) == BigFloat
+
+    sol32, syms32 = affine_series(Float32)
+    U32 = syms32.u(syms32.t, syms32.x, syms32.y)
+    mixed = sol32([0.0, 0.5, 1.0], 0.2, 0.3; dv = U32)
+    @test eltype(mixed) == Float64
+    @test mixed ≈ [0.8, 1.6, 2.4]
+    mixed_times = sol32(Real[0.0, 0.5f0, 1.0], 0.2, 0.3; dv = U32)
+    @test eltype(mixed_times) == Float64
+    @test mixed_times ≈ [0.8, 1.6, 2.4]
+    @test eltype(sol32([0.0, 0.5, 1.0], syms32.Γ; dv = U32)) == Float64
+    @test eltype(sol32([0.0, 0.5, 1.0], 0.2, 0.3; dv = 2U32)) == Float64
+end
+
+@testset "Dense and saveat solver interpolation preserve the time scalar type" begin
+    grid = with_inlet(square_grid(3))
+    prob, syms = heat_problem(grid, (; u = P1); tend = 0.4)
+    (; t, x, y, u, Γ) = syms
+    U = u(t, x, y)
+    h = 1.0e-5
+    for sol in (solve(prob, DFBDF(); saveat = 0.1), solve(prob, DFBDF()))
+        τ = 0.25
+        reference = (sol(τ + h, 0.2, 0.3; dv = U) - sol(τ - h, 0.2, 0.3; dv = U)) / 2h
+        @test ForwardDiff.derivative(s -> sum(sol([s], 0.2, 0.3; dv = U)), τ) ≈ reference rtol = 1.0e-5 atol = 1.0e-8
+        @test ForwardDiff.derivative(s -> maximum(sol([s], Γ; dv = U)), τ) isa Float64
+        @test ForwardDiff.derivative(s -> sum(sol([s], 0.2, 0.3; dv = 2U)), τ) ≈ 2reference rtol = 1.0e-5 atol = 1.0e-8
+
+        τb = big"0.25"
+        point = sol([τb], 0.2, 0.3; dv = U)
+        @test eltype(point) == BigFloat
+        @test point[1] ≈ sol(τb, 0.2, 0.3; dv = U)
+        trace = sol([τb], Γ; dv = U)
+        @test eltype(trace) == BigFloat
+        @test vec(trace) ≈ sol(τb, Γ; dv = U)
+        observed = sol([τb], 0.2, 0.3; dv = 2U)
+        @test eltype(observed) == BigFloat
+        @test observed[1] ≈ 2sol(τb, 0.2, 0.3; dv = U)
+    end
+end
+
+@testset "Allocating-only interpolation remains supported" begin
+    interpolator(ts, states) = AllocatingOnlyLinear(SciMLBase.LinearInterpolation(ts, states))
+    sol, syms = affine_series(; interpolator)
+    (; t, x, y, u, Γ) = syms
+    U = u(t, x, y)
+    @test sol(0.25, 0.2, 0.3; dv = U) ≈ 1.2
+    @test sol([0.25, 0.5], 0.2, 0.3; dv = U) ≈ [1.2, 1.6]
+    @test sol([0.25, 0.5], Γ; dv = U) ≈ [0.0 1.5 3.0; 0.0 2.0 4.0]
+    @test sol([big"0.25"], 0.2, 0.3; dv = U) isa Vector{BigFloat}
+end
+
+@testset "Empty time queries accept empty saved states" begin
+    grid = with_inlet(square_grid(2))
+    dh = DofHandler(grid)
+    add!(dh, :u, P1)
+    close!(dh)
+    G = zeros(ndofs(dh))
+    prob, syms = constant_problem(dh, (; u = P1), G, (0.0, 1.0))
+    raw = SciMLBase.build_solution(
+        prob, DFBDF(), Float64[], Vector{Float64}[]; retcode = SciMLBase.ReturnCode.Success
+    )
+    sol = SciMLBase.wrap_sol(raw)
+    U = syms.u(syms.t, syms.x, syms.y)
+    @test sol(Float64[], 0.2, 0.3; dv = U) == Float64[]
+    @test size(sol(Float64[], syms.Γ; dv = U)) == (0, length(piece_nodes(sol, syms.Γ)))
+    @test eltype(sol(Float64[], syms.Γ; dv = U)) == Float64
 end
 
 @testset "Point evaluation at many times does not keep every interpolated state" begin
