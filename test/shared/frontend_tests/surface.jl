@@ -22,12 +22,18 @@ function sphere_patch(n)
     return Ferrite.Grid(flat.cells, nodes; facetsets = flat.facetsets)
 end
 
-function sphere_error(n)
+function sphere_problem(n, right_condition = Γ -> u(Γ) ~ z)
     Ω = MeshDomain(sphere_patch(n))
-    sides = boundarypiece.(Ω, (:left, :right, :bottom, :top))
+    left, right, bottom, top = boundarypiece.(Ω, (:left, :right, :bottom, :top))
     eq = Dx(Dx(u(x, y, z))) + Dy(Dy(u(x, y, z))) + Dz(Dz(u(x, y, z))) ~ -2z
-    @named pdesys = PDESystem([eq], [u(Γ) ~ z for Γ in sides], [(x, y, z) ∈ Ω], [x, y, z], [u(x, y, z)], [])
-    sol = solve(discretize(pdesys, FEMDiscretization(Ω)), NewtonRaphson(); abstol = 1.0e-12)
+    bcs = [u(left) ~ z, right_condition(right), u(bottom) ~ z, u(top) ~ z]
+    @named pdesys = PDESystem([eq], bcs, [(x, y, z) ∈ Ω], [x, y, z], [u(x, y, z)], [])
+    return pdesys, FEMDiscretization(Ω; boundary_check = :error), right
+end
+
+function sphere_error(n)
+    pdesys, disc, _ = sphere_problem(n)
+    sol = solve(discretize(pdesys, disc), NewtonRaphson(); abstol = 1.0e-12)
     @test SciMLBase.successful_retcode(sol)
     return maximum(abs, sol[u(x, y, z)] .- sol[z])
 end
@@ -44,5 +50,23 @@ end
         # Every facet, interior ones included.
         Ferrite.addfacetset!(grid, "inner", fi -> true; all = false)
         @test_throws ArgumentError check_facetsets(grid, [:inner])
+    end
+
+    @testset "boundary facet integrals are unsupported" begin
+        err = ArgumentError("Neumann or Robin conditions requiring facet integration are not supported on surface meshes embedded in 3D")
+        pdesys, disc, _ = sphere_problem(2, Γ -> NormalDerivative(Γ)(u(Γ)) ~ 1)
+        @test_throws err discretize(pdesys, disc)
+        pdesys, disc, _ = sphere_problem(2, Γ -> NormalDerivative(Γ)(u(Γ)) + u(Γ) ~ 1)
+        @test_throws err FiniteElementMethod.operators(pdesys, disc)
+
+        pdesys, disc, _ = sphere_problem(2, Γ -> NormalDerivative(Γ)(u(Γ)) ~ 0)
+        sol = solve(discretize(pdesys, disc), NewtonRaphson(); abstol = 1.0e-12)
+        @test SciMLBase.successful_retcode(sol)
+    end
+
+    @testset "normal_flux is unsupported" begin
+        pdesys, disc, right = sphere_problem(2)
+        sol = solve(discretize(pdesys, disc), NewtonRaphson(); abstol = 1.0e-12)
+        @test_throws ArgumentError("normal_flux is not supported on surface meshes embedded in 3D") normal_flux(sol, u(x, y, z), right)
     end
 end

@@ -385,6 +385,7 @@ Facet-mean outward normal derivative `∇u·n` of the field `dv` on every facet 
 piece `Γ`, `nt × nfacets` (`nfacets × nt` for a time-last `u(x, y, t)`, a vector for a steady
 solution). Facets are ordered by
 `(cell, local facet)`. This is a post-processed flux, not the imposed boundary datum.
+Surface meshes embedded in 3D are unsupported.
 """
 function normal_flux(A::FEMSolution, dv, Γ)
     md = A.disc_data
@@ -392,6 +393,8 @@ function normal_flux(A::FEMSolution, dv, Γ)
     _reject_fixed(md, s)
     f = _fieldinfo(md, s)
     (f === nothing || !_is_canonical(f, s)) && throw(ArgumentError("$dv is not a dependent variable of this solution; they are $(A.dvs)"))
+    _is_embedded_surface(_grid(md)) &&
+        throw(ArgumentError("normal_flux is not supported on surface meshes embedded in 3D"))
     return _stack(A, f, [_facet_normal_flux(md, f, Γ, U) for U in _states(A)])
 end
 

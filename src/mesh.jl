@@ -2,6 +2,9 @@
 
 _meshdim(::Ferrite.Grid{dim}) where {dim} = dim
 
+_is_embedded_surface(grid::Ferrite.Grid) =
+    _meshdim(grid) == 3 && Ferrite.getrefdim(Ferrite.getcelltype(grid)) == 2
+
 _scalar_geometry(grid::Ferrite.Grid) = Ferrite.geometric_interpolation(Ferrite.getcelltype(grid))
 
 # The geometric interpolation of the cells for the FE values, with as many components as the mesh has coordinates:
