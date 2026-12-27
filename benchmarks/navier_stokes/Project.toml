@@ -25,4 +25,5 @@ FiniteElementMethod = {path = "../.."}
 PDEBase = {rev = "forge/mesh-axis-order", url = "https://github.com/xtalax-droid/PDEBase.jl"}
 
 [compat]
+LinearSolve = "5.21"
 julia = "1.11"

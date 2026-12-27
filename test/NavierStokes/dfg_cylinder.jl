@@ -1,6 +1,10 @@
 # The DFG 2D-1 cylinder example (spec §11.5): the PDESystem path against the benchmark's acceptance intervals
 # and against the hand-written Ferrite solver on the same mesh.
 using FiniteElementMethod, Test
+using LinearAlgebra: norm
+using Random: Xoshiro, randn
+using LinearSolve: LinearSolve, LinearAliasSpecifier, LinearProblem
+using SparseArrays: dropzeros!, nnz
 include(joinpath(@__DIR__, "..", "..", "examples", "dfg_cylinder", "dfg_cylinder.jl"))
 include(joinpath(@__DIR__, "..", "..", "examples", "dfg_cylinder", "reference.jl"))
 
@@ -32,6 +36,27 @@ include(joinpath(@__DIR__, "..", "..", "examples", "dfg_cylinder", "reference.jl
     for k in (:cD, :cL, :Δp)
         lo, hi = DFG_2D1_BANDS[k]
         @test lo <= c[k] <= hi
+    end
+
+    @testset "Sparse solves on the cylinder Newton matrix" begin
+        prob = r.prob
+        W = copy(prob.f.jac_prototype)
+        prob.f.jac(W, prob.du0, prob.u0, prob.p, 1.0, first(prob.tspan))
+        x = randn(Xoshiro(149), length(prob.u0))
+        b = W * x
+        linear_prob = LinearProblem(W, b)
+        refined = LinearSolve.solve(linear_prob, DFG_LINSOLVE)
+        # The relative linear residual should be near Float64 rounding error.
+        @test norm(W * refined.u - b) <= 100eps(Float64) * norm(b)
+
+        cache = LinearSolve.init(linear_prob; alias = LinearAliasSpecifier(alias_A = true))
+        @test LinearSolve.solve!(cache).u ≈ x
+
+        stored_entries = nnz(W)
+        dropzeros!(W)
+        @test nnz(W) < stored_entries
+        cache.A = W
+        @test LinearSolve.solve!(cache).u ≈ x
     end
 
     # The hand-written steady solution on the same mesh: same dof numbering after FieldWise renumbering.
