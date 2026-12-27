@@ -403,8 +403,7 @@ function _value_free(wf, pvals)
     end
 end
 
-# Whether the field has no prescribed dof and no state-dependent weak term reads its value. Then adding a constant
-# to it leaves the continuous weak residual unchanged.
+# Whether the field has no prescribed dof and its weak form is unchanged by a shift of its value.
 function _free_constants(fields, prescribed, value_free)
     return map(enumerate(fields)) do (f, (_, r))
         value_free[f] && !isempty(r) && !any(in(r), prescribed)
@@ -424,8 +423,8 @@ function _nonlinear_rows_vanish(wf, f, pvals)
     end
 end
 
-# Row redundancy is read after the same row condensation the solver applies. Prescribed and tied columns are left
-# out because their constraint rows eliminate them from the row-space calculation.
+# Row redundancy is read after the same row condensation the solver applies. Prescribed columns are left out
+# because their constraint rows eliminate them; tied columns are contracted by the periodic projection.
 function _redundant_rows(M, K, fields, prescribed, ties, wf, pvals, pinfields)
     redundant = falses(length(fields))
     isempty(pinfields) && return redundant

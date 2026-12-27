@@ -207,7 +207,7 @@ end
         bcs = [NormalDerivative(Γl)(u(Γl)) ~ 0, NormalDerivative(Γr)(u(Γr)) ~ 0]
         @named hidden_reaction = PDESystem([eq], bcs, [(x,) ∈ Ω1], [x], [u(x)], [])
         disc = FEMDiscretization(Ω1; quadrature = 1, pin = [u => (0.0,)])
-        @test_throws ArgumentError discretize(hidden_reaction, disc)
+        @test_throws ArgumentError("cannot pin u: its constant is already fixed or its shift invariance cannot be proven, because of a Dirichlet condition on it, a weak reaction, or a nonlinear term in its value") discretize(hidden_reaction, disc)
     end
 
     @testset "a coupled equation is not redundant" begin
@@ -222,7 +222,17 @@ end
         ]
         @named coupled = PDESystem(eqs, bcs, [(x, y) ∈ Ω2], [x, y], [U, V], [])
         disc = FEMDiscretization(Ω2; pin = [u => (0.0, 0.0)])
-        @test_throws ArgumentError discretize(coupled, disc)
+        @test_throws ArgumentError("cannot pin u: replacing one of its equation rows is unsupported; row redundancy could not be established from the weak form") discretize(coupled, disc)
+    end
+
+    @testset "a periodic conservative equation can be pinned" begin
+        Ω2 = MeshDomain(rectangle_grid(Triangle, (3, 3)))
+        Γl, Γr, Γb, Γt = sides(Ω2)
+        eq = laplacian(u(x, y)) ~ 0
+        bcs = [u(Γl) ~ u(Γr), u(Γb) ~ u(Γt)]
+        @named periodic = PDESystem([eq], bcs, [(x, y) ∈ Ω2], [x, y], [u(x, y)], [])
+        prob = discretize(periodic, FEMDiscretization(Ω2; pin = [u => (0.0, 0.0)]))
+        @test prob isa SciMLBase.NonlinearProblem
     end
 
     @testset "nonlinear terms that read only the gradient keep the problem singular" begin
