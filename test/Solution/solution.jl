@@ -730,6 +730,55 @@ end
     end
 end
 
+@testset "Wrapped node values with a different interpolation per subdomain, behind another field" begin
+    @variables t x y u(..)
+    grid = square_grid(2)
+    dh = DofHandler(grid)
+    half = getncells(grid) ÷ 2
+    for (cells, ip) in ((1:half, P1), ((half + 1):getncells(grid), P2))
+        sdh = SubDofHandler(dh, Set(cells))
+        add!(sdh, :v, P2)
+        add!(sdh, :u, ip)
+    end
+    close!(dh)
+    field = FieldInfo(u(t, x, y), :u, nothing, P1)
+    md = FEMMetadata((; dh), t, [x, y], [field], Dict{Any, String}(), nothing)
+    @test FiniteElementMethod._node_dofs(md, field) !== nothing
+    saved = [sin.(1:ndofs(dh)), cos.(1:ndofs(dh))]
+    wrapped = only(values(first(FiniteElementMethod._wrap_parts(nothing, md, saved))))
+    @test isequal(wrapped, _stack_rows([evaluate_at_grid_nodes(dh, U, :u) for U in saved]))
+end
+
+# A scalar that, like `Measurement{Float32}`, adds uncertainties in quadrature in its own precision, so that a sum
+# formed in `Float32` loses a standard deviation whose square under- or overflows.
+struct Uncertain{T} <: Number
+    val::T
+    err::T
+end
+Uncertain{T}(x::Real) where {T} = Uncertain{T}(x, 0)
+Uncertain{T}(u::Uncertain) where {T} = Uncertain{T}(u.val, u.err)
+Base.convert(::Type{Uncertain{T}}, u::Uncertain) where {T} = Uncertain{T}(u)
+Base.zero(::Type{Uncertain{T}}) where {T} = Uncertain{T}(0, 0)
+Base.:*(a::AbstractFloat, u::Uncertain) = Uncertain(promote(a * u.val, abs(a) * u.err)...)
+Base.:*(u::Uncertain, v::Uncertain) = Uncertain(promote(u.val * v.val, hypot(u.val * v.err, v.val * u.err))...)
+function Base.:+(u::Uncertain, v::Uncertain)
+    T = promote_type(typeof(u.err), typeof(v.err))
+    return Uncertain{T}(u.val + v.val, sqrt(T(u.err)^2 + T(v.err)^2))
+end
+
+@testset "Wrapping keeps the uncertainty of a saved coefficient" begin
+    @variables t x y u(..)
+    dh = DofHandler(generate_grid(Triangle, (1, 1)))
+    add!(dh, :u, P1)
+    close!(dh)
+    md = FEMMetadata((; dh), t, [x, y], [FieldInfo(u(t, x, y), :u, nothing, P1)], Dict{Any, String}(), nothing)
+    for (val, err) in ((1.0f-2, 1.0f-3), (2.0f-20, 1.0f-23), (2.0f22, 1.0f20))
+        saved = [fill(Uncertain(val, err), ndofs(dh))]
+        wrapped = only(values(first(FiniteElementMethod._wrap_parts(nothing, md, saved))))
+        @test all(w -> w.val == val && w.err == err, wrapped)
+    end
+end
+
 # A triangle that keeps its node numbers in a field of its own, as `get_node_ids` allows. With more than three
 # the cell has more nodes than its geometry.
 struct IdTriangle{N} <: Ferrite.AbstractCell{RefTriangle}

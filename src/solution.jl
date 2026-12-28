@@ -147,14 +147,14 @@ _time_last(md::FEMMetadata, f::FieldInfo) =
 function _node_dofs(md::FEMMetadata, f::FieldInfo)
     dh = _dh(md)
     dh isa Ferrite.DofHandler || return nothing
-    any(sdh -> f.name in sdh.field_names, dh.subdofhandlers) || return nothing
-    dofs = zeros(Int, Ferrite.getnnodes(_grid(md)))
+    dofs = nothing
     for sdh in dh.subdofhandlers
-        i = findfirst(==(f.name), sdh.field_names)
+        i = findfirst(==(f.name), Ferrite.getfieldnames(sdh))
         i === nothing && continue
-        basis = _nodal_basis(sdh.field_interpolations[i], Ferrite.geometric_interpolation(Ferrite.getcelltype(sdh)))
+        basis = _nodal_basis(Ferrite.getfieldinterpolation(sdh, i), Ferrite.geometric_interpolation(Ferrite.getcelltype(sdh)))
         basis === nothing && return nothing
-        _node_dofs!(dofs, dh, sdh, Ferrite.dof_range(sdh, f.name), basis) || return nothing
+        dofs === nothing && (dofs = zeros(Int, Ferrite.getnnodes(_grid(md))))
+        _node_dofs!(dofs, dh, sdh, Ferrite.dof_range(sdh, i), basis) || return nothing
     end
     return dofs
 end
@@ -183,11 +183,12 @@ function _node_dofs!(dofs, dh, sdh, range, basis)
     end
     return true
 end
-# Whether reading the dofs of `U` gives what the basis sum gives. A vector that is not one entry per dof (saved with
-# `save_idxs`) is left to Ferrite, as is an abstract element type, and so is a `NaN` or `Inf` in a value or partial:
-# the sum spreads it to the other nodes of a cell (`0 * NaN` is `NaN`).
-_readable(dh, U) = axes(U, 1) == Base.OneTo(Ferrite.ndofs(dh)) && isconcretetype(eltype(U)) &&
-    iszero(sum(u -> 0.0 * u, U))
+# Whether reading the dofs of `U` gives what the basis sum gives. That holds for `Vector{Float32}` and `Vector{Float64}`
+# only: the sum is formed in `Float64` before it is stored, which other scalars (uncertainties, say) can tell from a copy.
+# A vector that is not one entry per dof (saved with `save_idxs`) is left to Ferrite, and so is a `NaN` or `Inf`: the sum
+# spreads it to the other nodes of a cell (`0 * NaN` is `NaN`).
+_readable(dh, U) = false
+_readable(dh, U::Union{Vector{Float32}, Vector{Float64}}) = length(U) == Ferrite.ndofs(dh) && iszero(sum(u -> 0.0 * u, U))
 # Adding `zero` turns `-0.0` into `0.0`, as the basis sum does.
 function _read_nodes!(out, U, dofs)
     z = zero(eltype(U))
