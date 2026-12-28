@@ -230,3 +230,38 @@ end
     sol = solve(discretize(regular, disc), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
     @test maximum(abs, sol[U][end, :] .- 1.1) < 1.0e-7
 end
+
+@testset "coupled transient essential rows reject a singular initial root" begin
+    Ω = unit_square(2)
+    left, right, bottom, top = sides(Ω)
+    domains = [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.1)]
+    eqs = [Dt(U) ~ 1, Dt(V) ~ 1]
+    disc = FEMDiscretization(Ω, t)
+
+    data = [
+        [u(t, Γ) ~ t for Γ in (right, bottom, top)]...,
+        [v(t, Γ) ~ t for Γ in (left, right, bottom, top)]...,
+        u(0, x, y) ~ 0, v(0, x, y) ~ 0,
+    ]
+    @named singular = PDESystem(
+        eqs, [data; u(t, left)^2 ~ v(t, left)^2], domains, [t, x, y], [U, V], []
+    )
+    @test_throws "time-dependent essential condition has a singular initial root" discretize(singular, disc)
+
+    data = [
+        [u(t, Γ) ~ 1 + t for Γ in (right, bottom, top)]...,
+        [v(t, Γ) ~ 1 + t for Γ in (left, right, bottom, top)]...,
+        u(0, x, y) ~ 1, v(0, x, y) ~ 1,
+    ]
+    @named regular = PDESystem(
+        eqs, [data; u(t, left)^2 ~ v(t, left)^2], domains, [t, x, y], [U, V], []
+    )
+    sol = solve(discretize(regular, disc), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.t[end] == 0.1
+    nodes = piece_nodes(sol, left)
+    residual = sol[U][end, nodes] .^ 2 .- sol[V][end, nodes] .^ 2
+    @test maximum(abs, residual) < 1.0e-7
+    @test maximum(abs, sol[U][end, :] .- 1.1) < 1.0e-7
+    @test maximum(abs, sol[V][end, :] .- 1.1) < 1.0e-7
+end
