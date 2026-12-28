@@ -13,6 +13,7 @@ function agrees(sweep)
     for k in eachindex(ωs), port in axes(reference.fields[k], 2)
         @test sweep.fields[k][:, port] ≈ reference.fields[k][:, port] rtol = 1.0e-8
     end
+    return
 end
 
 @testset "LinearSolveSolver sweep equals UMFPACK: $alg" for alg in (
