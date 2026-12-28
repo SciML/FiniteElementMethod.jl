@@ -45,16 +45,9 @@ gives a `PDENoTimeSolution`.
     `ArgumentError`, for strict completeness; `:off` skips the check. A facet claimed by two pieces that both carry
     conditions, and a piece that is not on the boundary, are errors whatever `boundary_check` is.
     A boundary given as a lower-dimensional mesh is made a piece with [`add_boundary_pieces!`](@ref).
-  - `pin`: dependent variable `=>` point, such as `[p => (0.0, 0.0)]`, for a steady problem in which a field is
-    determined only up to an additive constant (a pure Neumann Poisson problem, the pressure of an enclosed
-    flow). The free dof of that field nearest the point is prescribed to zero, which replaces its equation
-    row, so the solution takes the value zero there. The row is replaced only when the weak form establishes
-    that it is redundant after prescribed and periodic constraints are condensed; otherwise the pin raises an
-    `ArgumentError`. For data that are compatible the other equations determine the rest; with incompatible data
-    the dropped equation absorbs the residual and the problem still has a solution, so check the data. A field
-    whose constant is already fixed (a Dirichlet condition, a Robin or reaction term, a nonlinear term in its own
-    value) raises an `ArgumentError`. Without a `pin`, `discretize` warns for each field whose constant is free.
-    A time-dependent discretization rejects `pin`.
+  - `pin`: field and point pairs, such as `[p => (0.0, 0.0)]`, for steady problems. Prescribes the nearest
+    free dof to zero for a field with a free additive constant and a redundant equation row. The dropped row
+    absorbs any residual from incompatible data. Without a pin, `discretize` warns about free constants.
   - `algebraic_abstol`: the absolute tolerance the `DAEProblem` carries for its algebraic rows
     (those with `differential_vars` false: algebraic fields and Dirichlet rows), so that they
     are left out of the solver's error control. `:auto` sets `1e8` when the system has index

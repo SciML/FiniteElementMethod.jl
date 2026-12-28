@@ -376,110 +376,55 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
     return F
 end
 
-function _substitute_parameters(ex, slots, pvals)
-    isempty(slots.P) && return ex
-    return substitute(ex, Dict{Any, Any}(unwrap(P) => v for (P, v) in zip(slots.P, pvals)))
-end
-
-_vanishes(ex) = isequal(_unwrap_arg(ex), 0)
-
-function _shift_dependent(ex, U)
-    _depends(ex, [U]) || return false
+function _steady_pins!(prescribed, wf, fields, K, ties, coords, pvals, pins)
+    slots = wf.analysis.slots
+    rules = Dict{Any, Any}(unwrap(P) => v for (P, v) in zip(slots.P, pvals))
+    terms = [(t, substitute(unwrap(t.integrand), rules)) for t in [wf.volume; wf.facet] if t.kind in (:bilinear, :nonlinear)]
     shift = Symbolics.variable(gensym(:shift))
-    moved = substitute(ex, Dict{Any, Any}(unwrap(U) => unwrap(U) + shift))
-    return !_vanishes(Symbolics.simplify(Symbolics.expand(moved - ex)))
-end
-
-# Adding a constant to field `f` changes only its value slot. Any remaining change of a state-dependent weak term
-# under that shift is a reaction (or a nonlinear dependence), so shift invariance is not proven.
-function _value_free(wf, pvals)
-    slots = wf.analysis.slots
-    terms = [wf.volume; wf.facet]
-    return map(1:(wf.analysis.nfields)) do f
-        U = slots.U[f]
-        !any(terms) do term
-            term.kind in (:bilinear, :nonlinear) || return false
-            ex = _substitute_parameters(unwrap(term.integrand), slots, pvals)
-            return _shift_dependent(ex, U)
+    taken = [prescribed; first.(ties)]
+    free = setdiff(axes(K, 1), taken)
+    test_rules = Dict{Any, Any}(unwrap(w) => 0 for w in wf.test.W)
+    test_rules[unwrap(wf.test.V)] = 1
+    # For an unprescribed field, P′ sums the tied equations and P identifies their columns.
+    if !isempty(pins) && !isempty(ties)
+        P = periodic_projection(size(K, 1), ties)
+        K = P' * K * P
+        masters = setdiff(axes(P, 1), first.(ties))
+        columns = findall(d -> d ∉ prescribed, masters)
+    else
+        masters = axes(K, 1)
+        columns = free
+    end
+    unpinned = Symbol[]
+    for (f, (name, r)) in enumerate(fields)
+        U = unwrap(slots.U[f])
+        invariant = !isempty(r) && !any(in(r), prescribed) && all(terms) do (_, ex)
+            !_depends(ex, (U,)) || isequal(
+                _unwrap_arg(Symbolics.simplify(Symbolics.expand(substitute(ex, Dict(U => U + shift)) - ex))), 0
+            )
         end
+        if !haskey(pins, f)
+            invariant && push!(unpinned, name)
+            continue
+        end
+        invariant || throw(ArgumentError("cannot pin $(name): its constant is already fixed or its shift invariance cannot be proven, because of a Dirichlet condition on it, a weak reaction, or a nonlinear term in its value"))
+        rows = findall(in(r), masters)
+        block = K[rows, columns]
+        absolute = vec(sum(abs, block; dims = 1))
+        tolerance = max.(1.0e-10 .* absolute, 1.0e-12 * maximum(absolute; init = 0.0))
+        nonlinear_vanishes = all(terms) do (t, ex)
+            t.eq != f || t.kind !== :nonlinear || isequal(_unwrap_arg(Symbolics.expand(substitute(ex, test_rules))), 0)
+        end
+        (!isempty(rows) && all(abs.(vec(sum(block; dims = 1))) .<= tolerance) && nonlinear_vanishes) ||
+            throw(ArgumentError("cannot pin $(name): replacing one of its equation rows is unsupported; row redundancy could not be established from the weak form"))
+        point = pins[f]
+        push!(prescribed, argmin(d -> sum(k -> (coords[d][k] - point[k])^2, eachindex(point)), intersect(r, free)))
     end
+    isempty(unpinned) || @warn "the steady problem is singular: no condition fixes the constant of $(join(unpinned, ", ")), so a solution is determined only up to an additive constant (and has none if the data are incompatible). Pin one point with `FEMDiscretization(…; pin = [$(first(unpinned)) => point])` or add a Dirichlet condition"
+    return nothing
 end
 
-# Whether the field has no prescribed dof and its weak form is unchanged by a shift of its value.
-function _free_constants(fields, prescribed, value_free)
-    return map(enumerate(fields)) do (f, (_, r))
-        value_free[f] && !isempty(r) && !any(in(r), prescribed)
-    end
-end
-
-# Whether the nonlinear rows of equation `f` vanish under the constant test function. Together with a zero row sum
-# of the linear operator this makes every row of the equation redundant, so one can be replaced by a pin.
-function _nonlinear_rows_vanish(wf, f, pvals)
-    rules = Dict{Any, Any}(unwrap(wf.test.V) => 1)
-    foreach(w -> rules[unwrap(w)] = 0, wf.test.W)
-    slots = wf.analysis.slots
-    return all([wf.volume; wf.facet]) do term
-        (term.eq == f && term.kind === :nonlinear) || return true
-        ex = _substitute_parameters(unwrap(term.integrand), slots, pvals)
-        return _vanishes(Symbolics.expand(substitute(ex, rules)))
-    end
-end
-
-# Row redundancy is read after the same row condensation the solver applies. Prescribed columns are left out
-# because their constraint rows eliminate them; tied columns are contracted by the periodic projection.
-function _redundant_rows(M, K, fields, prescribed, ties, wf, pvals, pinfields)
-    redundant = falses(length(fields))
-    isempty(pinfields) && return redundant
-    n = size(K, 1)
-    Mcond, Kcond = copy(M), copy(K)
-    apply_ties!(Mcond, Kcond, ties, prescribed)
-    replace_dirichlet_rows!(Mcond, Kcond, prescribed)
-    mirrors = Set(first.(ties))
-    constrained = Set(prescribed)
-    masters = [d for d in 1:n if !(d in mirrors)]
-    independent = [c for (c, d) in enumerate(masters) if !(d in constrained)]
-    condensed = isempty(ties) ? Kcond : Kcond * periodic_projection(n, ties)
-    for f in pinfields
-        r = fields[f][2]
-        rows = [i for i in r if !(i in mirrors) && !(i in constrained)]
-        isempty(rows) && continue
-        block = isempty(ties) ? Kcond[rows, independent] : condensed[rows, independent]
-        signed, absolute = vec(sum(block; dims = 1)), vec(sum(abs, block; dims = 1))
-        scale = isempty(absolute) ? 0.0 : maximum(absolute)
-        redundant[f] = all(j -> abs(signed[j]) <= max(1.0e-10 * absolute[j], 1.0e-12 * scale), eachindex(signed)) &&
-            _nonlinear_rows_vanish(wf, f, pvals)
-    end
-    return redundant
-end
-
-# The dof of each pinned field nearest its point, among the dofs that are neither prescribed nor tied to a master.
-function _pin_dofs(pins, names, space, coords, singular, redundant)
-    taken = falses(Ferrite.ndofs(space.dh))
-    taken[prescribed_dofs(space)] .= true
-    taken[first.(space.ties)] .= true
-    return Int[
-        _nearest_free_dof(f, x0, singular, redundant, names, space, coords, taken) for (f, x0) in pins
-    ]
-end
-
-function _nearest_free_dof(f, x0, singular, redundant, names, space, coords, taken)
-    singular[f] || throw(
-        ArgumentError(
-            "cannot pin $(names[f]): its constant is already fixed or its shift invariance cannot be proven, " *
-                "because of a Dirichlet condition on it, a weak reaction, or a nonlinear term in its value"
-        )
-    )
-    redundant[f] || throw(
-        ArgumentError(
-            "cannot pin $(names[f]): replacing one of its equation rows is unsupported; " *
-                "row redundancy could not be established from the weak form"
-        )
-    )
-    candidates = [d for d in field_range(space, names[f]) if !taken[d]]
-    return argmin(d -> sum(k -> (coords[d][k] - x0[k])^2, eachindex(x0)), candidates)
-end
-
-function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet; pins = Tuple{Int, Vector{Float64}}[], value_free = nothing)
+function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet, steady, pins)
     kernels = emit_kernels(wf)
     # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
@@ -498,17 +443,15 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet; p
     coords = _dof_coordinates(space)
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
     fields = [name => field_range(space, name) for name in names]
-    prescribed = prescribed_dofs(space)
-    singular = value_free === nothing ? falses(length(names)) : _free_constants(fields, prescribed, value_free)
-    redundant = value_free === nothing ? falses(length(names)) :
-        _redundant_rows(M, K, fields, prescribed, space.ties, wf, pvals, unique(first.(pins)))
-    pinned = _pin_dofs(pins, names, space, coords, singular, redundant)
-    prescribed = [prescribed; pinned]
-    values0 = [values0; zeros(length(pinned))]
+    prescribed = copy(prescribed_dofs(space))
+    if steady
+        _steady_pins!(prescribed, wf, fields, K, space.ties, coords, pvals, pins)
+        append!(values0, zeros(length(prescribed) - length(values0)))
+    end
     ops = FEMOperators(
         M, K, load, fields; prescribed, dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
     )
-    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed, dirichlet_values = values0, timedep_dirichlet, singular, pinned = first.(pins))
+    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed, dirichlet_values = values0, timedep_dirichlet)
     return ops, coords, raw
 end
 
@@ -576,16 +519,6 @@ function _check_boundary_conditions(disc::FEMDiscretization, an, ctx, periodic)
     return nothing
 end
 
-# A steady field whose constant nothing fixes makes the Newton Jacobian singular: with compatible data the solution is
-# arbitrary up to that constant, with incompatible data there is none.
-function _warn_free_constants(names, raw)
-    free = [names[f] for f in eachindex(names) if raw.singular[f] && f ∉ raw.pinned]
-    isempty(free) && return nothing
-    @warn "the steady problem is singular: no condition fixes the constant of $(join(free, ", ")), so a solution is determined only up to an additive constant " *
-        "(and has none if the data are incompatible). Pin one point with `FEMDiscretization(…; pin = [$(first(free)) => point])` or add a Dirichlet condition"
-    return nothing
-end
-
 function _lower(pdesys, disc::FEMDiscretization)
     _check_domains(pdesys, disc)
     lowered, spans = _lowered_system(pdesys)
@@ -623,14 +556,9 @@ function _lower(pdesys, disc::FEMDiscretization)
     disc.dirichlet === :eliminate && !isempty(periodic) && throw(
         ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
     )
-    unknown_pins = [k for k in keys(disc.pin) if !any(op -> isequal(op, k), ctx.ops)]
-    isempty(unknown_pins) || throw(
-        ArgumentError("pin names $(join(nameof.(unknown_pins), ", ")), which is not a dependent variable of the system; they are $(join(nameof.(ctx.ops), ", "))")
-    )
-    pins = [(f, disc.pin[op]) for (f, op) in enumerate(ctx.ops) if haskey(disc.pin, op)]
-    value_free = !steady ? nothing : _value_free(wf, pvals)
-    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing; pins, value_free)
-    steady && _warn_free_constants(names, raw)
+    all(k -> any(isequal(k), ctx.ops), keys(disc.pin)) || throw(ArgumentError("pin must name a dependent variable of the system"))
+    pins = Dict(f => disc.pin[op] for (f, op) in enumerate(ctx.ops) if haskey(disc.pin, op))
+    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing, steady, pins)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
     dirichlet_values!(view(u0, ops.prescribed), ops.load, t0)
     for (m, s) in ops.ties

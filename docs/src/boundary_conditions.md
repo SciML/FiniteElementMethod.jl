@@ -255,30 +255,14 @@ and field listed twice), and a piece that is not on the boundary.
 
 ## Singular steady problems
 
-The boundary check above does not look for a field whose constant nothing fixes. A steady problem
-in which a field has no Dirichlet condition, no Robin or reaction term and no nonlinear term in
-its own value is determined only up to an additive constant for that field. The pure Neumann
-Poisson problem and the pressure of a flow enclosed by Dirichlet velocity conditions are
-examples. With compatible data the solver returns an arbitrary constant; with incompatible data it
-returns `MaxIters`.
+Steady pure Neumann Poisson problems and enclosed-flow pressures can have a free additive constant.
+`discretize` warns when the weak form is invariant under a constant shift of an unconstrained field.
+Gradient-only terms preserve this invariance. The check covers constant shifts and can see weak reactions
+even when quadrature misses them.
 
-`discretize` looks for genuine shift invariance of the weak form: no state-dependent term may read
-the field's value (a constant added to the field then leaves every equation unchanged), and it logs
-one warning naming the field. A nonlinear term that reads only the gradient of the field does not
-fix the constant. A weak reaction means that the constant is not treated as free, even when
-quadrature or numerical cancellation hides that reaction in the assembled operator. The check does
-not look for other null vectors, such as the rigid-body modes of elasticity.
-
-`pin = [p => (0.0, 0.0)]` on [`FEMDiscretization`](@ref) fixes the constant: the dof of `p`
-nearest the point is prescribed to zero, which replaces its equation row. The pinned value is
-arbitrary, since a constant in a field with no other condition is free; shift the solution
-afterwards for another level. The row is replaced only when the weak form establishes that it is
-redundant after prescribed and periodic constraints are condensed, as in the conservative pure
-Neumann problem and the continuity rows of an enclosed flow. In a coupled or nonconservative system
-where this redundancy cannot be established, `pin` raises an `ArgumentError`. With compatible data
-the remaining rows determine the rest of the field. With incompatible data the dropped row absorbs
-the residual and a solution is returned, so check the data. Pinning a field whose constant is
-already fixed is an `ArgumentError`, and a time-dependent discretization rejects `pin`.
+Set `pin = [p => (0.0, 0.0)]` on [`FEMDiscretization`](@ref) to prescribe the nearest free dof to zero.
+The pin requires a free constant and a redundant equation row after prescribed and periodic constraints.
+With incompatible data the dropped row absorbs the residual, so check compatibility separately.
 
 ## Validation
 
