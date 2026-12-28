@@ -740,9 +740,15 @@ SymbolicIndexingInterface.is_time_dependent(::SteadyParameters) = false
 SymbolicIndexingInterface.is_observed(::SteadyParameters, sym) = false
 SymbolicIndexingInterface.constant_structure(::SteadyParameters) = true
 
-# One steady problem and its remakes share this assembly. The cache is keyed by the parameter
-# vector, and the stored values catch an in-place edit of that same vector. The lock covers the
-# dictionary only, so two threads may assemble one value and the later write replaces the earlier.
+struct SteadyCacheEntry
+    parameters::WeakRef
+    vals::Vector{Float64}
+    ops::FEMOperators
+    F::Vector{Float64}
+end
+
+# One steady problem and its remakes share this assembly. The cache keys track parameter
+# identity, and the stored values catch in-place edits. The lock covers the dictionary only.
 struct SteadyAssembly
     prep::AssemblyPrep
     ops0::FEMOperators
@@ -750,7 +756,7 @@ struct SteadyAssembly
     vals0::Vector{Float64}
     t0::Float64
     lock::ReentrantLock
-    cache::WeakKeyDict{Any, Any}
+    cache::Dict{UInt, SteadyCacheEntry}
 end
 
 struct SteadyResidual
@@ -762,24 +768,21 @@ struct SteadyJacobian
 end
 
 function _steady_cached(asm::SteadyAssembly, p, floats)
-    try
-        @lock asm.lock begin
-            cached = get(asm.cache, p, nothing)
-            cached !== nothing && _values_match(cached.vals, floats) && return (cached.ops, cached.F)
+    ismutable(p) || return nothing
+    @lock asm.lock begin
+        cached = get(asm.cache, objectid(p), nothing)
+        if cached !== nothing && cached.parameters.value === p && _values_match(cached.vals, floats)
+            return cached.ops, cached.F
         end
-    catch
-        return nothing
     end
     return nothing
 end
 
 function _steady_store!(asm::SteadyAssembly, p, floats, ops, F)
-    try
-        @lock asm.lock begin
-            asm.cache[p] = (vals = copy(floats), ops = ops, F = F)
-        end
-    catch
-        nothing
+    ismutable(p) || return nothing
+    @lock asm.lock begin
+        filter!(pair -> last(pair).parameters.value !== nothing, asm.cache)
+        asm.cache[objectid(p)] = SteadyCacheEntry(WeakRef(p), copy(floats), ops, F)
     end
     return nothing
 end
@@ -870,7 +873,7 @@ function _steady_problem(parts; kwargs...)
         f = SciMLBase.NonlinearFunction{true}(f!; jac = jac!, jac_prototype = copy(ops.K), sys)
         return SciMLBase.NonlinearProblem{true}(f, parts.u0, p0, parts.md; kwargs...)
     end
-    asm = SteadyAssembly(recipe.prep, ops, load!(zeros(ops.load.n), ops.load, t0), copy(assembled), Float64(t0), ReentrantLock(), WeakKeyDict{Any, Any}())
+    asm = SteadyAssembly(recipe.prep, ops, load!(zeros(ops.load.n), ops.load, t0), copy(assembled), Float64(t0), ReentrantLock(), Dict{UInt, SteadyCacheEntry}())
     f = SciMLBase.NonlinearFunction{true}(SteadyResidual(asm); jac = SteadyJacobian(asm), jac_prototype = copy(ops.K), sys)
     return SciMLBase.NonlinearProblem{true}(f, parts.u0, copy(assembled), parts.md; kwargs...)
 end

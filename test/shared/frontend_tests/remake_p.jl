@@ -60,6 +60,16 @@ end
         sol3 = solve(edited, alg; abstol = 1.0e-12)
         @test maximum(abs, steady_values(sol3) - u1 ./ 3) <= 1.0e-8
     end
+    @testset "a parameter sweep retains one cached assembly per vector" begin
+        edited = discretize(pdesys, FEMDiscretization(Ω))
+        for value in (2.0, 3.0, 4.0, 5.0, 2.0)
+            edited.p[1] = value
+            sol = solve(edited, alg; abstol = 1.0e-12)
+            @test SciMLBase.successful_retcode(sol)
+            @test maximum(abs, steady_values(sol) - u1 ./ value) <= 1.0e-8
+        end
+        @test length(edited.f.f.asm.cache) == 1
+    end
 end
 
 @testset verbose = true "remake of a constant Dirichlet value, dirichlet = $mode" for mode in (:algebraic, :eliminate)
