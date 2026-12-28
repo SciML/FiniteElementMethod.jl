@@ -13,7 +13,7 @@ using DiffEqBase: BrownFullBasicInit
 using DomainSets: DomainSets
 using Ferrite: Ferrite, Lagrange, RefLine, RefTriangle, RefQuadrilateral, RefTetrahedron, RefHexahedron
 using ForwardDiff: ForwardDiff
-using LinearAlgebra: cross, Diagonal, dot, I, lu, lu!, mul!, norm
+using LinearAlgebra: cross, Diagonal, dot, eigen, I, lu, lu!, mul!, norm, opnorm, SingularException, Symmetric
 using ModelingToolkit: ModelingToolkit, @parameters, @variables, Differential, MTKParameters,
     ProblemTypeCtx, System, complete, getmetadata
 using NonlinearSolveFirstOrder: NewtonRaphson
@@ -58,11 +58,12 @@ include("maxwell/lumped.jl")
 include("maxwell/ports.jl")
 include("maxwell/model.jl")
 include("maxwell/driven.jl")
+include("maxwell/eigen.jl")
 include("maxwell/sweep.jl")
 include("maxwell/adjoint.jl")
 include("maxwell/farfield.jl")
 export MaxwellMaterial, MaxwellModel, MaxwellTerm, maxwell_operator, maxwell_operator!
-export MaxwellSolution, driven_problem, solve_driven, field_values
+export MaxwellSolution, driven_problem, solve_driven, field_values, maxwell_eigenmodes
 export WavePort, LumpedPort, MaxwellSweep, solve_sweep
 export far_field, radiated_power, directivity
 export MaxwellSensitivities, s_parameter_sensitivities, adjoint_gradient

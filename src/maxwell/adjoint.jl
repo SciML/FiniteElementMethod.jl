@@ -122,7 +122,7 @@ _normalise_params(params) = Tuple{Symbol, String}[(Symbol(kind), String(name)) f
 function _check_wave_ports(model)
     i = findfirst(data -> data isa LumpedPortData, model.ports)
     i === nothing || throw(
-        ArgumentError("s_parameter_sensitivities supports wave ports only, but port $i is a lumped port; use adjoint_gradient for a functional of the field")
+        ArgumentError(lazy"s_parameter_sensitivities supports wave ports only, but port $i is a lumped port; use adjoint_gradient for a functional of the field")
     )
     return nothing
 end

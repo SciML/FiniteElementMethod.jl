@@ -7,7 +7,8 @@
 A lumped port on the planar facet set `facetset` of a [`MaxwellModel`](@ref): a rectangular sheet of length
 `l` along `direction` (in the sheet plane, from one conductor to the other) and width `w` across it,
 bridging a gap. The sheet may lie on the boundary or inside the mesh; a facet listed from both of its cells
-counts once.
+counts once. A `direction` is accepted if the cosine of its angle to the sheet normal is at most `1e-8`, and
+is then projected into the sheet plane. No facet of the sheet may be in `pec`, which would short the gap.
 
 The port carries a uniform sheet current `I / w` along `direction`, so the gap voltage is the sheet average
 of the line integral of `E` along `direction`, `V = (1/w) ∮ E⋅l̂ dS` (positive when the start of `direction`
@@ -23,7 +24,7 @@ struct LumpedPort
     function LumpedPort(facetset, direction, Z0)
         z = Float64(Z0)
         isfinite(z) && z > 0 ||
-            throw(ArgumentError("the reference impedance Z0 of a lumped port must be positive and finite, got $Z0"))
+            throw(ArgumentError(lazy"the reference impedance Z0 of a lumped port must be positive and finite, got $Z0"))
         return new(facetset, direction, z)
     end
 end
@@ -49,11 +50,11 @@ end
 
 # The facets of a set with each geometric facet once, whichever of its two cells lists it.
 function _unique_facets(grid, facets)
-    seen = Set{NTuple{3, Int}}()
+    seen = Set{Vector{Int}}()
     unique_facets = Ferrite.FacetIndex[]
     for facet in facets
         cell, local_facet = facet[1], facet[2]
-        nodes = _tet_facet_nodes(grid, cell, local_facet)
+        nodes = _facet_corners(Ferrite.getcells(grid, cell), local_facet)
         nodes in seen && continue
         push!(seen, nodes)
         push!(unique_facets, Ferrite.FacetIndex(cell, local_facet))
@@ -66,32 +67,40 @@ function _lumped_port_geometry(port::LumpedPort, dh)
     grid = dh.grid
     _check_facetset(grid, port.facetset)
     facets = _unique_facets(grid, Ferrite.getfacetset(grid, port.facetset))
-    isempty(facets) && throw(ArgumentError("port facet set $(repr(port.facetset)) is empty"))
+    isempty(facets) && throw(ArgumentError(lazy"port facet set $(repr(port.facetset)) is empty"))
     fv = _facet_values()
     local_dofs = _TET_FACET_EDGE_DOFS
     profile = zeros(Ferrite.ndofs(dh))
     normal = nothing
     nodes = Ferrite.Vec{3, Float64}[]
     area = 0.0
-    l̂ = port.direction / norm(port.direction)
+    d̂ = port.direction / norm(port.direction)
+    cell_dofs = zeros(Int, Ferrite.ndofs_per_cell(dh))
+    sheet_dofs = Set{Int}()
     for (cell, local_facet) in facets
         x = Ferrite.getcoordinates(grid, cell)
         Ferrite.reinit!(fv, Ferrite.getcells(grid, cell), x, local_facet)
         nq = Ferrite.getnormal(fv, 1)
         normal === nothing && (normal = nq)
-        abs(dot(nq, normal)) >= 1 - 1.0e-8 || throw(ArgumentError("port facet set $(repr(port.facetset)) is not planar"))
-        dofs = Ferrite.celldofs(dh, cell)
+        abs(dot(nq, normal)) >= 1 - 1.0e-8 || throw(ArgumentError(lazy"port facet set $(repr(port.facetset)) is not planar"))
+        Ferrite.celldofs!(cell_dofs, dh, cell)
+        # Only the edges of this facet have a tangential trace on it.
+        for i in local_dofs[local_facet]
+            push!(sheet_dofs, cell_dofs[i])
+        end
         for q in 1:Ferrite.getnquadpoints(fv)
             dS = Ferrite.getdetJdV(fv, q)
             area += dS
-            # l̂ is tangential, so only the edges of this facet contribute.
             for i in local_dofs[local_facet]
-                profile[dofs[i]] += dot(l̂, Ferrite.shape_value(fv, q, i)) * dS
+                # Tangential traces, as in `_tangential_mass`: the normal part of a thin cell's basis would swamp d̂⋅Nᵢ.
+                profile[cell_dofs[i]] += dot(cross(nq, d̂), cross(nq, Ferrite.shape_value(fv, q, i))) * dS
             end
         end
         append!(nodes, x[i] for i in _TET_FACET_NODES[local_facet])
     end
-    abs(dot(l̂, normal)) <= 1.0e-8 || throw(ArgumentError("direction of port $(repr(port.facetset)) is not in the port plane"))
+    abs(dot(d̂, normal)) <= 1.0e-8 || throw(ArgumentError(lazy"direction of port $(repr(port.facetset)) is not in the port plane"))
+    projected = d̂ - dot(d̂, normal) * normal
+    l̂ = projected / norm(projected)
     t̂ = cross(normal, l̂)
     # Relative to a sheet node: projections of absolute coordinates far from the origin lose the sheet to roundoff.
     nodes .-= Ref(first(nodes))
@@ -99,11 +108,10 @@ function _lumped_port_geometry(port::LumpedPort, dh)
     len, width = s1 - s0, t1 - t0
     heights = [dot(x, normal) for x in nodes]
     maximum(heights) - minimum(heights) <= 1.0e-8 * max(len, width) ||
-        throw(ArgumentError("port facet set $(repr(port.facetset)) is not planar"))
+        throw(ArgumentError(lazy"port facet set $(repr(port.facetset)) is not planar"))
     abs(area - len * width) <= 1.0e-6 * len * width ||
-        throw(ArgumentError("port facet set $(repr(port.facetset)) is not a rectangle with a side along direction"))
-    dofs = sort!(unique(Ferrite.celldofs(dh, f[1])[i] for f in facets for i in local_dofs[f[2]]))
-    return (; profile, dofs, normal, len, width)
+        throw(ArgumentError(lazy"port facet set $(repr(port.facetset)) is not a rectangle with a side along direction"))
+    return (; profile, dofs = sort!(collect(sheet_dofs)), normal, len, width)
 end
 
 # The cell pattern of `dh` plus every pair of edge dofs within each lumped port.
@@ -136,7 +144,7 @@ end
 
 function _lumped(model, port::Integer)
     data = model.ports[port]
-    data isa LumpedPortData || throw(ArgumentError("port $port of the model is not a lumped port"))
+    data isa LumpedPortData || throw(ArgumentError(lazy"port $port of the model is not a lumped port"))
     return data
 end
 
@@ -145,8 +153,8 @@ end
 
 The gap voltage `V = (1/w) ∮ E⋅l̂ dS` (volt) of lumped port number `port` of `model` in the edge-dof vector `u`.
 """
-port_voltage(model, port::Integer, u::AbstractVector) =
-    (data = _lumped(model, port); model.length_scale * dot(data.profile, u) / data.width)
+port_voltage(model, port::Integer, u::AbstractVector) = _gap_voltage(_lumped(model, port), model.length_scale, u)
+_gap_voltage(data::LumpedPortData, L, u) = L * dot(data.profile, u) / data.width
 
 """
     port_current(model::MaxwellModel, port, u; source = 0)

@@ -96,7 +96,7 @@ end
     source_facets = [
         FacetIndex(cell, lf) for cell in getcellset(grid, "source") for lf in 1:4
     ]
-    key((cell, lf)) = FiniteElementMethod._tet_facet_nodes(grid, cell, lf)
+    key((cell, lf)) = FiniteElementMethod._facet_corners(getcells(grid, cell), lf)
     shell = filter(f -> count(==(key(f)) ∘ key, source_facets) == 1, source_facets)
     grid.facetsets["nested"] = union(getfacetset(grid, "huygens"), Set(shell))
     @test_throws "more than once" far_field(sol, "nested", directions)

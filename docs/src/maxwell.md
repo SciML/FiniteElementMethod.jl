@@ -65,7 +65,7 @@ boundary at the port plane, so they are reflected, not absorbed, and a lossless 
 lead length. Wave ports need positive frequencies; a zero or negative `ω` is rejected, since a real system has
 `S(-ω) = conj(S(ω))`.
 
-A port must lie in an ordinary passive material: a complex `eps_r`, a nonzero conductivity, a non-positive `eps_r`
+A wave port must lie in an ordinary passive material: a complex `eps_r`, a nonzero conductivity, a non-positive `eps_r`
 or a non-positive `mu_r` at a port is rejected, because the power-wave normalisation above holds for a real wave
 impedance and the outward power of the TE10 mode is `Re(β/μr) > 0` only for positive `μr` and `εr`. Put loss behind the port, not in its face, and a
 facet cannot belong to two ports, to both a port and an `absorbing` set, or to both `pec` and an `absorbing` set.
@@ -78,7 +78,9 @@ current `I/w` along `direction`; its voltage is the sheet average of the line in
 `V = (1/w) ∮ E⋅l̂ dS`. Every port is loaded by its reference impedance `Z0`, which adds
 `iωμ0 L/(w² Z0) g gᵀ` (`gᵢ = ∮ l̂⋅Nᵢ dS`) to the operator, and the driven port adds a 1 A current source in
 parallel, so `Sᵢⱼ = 2Vᵢ/sqrt(Z0ᵢZ0ⱼ) - δᵢⱼ`. Because the load, the source and the voltage use the same `g`,
-these circuit identities hold exactly for the discrete system. A lossless structure with no `absorbing` boundary
+these circuit identities hold exactly for the discrete system. PEC conductors may meet the sheet along its
+edges, but no facet of the sheet may be in `pec`, which would short the gap.
+A lossless structure with no `absorbing` boundary
 gives a unitary `S` when every port is a lumped port or a propagating wave port.
 `Z0` must be finite and positive. Sweeps, [`FiniteElementMethod.port_excitations`](@ref) and
 [`FiniteElementMethod.s_parameters`](@ref) need finite positive frequencies for every port: `εr = ε' - iε''` with
@@ -86,15 +88,7 @@ gives a unitary `S` when every port is a lumped port or a propagating wave port.
 Wave and lumped ports can share one model and one sweep; lumped ports and propagating wave ports are
 normalised to power waves.
 
-```julia
-using FiniteElementMethod, Ferrite
-# A parallel-plate line (PEC plates at y = 0 and y = 5 mm, open sides) with a 50 Ω port at each end.
-grid = generate_grid(Tetrahedron, (2, 2, 20), Vec(0.0, 0.0, 0.0), Vec(10.0, 5.0, 20.0))
-ports = [LumpedPort("bottom"; direction = (0, 1, 0)), LumpedPort("top"; direction = (0, 1, 0))]
-model = MaxwellModel(grid; pec = ["front", "back"], ports, length_scale = 1.0e-3)
-S = solve_sweep(model, [2π * 3.0e9]).S[:, :, 1]  # S11 ≈ 0.846 + 0.136i, S21 ≈ 0.082 - 0.508i
-Z = FiniteElementMethod.z_parameters(model, S)
-```
+The [parallel-plate tutorial](maxwell_parallel_plates.md) works through a two-port line.
 
 The port couples all its edge dofs to each other, which widens the sparsity pattern, so keep the sheet a
 few elements across.
@@ -105,8 +99,8 @@ few elements across.
 the far field: Love's equivalent currents `J = n × H` and `M = -n × E` on its outward normal radiate into
 vacuum, and with `exp(+iωt)` the result is the pair `E_θ, E_φ` of `r e^{ikr} E` as `r → ∞`. The surface must
 enclose every source, port and conductor, lie in vacuum, touch no PEC facet and be a single closed surface
-star-shaped about its `center` (default: its centroid), which decides the outward side; a sphere or box between the antenna and an
-absorbing boundary is the usual choice, and Gmsh physical groups name it. `H = (i/ωμ0) ∇ × E` is averaged
+star-shaped about its `center` (default: its centroid), which decides the outward side; a sphere or box
+between the antenna and an absorbing boundary is the usual choice, and Gmsh physical groups name it. `H = (i/ωμ0) ∇ × E` is averaged
 over the cells on both sides of each facet. [`radiated_power`](@ref) integrates the Poynting flux through the
 surface (`method = :flux`) or the radiation intensity over the sphere (`method = :far_field`), and
 [`directivity`](@ref) is `4πU/P` with the far-field power, so it does not depend on the overall amplitude.
@@ -139,6 +133,24 @@ sphere at 1λ) the dipole resonates at a length of 0.456λ with `R = 69.6 Ω`; a
 E-plane pattern is within 0.06 dB of `cos(π/2 cos θ)/sin θ` over 30°–150°. The resonant length is still
 rising with refinement near the strip (0.437λ, 0.451λ, 0.456λ as the element size there halves).
 
+## Resonant modes
+
+[`maxwell_eigenmodes`](@ref) finds the modes nearest a target frequency by shift-invert Arnoldi, with the
+PEC dofs eliminated and the `ω = 0` gradient null space of the edge elements projected out, so any target
+works, including one below the lowest mode. It needs `using KrylovKit`. Models with wave ports or absorbing
+boundaries are rejected. A lossy material gives complex
+`ω`; the quality factor is `Q = Re(ω) / (2 Im(ω))`. Only ordinary passive materials are supported: `real(εr)` and `μr` must be positive (the gradient projection needs a definite mass form), otherwise an `ArgumentError` names the cell set. An air-filled 100 × 50 × 75 mm box has its TE101 mode
+at 2.498 GHz:
+
+```julia
+using FiniteElementMethod, Ferrite, KrylovKit
+grid = generate_grid(Tetrahedron, (12, 6, 9), Vec(0.0, 0.0, 0.0), Vec(100.0, 50.0, 75.0))
+model = MaxwellModel(grid; pec = ["left", "right", "bottom", "top", "front", "back"], length_scale = 1.0e-3)
+modes = maxwell_eigenmodes(model; nev = 4, target_frequency = 2.0e9)
+modes.frequency, modes.Q                          # Hz; Q is Inf without loss
+field_values(modes.modes[1], [Vec(50.0, 25.0, 37.5)]).E
+```
+
 ```@docs
 MaxwellModel
 MaxwellMaterial
@@ -149,6 +161,7 @@ driven_problem
 solve_driven
 MaxwellSolution
 field_values
+maxwell_eigenmodes
 FiniteElementMethod.maxwell_rhs
 FiniteElementMethod.add_term!
 WavePort

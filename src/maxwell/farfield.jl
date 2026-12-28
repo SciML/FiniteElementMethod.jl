@@ -21,13 +21,13 @@ end
 # Every cell next to each geometric facet of the set, whichever of them the set lists.
 function _facet_cells(grid, name)
     _check_facetset(grid, name)
-    triangles = Dict{NTuple{3, Int}, Vector{Ferrite.FacetIndex}}()
+    triangles = Dict{Vector{Int}, Vector{Ferrite.FacetIndex}}()
     for (cell, local_facet) in Ferrite.getfacetset(grid, name)
-        triangles[_tet_facet_nodes(grid, cell, local_facet)] = Ferrite.FacetIndex[]
+        triangles[_facet_corners(Ferrite.getcells(grid, cell), local_facet)] = Ferrite.FacetIndex[]
     end
     isempty(triangles) && throw(ArgumentError(lazy"facet set $(repr(name)) is empty"))
     for cell in 1:Ferrite.getncells(grid), local_facet in 1:4
-        cells = get(triangles, _tet_facet_nodes(grid, cell, local_facet), nothing)
+        cells = get(triangles, _facet_corners(Ferrite.getcells(grid, cell), local_facet), nothing)
         cells === nothing || push!(cells, Ferrite.FacetIndex(cell, local_facet))
     end
     return triangles

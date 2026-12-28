@@ -56,8 +56,8 @@ rest of the boundary, except for the facet sets named in `absorbing`, which carr
 Silver-Müller absorbing condition `n × (μr⁻¹ ∇ × E) = -i k0 sqrt(εc/μr) n × (n × E)` with `εc = εr - iσ/(ωε0)` (the outgoing root: for a negative real `εc/μr`, `-i sign(ω) sign(μr) sqrt(|εc/μr|)`), and the
 [`WavePort`](@ref)s and [`LumpedPort`](@ref)s in `ports`, numbered in the order given. The facet sets of `absorbing`
 and of wave ports must lie on the exterior boundary (an interior facet, shared by two cells, is an `ArgumentError`);
-a lumped sheet may also lie inside the mesh. No facet may lie in two of `absorbing` and `ports`, or in both
-`absorbing` and `pec`.
+a lumped sheet may also lie inside the mesh. No facet may lie in two of `absorbing` and `ports`, and no
+`absorbing` or lumped-port facet may lie in `pec`.
 
 `materials` maps cell set names of `grid` (as `FerriteGmsh.togrid` makes from Gmsh physical groups) to
 [`MaxwellMaterial`](@ref)s; cells in no named set are vacuum, and a cell in two named sets is an error.
@@ -102,16 +102,8 @@ struct MaxwellModel{G, DH, CH, CV}
     ports::Union{Vector{WavePortData}, Vector{Union{WavePortData, LumpedPortData}}}
 end
 
-# The identity of a facet of a tetrahedron, whichever of its two cells names it: its node ids in order.
-function _tet_facet_nodes(grid, cell, local_facet)
-    nodes = Ferrite.getcells(grid, cell).nodes
-    a, b, c = (nodes[i] for i in _TET_FACET_NODES[local_facet])
-    lo, hi = min(a, b, c), max(a, b, c)
-    return (lo, a + b + c - lo - hi, hi)
-end
-
 function _facet_node_sets(grid, name)
-    return Set(_tet_facet_nodes(grid, cell, local_facet) for (cell, local_facet) in Ferrite.getfacetset(grid, name))
+    return Set(_facet_corners(Ferrite.getcells(grid, cell), local_facet) for (cell, local_facet) in Ferrite.getfacetset(grid, name))
 end
 
 function MaxwellModel(
@@ -144,6 +136,12 @@ function MaxwellModel(
     for name in absorbing, pec_name in pec
         isdisjoint(Ferrite.getfacetset(grid, name), Ferrite.getfacetset(grid, pec_name)) ||
             throw(ArgumentError(lazy"facet sets $(repr(name)) (absorbing) and $(repr(pec_name)) (pec) share facets: a PEC facet cannot also be absorbing"))
+    end
+    # PEC elimination on a lumped sheet would short its gap. PEC conductors may still meet the sheet along its edges.
+    for port in ports, pec_name in pec
+        port isa LumpedPort || continue
+        isdisjoint(node_sets[port.facetset], _facet_node_sets(grid, pec_name)) ||
+            throw(ArgumentError(lazy"facet sets $(repr(port.facetset)) (lumped port) and $(repr(pec_name)) (pec) share facets: a PEC facet would short the gap"))
     end
     cell_materials = _cell_materials(grid, materials)
 
@@ -205,10 +203,13 @@ end
 # Ferrite in the tests): Ferrite's own spellings of these are not public.
 const _TET_FACET_EDGE_DOFS = ((3, 2, 1), (1, 5, 4), (2, 6, 5), (4, 6, 3))
 const _TET_FACET_NODES = ((1, 3, 2), (1, 2, 4), (2, 3, 4), (1, 4, 3))
+_tet_facet_dofs(::Ferrite.Nedelec{Ferrite.RefTetrahedron, 1}) = _TET_FACET_EDGE_DOFS
+_tet_facet_dofs(::Ferrite.Lagrange{Ferrite.RefTetrahedron, 1}) = _TET_FACET_NODES
 
-# The edge dofs on the PEC facets: the tangential traces there are exactly these dofs.
-function _pec_dofs(dh, grid, pec)
-    local_dofs = _TET_FACET_EDGE_DOFS
+# The edge dofs on the PEC facets: the tangential traces there are exactly these dofs. With another
+# interpolation `ip` of the single field of `dh`, its dofs on those facets.
+function _pec_dofs(dh, grid, pec, ip = _NEDELEC)
+    local_dofs = _tet_facet_dofs(ip)
     dofs = Set{Int}()
     cell_dofs = zeros(Int, Ferrite.ndofs_per_cell(dh))
     for name in pec, facet in Ferrite.getfacetset(grid, name)

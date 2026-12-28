@@ -262,7 +262,7 @@ end
 
 function _wave(model, port::Integer)
     data = model.ports[port]
-    data isa WavePortData || throw(ArgumentError("port $port of the model is not a wave port"))
+    data isa WavePortData || throw(ArgumentError(lazy"port $port of the model is not a wave port"))
     return data
 end
 
@@ -309,16 +309,16 @@ _excitation_scale(model, data::WavePortData, ω) =
 # rather than a NaN matrix. β² = k² - kc² cancels at cutoff, so a β² within the roundoff of kc² is cutoff too.
 function _check_not_at_cutoff(model, ω)
     isfinite(ω) && (ω > 0 || !isempty(model.ports)) ||
-        throw(ArgumentError("ports need finite positive frequencies, got ω = $ω"))
+        throw(ArgumentError(lazy"ports need finite positive frequencies, got ω = $ω"))
     for (j, data) in pairs(model.ports)
         data isa LumpedPortData && iszero(ω) && throw(
-            ArgumentError("ω = 0 is not supported for lumped port $j: its excitation and loading vanish there and there is no static formulation; use a positive frequency")
+            ArgumentError(lazy"ω = 0 is not supported for lumped port $j: its excitation and loading vanish there and there is no static formulation; use a positive frequency")
         )
         data isa WavePortData && iszero(ω) && throw(
-            ArgumentError("ω = 0 is not supported for wave port $j: the amplitude factor sqrt(β/(ωμ)) of its S-parameter normalisation diverges there; use a positive frequency")
+            ArgumentError(lazy"ω = 0 is not supported for wave port $j: the amplitude factor sqrt(β/(ωμ)) of its S-parameter normalisation diverges there; use a positive frequency")
         )
         ω < 0 && throw(
-            ArgumentError("ω = $ω is negative: port $j needs a positive frequency, since the port and material laws are those of ω > 0 and a real system has S(-ω) = conj(S(ω))")
+            ArgumentError(lazy"ω = $ω is negative: port $j needs a positive frequency, since the port and material laws are those of ω > 0 and a real system has S(-ω) = conj(S(ω))")
         )
         data isa WavePortData && abs2(_propagation_constant(data, model.mu0 * model.eps0, _frequency(ω))) <= 16 * eps() * data.kc^2 && throw(
             ArgumentError(lazy"ω = $ω is at the TE10 cutoff of wave port $j to roundoff, where its wave impedance is infinite and its S-parameters are undefined; use a nearby frequency")
@@ -348,30 +348,43 @@ end
 # Wave coefficients of a port for the excitation of `port_excitations`, power waves (peak phasors, |a|²/2 watts) for a
 # lumped port and a propagating wave port, generalized traveling-wave coefficients below cutoff. With port j driven, the
 # incident wave is aⱼ = kⱼ wⱼ / shiftⱼ and the outgoing wave of port i is bᵢ = (cᵢ - δᵢⱼ) kᵢ wᵢ shiftᵢ, where
-# `_port_wave` gives (c, w, shift) and `_common_scale` gives k. k is the same for all wave ports and is large or small
-# with ω, so it is kept apart and cancelled between ports of one kind rather than divided out.
-function _port_wave(model, data::WavePortData, ω, u)
+# `_port_factors` gives (w, shift, k), which depend on the port and ω only, and `_port_projection` gives c. k is the
+# same for all wave ports and is large or small with ω, so it is kept apart and cancelled between ports of one kind
+# rather than divided out. The square roots are taken separately, since ω μ0 underflows for a subnormal ω.
+function _port_factors(model, data::WavePortData, ω)
     β = _propagation_constant(data, model.mu0 * model.eps0, ω)
     # k w = sqrt(∮ e⋅e dS / Z) with the TE10 wave impedance Z = ωμ0μr / β.
     shift = exp(im * β * data.port.deembed * model.length_scale)
-    return dot(data.profile, u) / data.norm, sqrt(data.norm * β / data.mu_r), shift
+    return sqrt(data.norm * β / data.mu_r), shift, model.length_scale / (sqrt(ω) * sqrt(model.mu0))
 end
-function _port_wave(model, data::LumpedPortData, ω, u)
-    # a = (V + Z0 I)/(2 sqrt Z0) with I = driven - V/Z0 delivered into the structure.
-    V = model.length_scale * dot(data.profile, u) / data.width
-    return 2V / data.port.Z0, sqrt(data.port.Z0) / 2, 1.0
+_port_factors(model, data::LumpedPortData, ω) = sqrt(data.port.Z0) / 2, 1.0, 1.0
+_port_projection(model, data::WavePortData, u) = dot(data.profile, u) / data.norm
+# a = (V + Z0 I)/(2 sqrt Z0) with I = driven - V/Z0 delivered into the structure.
+_port_projection(model, data::LumpedPortData, u) = 2 * _gap_voltage(data, model.length_scale, u) / data.port.Z0
+
+# A function barrier: `model.ports` has a concrete element type for a model of wave ports only.
+function _scattering!(S, model, ports, ω, U)
+    factors = [_port_factors(model, data, ω) for data in ports]
+    for j in eachindex(ports)
+        wj, shiftj, kj = factors[j]
+        u = view(U, :, j)
+        for i in eachindex(ports)
+            wi, shifti, ki = factors[i]
+            S[i, j] = (_port_projection(model, ports[i], u) - (i == j)) * wi / wj * shifti * shiftj
+            typeof(ports[i]) === typeof(ports[j]) || (S[i, j] *= ki / kj)
+        end
+    end
+    return S
 end
-_common_scale(model, ::WavePortData, ω) = model.length_scale / sqrt(ω * model.mu0)
-_common_scale(model, ::LumpedPortData, ω) = 1.0
 
 """
     s_parameters(model::MaxwellModel, ω, U)
 
 The scattering matrix `Sᵢⱼ = bᵢ / aⱼ` from the solutions `U[:, j]` with port `j` driven by
-[`port_excitations`](@ref), in wave coefficients, which are power waves for lumped ports and propagating wave ports. A wave port has `aⱼ = sqrt(Pⱼ / Zⱼ) exp(-iβⱼdⱼ)` and
-`bᵢ = (pᵢᵀuⱼ / Pᵢ - δᵢⱼ) sqrt(Pᵢ / Zᵢ) exp(iβᵢdᵢ)`, with `Pᵢ` the discrete TE10 trace norm
+[`port_excitations`](@ref), in wave coefficients, which are power waves for lumped ports and propagating wave ports. A wave port has `aⱼ = L sqrt(Pⱼ / Zⱼ) exp(-iβⱼLdⱼ)` and
+`bᵢ = (pᵢᵀuⱼ / Pᵢ - δᵢⱼ) L sqrt(Pᵢ / Zᵢ) exp(iβᵢLdᵢ)`, with `L = model.length_scale`, `Pᵢ` the discrete TE10 trace norm
 `pᵢᵀ Bᵢ⁻¹ pᵢ` over the free port dofs (`model.ports[i].norm`), the TE10 wave impedance
-`Zᵢ = ωμ0μr / βᵢ` and the de-embedding distances `dᵢ`. A lumped port has `aⱼ = sqrt(Z0ⱼ) / 2` and
+`Zᵢ = ωμ0μr / βᵢ` and the de-embedding distances `dᵢ` (mesh units). A lumped port has `aⱼ = sqrt(Z0ⱼ) / 2` and
 `bᵢ = (2Vᵢ - Z0ᵢ δᵢⱼ) / (2 sqrt(Z0ᵢ))`, so between lumped ports `Sᵢⱼ = 2Vᵢ / sqrt(Z0ᵢ Z0ⱼ) - δᵢⱼ`. At a wave port's cutoff (`βᵢ = 0` to roundoff), `Zᵢ` is
 infinite and the S-parameters are undefined, so this throws an `ArgumentError`; so does `ω = 0` with a wave port, where the
 normalisation factor `sqrt(βᵢ / (ωμ0μr))` diverges (`βᵢ = -iπ/(aL)` and `Zᵢ = 0` there).
@@ -381,17 +394,6 @@ coefficients (see [`WavePort`](@ref)). A zero, negative or nonfinite `ω` is an 
 function s_parameters(model, ω::Real, U::AbstractMatrix)
     ω = _frequency(ω)
     _check_not_at_cutoff(model, ω)
-    ports = model.ports
-    np = length(ports)
-    S = zeros(ComplexF64, np, np)
-    for j in 1:np
-        _, wj, shiftj = _port_wave(model, ports[j], ω, view(U, :, j))
-        for i in 1:np
-            c, wi, shifti = _port_wave(model, ports[i], ω, view(U, :, j))
-            S[i, j] = (c - (i == j)) * wi / wj * shifti * shiftj
-            typeof(ports[i]) === typeof(ports[j]) ||
-                (S[i, j] *= _common_scale(model, ports[i], ω) / _common_scale(model, ports[j], ω))
-        end
-    end
-    return S
+    np = length(model.ports)
+    return _scattering!(zeros(ComplexF64, np, np), model, model.ports, ω, U)
 end
