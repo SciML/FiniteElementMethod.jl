@@ -68,6 +68,17 @@ end
 (interp::AllocatingOnlyLinear)(tvals, idxs, deriv, p, continuity::Symbol = :left) =
     interp.inner(tvals, idxs, deriv, p, continuity)
 
+struct AllocatingOnlySolution{S, P} <: SciMLBase.AbstractTimeseriesSolution{Float64, 2, Vector{Vector{Float64}}}
+    inner::S
+    props::P
+end
+Base.getproperty(sol::AllocatingOnlySolution, key::Symbol) = getproperty(getfield(sol, :props), key)
+Base.propertynames(sol::AllocatingOnlySolution, private::Bool = false) = propertynames(getfield(sol, :props), private)
+function (sol::AllocatingOnlySolution)(t, deriv = Val{0})
+    deriv isa Type{<:Val} || throw(ArgumentError("derivative must be a Val type"))
+    return getfield(sol, :inner)(t, deriv)
+end
+
 # Two saved states of (1 + 2t) (x + 2y), linearly interpolated in time.
 function affine_series(T = Float64; interpolator = nothing)
     grid = with_inlet(square_grid(2))
@@ -790,6 +801,50 @@ end
     @test sol([0.25, 0.5], 0.2, 0.3; dv = U) ≈ [1.2, 1.6]
     @test sol([0.25, 0.5], Γ; dv = U) ≈ [0.0 1.5 3.0; 0.0 2.0 4.0]
     @test sol([big"0.25"], 0.2, 0.3; dv = U) isa Vector{BigFloat}
+end
+
+@testset "Allocating-only outer solution remains supported" begin
+    sol, (; t, x, y, u) = affine_series()
+    raw = sol.original_sol
+    props = (; raw.u, raw.t, raw.prob, raw.alg, raw.errors, raw.dense, raw.tslocation, raw.retcode, raw.stats)
+    U = u(t, x, y)
+    for properties in (props, (; props..., raw.interp))
+        wrapped = SciMLBase.PDETimeSeriesSolution(AllocatingOnlySolution(raw, properties), sol.disc_data)
+        @test wrapped(0.25, 0.2, 0.3; dv = U) ≈ 1.2
+        @test wrapped([0.25, 0.5], 0.2, 0.3; dv = U) ≈ [1.2, 1.6]
+    end
+end
+
+@testset "Hermite queries preserve the saved derivative scalar type" begin
+    sol, (; t, x, y, u, Γ) = affine_series()
+    raw = sol.original_sol
+    G = first(raw.u)
+    U = u(t, x, y)
+    function hermite(a)
+        slopes = [4a .* G, -4a .* G]
+        raw_hermite = SciMLBase.build_solution(raw.prob, DFBDF(), raw.t, [G, G], slopes)
+        return SciMLBase.wrap_sol(raw_hermite)
+    end
+    point(a, time) = hermite(a)(time, 0.0, 0.5; dv = U)
+    a = big"1e-30"
+    @test (point(a, 0.25) - point(zero(a), 0.25)) / a ≈ 0.75
+    @test (point(a, [0.0, 0.25]) - point(zero(a), [0.0, 0.25])) / a ≈ [0, 0.75]
+    for time in (0.25, [0.25])
+        @test ForwardDiff.derivative(a -> sum(hermite(a)(time, 0.2, 0.3; dv = U)), 0.5) ≈ 0.6
+        @test ForwardDiff.derivative(a -> maximum(hermite(a)(time, Γ; dv = U)), 0.5) ≈ 1.5
+        @test sum(hermite(1im)(time, 0.2, 0.3; dv = U)) ≈ 0.8 + 0.6im
+    end
+end
+
+@testset "Dense point batches write into one output matrix" begin
+    sol, (; t, x, y, u) = affine_series()
+    U = u(t, x, y)
+    ts = range(0.0, 1.0; length = 64)
+    xs, ys = range(0.1, 0.9; length = 128), range(0.1, 0.9; length = 96)
+    values = sol(ts, xs, ys; dv = U)
+    @test size(values) == (length(ts), length(xs), length(ys))
+    @test values ≈ [(1 + 2tk) * (xk + 2yk) for tk in ts, xk in xs, yk in ys]
+    @test (@allocated sol(ts, xs, ys; dv = U)) < 2.5 * sizeof(values)
 end
 
 @testset "Empty time queries accept empty saved states" begin

@@ -548,27 +548,18 @@ Base.getindex(A::FEMSolution, sym::Num, args...) = A[sym][args...]
 _values_eltype(A::FEMTimeSolution) = eltype(eltype(A.original_sol.u))
 _values_eltype(A::FEMSteadySolution) = eltype(A.original_sol.u)
 
-_time_eltype(ts) = isconcretetype(eltype(ts)) ? eltype(ts) :
-    mapreduce(typeof, promote_type, ts; init = Union{})
-
-function _supports_mutating_interpolation(sol, buf, t)
-    applicable(sol, buf, t) || return false
-    hasproperty(sol, :interp) || return true
-    p = hasproperty(sol, :prob) && hasproperty(sol.prob, :p) ? sol.prob.p : nothing
-    return applicable(sol.interp, buf, t, nothing, Val{0}, p, :left)
-end
-
 function _query_states(A::FEMTimeSolution, ts)
     sol, md = A.original_sol, A.disc_data
     states = _states(md, (sol(t) for t in ts))
     isempty(ts) && return states
-    T = promote_type(_values_eltype(A), _time_eltype(ts), _time_eltype(sol.t))
-    isconcretetype(T) || return states
-    buf = similar(first(sol.u), T)
-    times = isconcretetype(eltype(ts)) ? (first(ts),) : ts
-    all(t -> _supports_mutating_interpolation(sol, buf, t), times) || return states
+    sol isa SciMLBase.DAESolution || return states
+    # A concrete inferred result includes promotion from all interpolation data, including slopes.
+    V = Base.promote_op(sol, eltype(ts))
+    isconcretetype(V) && V <: Vector || return states
+    buf = V(undef, length(first(sol.u)))
+    applicable(sol.interp, buf, first(ts), nothing, Val{0}, sol.prob.p, :left) || return states
     # Each evaluator consumes the buffer before the next interpolation overwrites it.
-    return _states(md, ((sol(buf, t); buf) for t in ts))
+    return _states(md, ((sol(buf, t, Val{0}); buf) for t in ts))
 end
 
 function _check_time_span(A::FEMTimeSolution, ts)
@@ -655,12 +646,36 @@ function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
     end
     pts, pshape = _points(md, xs)
     ph = _located(A, pts, outside)
-    rows = [
+    rows = (
         g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
             _point_gradient(ph, md, f, g[2], U) for U in states
-    ]
-    out = isempty(rows) ? Matrix{_values_eltype(A)}(undef, 0, length(pts)) : permutedims(reduce(hcat, rows))
-    return _shaped(out, tshape, pshape, _time_last(md, f))
+    )
+    time_last = !isempty(tshape) && _time_last(md, f)
+    out = _sample_matrix(rows, length(pts), time_last, _values_eltype(A))
+    shape = time_last ? (pshape..., tshape...) : (tshape..., pshape...)
+    return isempty(shape) ? only(out) : reshape(out, shape)
+end
+
+function _sample_matrix(rows, npoints, time_last, ::Type{T}) where {T}
+    nt = length(rows)
+    dims = time_last ? (npoints, nt) : (nt, npoints)
+    item = iterate(rows)
+    item === nothing && return Matrix{T}(undef, dims)
+    out = Matrix{eltype(first(item))}(undef, dims)
+    slices = time_last ? eachcol(out) : eachrow(out)
+    for k in 1:nt
+        row, cursor = item
+        if eltype(row) !== eltype(out)
+            prefix = AbstractVector[slices[j] for j in 1:(k - 1)]
+            push!(prefix, row)
+            append!(prefix, Iterators.rest(rows, cursor))
+            stacked = reduce(hcat, prefix)
+            return time_last ? stacked : permutedims(stacked)
+        end
+        copyto!(slices[k], row)
+        item = iterate(rows, cursor)
+    end
+    return out
 end
 
 # `out` is `nt × npoints`; the time axis goes last for a time-last result.
