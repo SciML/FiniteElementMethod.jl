@@ -242,6 +242,13 @@ end
         @test_logs discretize(neumann_system(Ω; eq = laplacian(u(x, y)) - u(x, y)^3 ~ 4), FEMDiscretization(Ω))
     end
 
+    @testset "a conservative nonlinear flux can be pinned" begin
+        eq = Dx(Dx(u(x, y))^3) + Dy(Dy(u(x, y))^3) ~ 0
+        @named flux = PDESystem([eq], Equation[], [(x, y) ∈ Ω], [x, y], [u(x, y)], [])
+        prob = discretize(flux, FEMDiscretization(Ω; pin = [u => (0.0, 0.0)], boundary_check = :off))
+        @test prob isa SciMLBase.NonlinearProblem
+    end
+
     @testset "the pressure of an enclosed Stokes flow" begin
         # u* = (y², x²) is divergence free, Δu* = (2, 2) and p* = x + y - 1 has ∇p* = (1, 1), so Δu* - ∇p* = (1, 1);
         # both are exact in Taylor–Hood P2/P1. The velocity is prescribed on every side, so the pressure is free up to a constant.

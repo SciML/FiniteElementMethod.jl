@@ -381,11 +381,13 @@ function _substitute_parameters(ex, slots, pvals)
     return substitute(ex, Dict{Any, Any}(unwrap(P) => v for (P, v) in zip(slots.P, pvals)))
 end
 
+_vanishes(ex) = isequal(_unwrap_arg(ex), 0)
+
 function _shift_dependent(ex, U)
     _depends(ex, [U]) || return false
     shift = Symbolics.variable(gensym(:shift))
     moved = substitute(ex, Dict{Any, Any}(unwrap(U) => unwrap(U) + shift))
-    return !isequal(Symbolics.simplify(Symbolics.expand(moved - ex)), 0)
+    return !_vanishes(Symbolics.simplify(Symbolics.expand(moved - ex)))
 end
 
 # Adding a constant to field `f` changes only its value slot. Any remaining change of a state-dependent weak term
@@ -419,7 +421,7 @@ function _nonlinear_rows_vanish(wf, f, pvals)
     return all([wf.volume; wf.facet]) do term
         (term.eq == f && term.kind === :nonlinear) || return true
         ex = _substitute_parameters(unwrap(term.integrand), slots, pvals)
-        return isequal(Symbolics.expand(substitute(ex, rules)), 0)
+        return _vanishes(Symbolics.expand(substitute(ex, rules)))
     end
 end
 
