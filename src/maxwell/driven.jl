@@ -175,9 +175,11 @@ function _tet_coords(grid, cell, p)
     inside = !outside && (exact && all(s .* volumes .> bounds) || (_exact_least_barycentric(x, p) >= 0)::Bool)
     return ξ, λ, inside
 end
-# Base rounds a `Rational{BigInt}` through `BigFloat`, so a low ambient precision is raised for the offsets.
-_exact_offset(p, x, T) = setprecision(BigFloat, max(precision(BigFloat), 256)) do
-    Ferrite.Vec{3, T}(ntuple(i -> T(_rational(p[i]) - _rational(x[i])), 3))
+# Base rounds a `Rational{BigInt}` through `BigFloat`, so a low ambient precision is raised for the offsets. Only then
+# is the precision set: before Julia 1.11 it is global state.
+function _exact_offset(p, x, T)
+    offset() = Ferrite.Vec{3, T}(ntuple(i -> T(_rational(p[i]) - _rational(x[i])), 3))
+    return precision(BigFloat) < 256 ? setprecision(offset, BigFloat, 256) : offset()
 end
 # An irrational coordinate such as π has no exact rational value; its 256-bit `BigFloat` approximation stands in for
 # it, whatever the ambient precision.
