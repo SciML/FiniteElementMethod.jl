@@ -479,12 +479,12 @@ function replace_essential_mass_rows!(M, slaves)
     return M
 end
 
-function project_essential!(u, constraints, t)
+function project_essential!(u, constraints, t, transient)
     constraints === nothing && return u
     for cond in constraints.conditions, node in cond.nodes
         c = cond.compiled
         _project_node!(u, c, node, constraints.pvals, t)
-        if c.time_dependent
+        if transient
             field = findfirst(==(node.slave), node.dofs)
             derivative = _eval_essential(c.dB[field], node, u, constraints.pvals, t)
             iszero(derivative) && throw(

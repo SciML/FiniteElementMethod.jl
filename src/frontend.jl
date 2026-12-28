@@ -541,7 +541,7 @@ function _lower(pdesys, disc::FEMDiscretization)
     for (m, s) in ops.ties
         u0[m] = u0[s]
     end
-    project_essential!(u0, constraints, t0)
+    project_essential!(u0, constraints, t0, !steady)
     elimination = nothing
     unknown_u0 = u0
     if disc.dirichlet === :eliminate

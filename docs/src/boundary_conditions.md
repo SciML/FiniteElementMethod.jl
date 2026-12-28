@@ -124,9 +124,10 @@ data for some of its fields on the same piece. It needs at least one field witho
 data there. Two general essential conditions on one piece cannot share a field, and an
 involved field cannot have an explicit Neumann or Robin condition on that piece.
 At a shared node, identical general residuals use one row. Distinct general residuals need
-separate free dofs. A time-dependent residual must have a nonzero derivative with respect to
-the selected dof at the projected initial value. For example, `u(t, Γ)^2 ~ t^2` is rejected
-when initialized with `t = 0` and `u = 0`.
+separate free dofs. In a transient system, every general essential residual must have a nonzero
+derivative with respect to the selected dof at the projected initial value, including when time
+enters through another field's trace. For example, `u(t, Γ)^2 ~ t^2` is rejected when initialized
+with `t = 0` and `u = 0`.
 `test/Interface/essential.jl` runs the three forms above.
 
 With default solver settings these rows hold to about the solver tolerance; see "Exact
