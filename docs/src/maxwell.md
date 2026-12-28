@@ -69,6 +69,28 @@ or a non-positive `mu_r` at a port is rejected, because the power-wave normalisa
 impedance and the outward power of the TE10 mode is `Re(β/μr) > 0` only for positive `μr` and `εr`. Put loss behind the port, not in its face, and a
 facet cannot belong to two ports, to both a port and an `absorbing` set, or to both `pec` and an `absorbing` set.
 
+### Solving through LinearSolve.jl and on a GPU
+
+[`LinearSolveSolver`](@ref) solves each frequency of [`solve_sweep`](@ref) with a
+[LinearSolve.jl](https://docs.sciml.ai/LinearSolve/stable/) algorithm, all port excitations as one matrix right-hand
+side. Its `matrix` and `rhs` functions move the arrays to a device; on an NVIDIA GPU LinearSolve's sparse LU is
+[cuDSS](https://developer.nvidia.com/cudss):
+
+```julia
+using CUDA, CUDSS, LinearSolve
+using CUDA.cuSPARSE: CuSparseMatrixCSR
+solver = LinearSolveSolver(LUFactorization(); matrix = CuSparseMatrixCSR, rhs = CuArray)
+sweep = solve_sweep(model, 2π .* (8.0e9:0.5e9:12.0e9); solver)
+```
+
+Assembly stays on the CPU. Pass `LUFactorization()` explicitly: without `using CUDSS` it is an error, while the
+LinearSolve default falls back to an iterative solver. cuDSS may perturb a zero pivot instead of failing;
+`LUFactorization(residualsafety = true)` asks LinearSolve to check the residual.
+
+The `MaxwellGPU` test group compares this sweep with UMFPACK on a WR-90 guide where `CUDA.functional()` holds. It
+needs an NVIDIA GPU: CI declares a self-hosted `gpu` runner for it, and on any other CUDA machine it runs with
+`GROUP=MaxwellGPU julia --project=. -e 'using Pkg; Pkg.test()'`.
+
 ## Resonant modes
 
 [`maxwell_eigenmodes`](@ref) finds the modes nearest a target frequency by shift-invert Arnoldi, with the
@@ -105,6 +127,7 @@ FiniteElementMethod.WavePortData
 solve_sweep
 MaxwellSweep
 FiniteElementMethod.umfpack_solver
+LinearSolveSolver
 FiniteElementMethod.tangential_mass
 FiniteElementMethod.port_excitations
 FiniteElementMethod.s_parameters

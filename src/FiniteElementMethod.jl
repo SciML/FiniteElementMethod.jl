@@ -14,6 +14,8 @@ using DomainSets: DomainSets
 using Ferrite: Ferrite, Lagrange, RefLine, RefTriangle, RefQuadrilateral, RefTetrahedron, RefHexahedron
 using ForwardDiff: ForwardDiff
 using LinearAlgebra: cross, dot, eigen, I, lu, lu!, mul!, norm, opnorm, SingularException, Symmetric
+# Loaded for the `LinearProblem` algorithms that `LinearSolveSolver` hands to `SciMLBase.solve!`.
+import LinearSolve
 using ModelingToolkit: ModelingToolkit, @parameters, @variables, Differential, MTKParameters,
     ProblemTypeCtx, System, complete, getmetadata
 using NonlinearSolveFirstOrder: NewtonRaphson
@@ -60,9 +62,10 @@ include("maxwell/driven.jl")
 include("maxwell/eigen.jl")
 include("maxwell/sweep.jl")
 include("maxwell/adjoint.jl")
+include("maxwell/linearsolve.jl")
 export MaxwellMaterial, MaxwellModel, MaxwellTerm, maxwell_operator, maxwell_operator!
 export MaxwellSolution, driven_problem, solve_driven, field_values, maxwell_eigenmodes
-export WavePort, MaxwellSweep, solve_sweep
+export WavePort, MaxwellSweep, solve_sweep, LinearSolveSolver
 export MaxwellSensitivities, s_parameter_sensitivities, adjoint_gradient
 
 include("precompile.jl")

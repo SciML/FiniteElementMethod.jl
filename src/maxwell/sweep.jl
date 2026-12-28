@@ -41,9 +41,9 @@ The scattering matrix of the [`WavePort`](@ref)s of `model` at each angular freq
 as a [`MaxwellSweep`](@ref). Each frequency recombines the nonzero values of one operator matrix with
 [`maxwell_operator!`](@ref), applies the PEC constraints, and solves for all port excitations at once with
 `solver(A, B, cache)` (see [`FiniteElementMethod.umfpack_solver`](@ref)), which may keep its factorisation
-between frequencies in `cache`. `fields = true` keeps the solutions (`ndofs × nports` complex values per
-frequency). An empty `omegas` gives an empty sweep. Frequencies must be real and are rounded to `Float64`
-before solving.
+between frequencies in `cache`; [`LinearSolveSolver`](@ref) solves through LinearSolve.jl instead.
+`fields = true` keeps the solutions (`ndofs × nports` complex values per frequency). An empty `omegas` gives an
+empty sweep. Frequencies must be real and are rounded to `Float64` before solving.
 """
 function solve_sweep(model::MaxwellModel, omegas; fields::Bool = false, solver = umfpack_solver)
     isempty(model.ports) && throw(ArgumentError("the model has no wave ports"))
