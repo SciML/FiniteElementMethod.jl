@@ -7,6 +7,7 @@ using JET
 # `Ferrite.dirichlet_facetdof_indices` (a facet's local nodes) has no public spelling in Ferrite 1.
 # `Ferrite.reference_coordinates` (the local coordinates of a cell's nodes) has no public spelling in Ferrite 1.
 # `Ferrite.get_node_ids` (a cell's node numbers, which custom cells implement) is documented but not declared `public`.
+# `Ferrite.getfieldnames` and `getfieldinterpolation` (a subdomain's fields) are documented but not declared `public`.
 # `Ferrite.vertices`, `reference_facets` and `getrefdim` (the corner nodes of a cell, of its facets, and the
 # dimension of its reference shape) identify the facets of a submesh and have no public spelling in Ferrite 1.
 # ModelingToolkit re-exports these ModelingToolkitBase names; on Julia 1.10 `Base.which` reports
@@ -22,7 +23,7 @@ run_qa(
             ignore = (
                 :FieldWise, :derivative, :Dual, :Partials, :value, :partials, :dirichlet_facetdof_indices,
                 :vertices, :reference_facets, :getrefdim, :reference_coordinates,
-                :get_node_ids,
+                :get_node_ids, :getfieldnames, :getfieldinterpolation,
             ),
         ),
         all_explicit_imports_via_owners = (; ignore = LTS_MTK_OWNER),
