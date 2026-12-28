@@ -74,10 +74,10 @@ struct AllocatingOnlySolution{S, P} <: SciMLBase.AbstractTimeseriesSolution{Floa
 end
 Base.getproperty(sol::AllocatingOnlySolution, key::Symbol) = getproperty(getfield(sol, :props), key)
 Base.propertynames(sol::AllocatingOnlySolution, private::Bool = false) = propertynames(getfield(sol, :props), private)
-function (sol::AllocatingOnlySolution)(t, deriv = Val{0})
-    deriv isa Type{<:Val} || throw(ArgumentError("derivative must be a Val type"))
-    return getfield(sol, :inner)(t, deriv)
+function (sol::AllocatingOnlySolution)(t, ::Type{D} = Val{0}) where {D <: Val}
+    return getfield(sol, :inner)(t, D)
 end
+(::AllocatingOnlySolution)(t, deriv::Real) = throw(ArgumentError("derivative must be a Val type"))
 
 # Two saved states of (1 + 2t) (x + 2y), linearly interpolated in time.
 function affine_series(T = Float64; interpolator = nothing)
