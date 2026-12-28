@@ -5,6 +5,7 @@ using OrdinaryDiffEqBDF: NLNewton
 using ModelingToolkit: t_nounits as t
 using Ferrite: Ferrite, Vec, PointEvalHandler, evaluate_at_points
 using SciMLBase: SciMLBase
+using LinearAlgebra: ⋅
 using Test
 
 include(joinpath(@__DIR__, "..", "lshape.jl"))
@@ -12,14 +13,15 @@ include(joinpath(@__DIR__, "..", "lshape.jl"))
 @testset "API example on the Gmsh L-shape" begin
     @parameters k α
     @variables x y u(..)
-    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    Dt = Differential(t)
+    grad = Grad([x, y])
 
     grid = lshape_grid()                   # Gmsh physical groups "inlet", "wall", "outlet" become facet sets
     Ω = MeshDomain(grid)
     Γ_in, Γ_wall, Γ_out = boundarypiece.(Ω, (:inlet, :wall, :outlet))
     Dn_wall, Dn_out = NormalDerivative(Γ_wall), NormalDerivative(Γ_out)
 
-    eqs = [Dt(u(t, x, y)) ~ Dx(k * Dx(u(t, x, y))) + Dy(k * Dy(u(t, x, y))) + 1]
+    eqs = [Dt(u(t, x, y)) ~ grad ⋅ (k * grad(u(t, x, y))) + 1]
     bcs = [
         u(t, Γ_in) ~ sin(t),
         Dn_wall(u(t, Γ_wall)) ~ 0,
@@ -31,6 +33,17 @@ include(joinpath(@__DIR__, "..", "lshape.jl"))
 
     disc = FEMDiscretization(Ω, t; spaces = Dict(u => Lagrange{RefTriangle, 1}()))
     tbuild = @elapsed prob = discretize(pdesys, disc)
+
+    @testset "the operator form assembles to the system of its Differential expansion" begin
+        Dx, Dy = Differential(x), Differential(y)
+        expanded = [Dt(u(t, x, y)) ~ Dx(k * Dx(u(t, x, y))) + Dy(k * Dy(u(t, x, y))) + 1]
+        @named hand = PDESystem(expanded, bcs, domains, [t, x, y], [u(t, x, y)], [k => 2.0, α => 5.0])
+        hand_prob = discretize(hand, disc)
+        @test prob.u0 == hand_prob.u0
+        state = sin.(eachindex(prob.u0))
+        residual(prob) = (r = zero(state); prob.f(r, cos.(eachindex(state)), state, prob.p, 0.3); r)
+        @test residual(prob) ≈ residual(hand_prob)
+    end
     tsolve = @elapsed sol = solve(prob, DFBDF())
     @info "API example" ndofs = length(prob.u0) tbuild tsolve
 

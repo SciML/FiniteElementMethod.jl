@@ -24,4 +24,3 @@ jobs:
           script: "benchmarks/benchmarks.jl"
           tune: "true"
           extra-pkgs: "ModelingToolkit,DomainSets,SciMLBase,Ferrite"
-          job-summary: "${{ github.event.pull_request.head.repo.fork }}"

@@ -12,10 +12,14 @@ const _PERIODIC_FORM = "a condition relating traces on two boundary pieces must 
 
 _unwrap_arg(a) = SymbolicUtils.unwrap_const(unwrap(a))
 
-function _walk(f, ex)
+# Calls `f` once on each distinct subexpression of `ex`: one that occurs many times is stored once, and following every
+# occurrence takes time exponential in the depth of `c = sin(c) + cos(c)`.
+function _walk(f, ex, seen = Base.IdSet{Any}())
     ex = _unwrap_arg(ex)
+    ex in seen && return nothing
+    push!(seen, ex)
     f(ex)
-    SymbolicUtils.iscall(ex) && foreach(a -> _walk(f, a), SymbolicUtils.arguments(ex))
+    SymbolicUtils.iscall(ex) && foreach(a -> _walk(f, a, seen), SymbolicUtils.arguments(ex))
     return nothing
 end
 
@@ -169,12 +173,13 @@ function _paired(an, eqs, ctx, disc)
     an.nfields == length(eqs) ||
         throw(ArgumentError("the system has $(length(eqs)) equations for $(an.nfields) dependent variables"))
     explicit = Dict{Int, Int}()
-    for (eq, dv) in disc.pairing
+    for (eq, dv) in _lowered_options(disc.pairing)
         e = findfirst(x -> isequal(x, eq), eqs)
         e === nothing && throw(ArgumentError("pairing key $eq is not an equation of the system"))
         f = findfirst(op -> isequal(op, _field_op(dv)), ctx.ops)
         f === nothing && throw(ArgumentError("pairing value $dv is not a dependent variable of the system"))
-        explicit[e] = f
+        get!(explicit, e, f) == f ||
+            throw(ArgumentError("the pairing keys name the equation $eq more than once, with different dependent variables"))
     end
     # A steady system has no time derivatives to pair by, so the unnamed equations take the
     # unnamed fields in declared order.
@@ -463,14 +468,16 @@ end
 
 function _lower(pdesys, disc::FEMDiscretization)
     _check_domains(pdesys, disc)
-    sys, replaced = PDEBase.make_pdesys_compatible(pdesys)
+    lowered, spans = _lowered_system(pdesys)
+    sys, replaced = PDEBase.make_pdesys_compatible(lowered)
     v = PDEBase.VariableMap(sys, disc; replaced_vars = replaced)
     PDEBase.interface_errors(sys, v, disc)
     ctx = StrongForm.SlotContext(sys, v)
     periodic, bcs = _split_periodic(sys.bcs, ctx, disc.time)
     boundarymap = _boundary_map(bcs, v, disc)
     ics, _ = PDEBase.split_ics_bcs(boundarymap, v, disc)
-    an = _paired(StrongForm.analyse(sys, v, boundarymap; ibp = disc.ibp), pdesys.eqs, ctx, disc)
+    strong = StrongForm.analyse(sys, v, boundarymap; ibp = _lowered_options(disc.ibp, spans))
+    an = _paired(strong, lowered.eqs, ctx, disc)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
     _check_periodic_conflicts(periodic, an, ctx)
     test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
