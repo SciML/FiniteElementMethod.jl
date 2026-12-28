@@ -553,8 +553,11 @@ function _query_states(A::FEMTimeSolution, ts)
     states = _states(md, (sol(t) for t in ts))
     isempty(ts) && return states
     sol isa SciMLBase.DAESolution || return states
+    isconcretetype(eltype(ts)) || return states
     # A concrete inferred result includes promotion from all interpolation data, including slopes.
-    V = Base.promote_op(sol, eltype(ts))
+    inferred = code_typed(sol, (eltype(ts),); optimize = false)
+    length(inferred) == 1 || return states
+    V = last(only(inferred))
     isconcretetype(V) && V <: Vector || return states
     buf = V(undef, length(first(sol.u)))
     applicable(sol.interp, buf, first(ts), nothing, Val{0}, sol.prob.p, :left) || return states
