@@ -653,10 +653,14 @@ function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
         g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
             _point_gradient(ph, md, f, g[2], U) for U in states
     )
-    time_last = !isempty(tshape) && _time_last(md, f)
+    if isempty(tshape)
+        row = only(rows)
+        return isempty(pshape) ? only(row) : reshape(row, pshape)
+    end
+    time_last = _time_last(md, f)
     out = _sample_matrix(rows, length(pts), time_last, _values_eltype(A))
     shape = time_last ? (pshape..., tshape...) : (tshape..., pshape...)
-    return isempty(shape) ? only(out) : reshape(out, shape)
+    return reshape(out, shape)
 end
 
 function _sample_matrix(rows, npoints, time_last, ::Type{T}) where {T}
