@@ -175,10 +175,14 @@ function _tet_coords(grid, cell, p)
     inside = !outside && (exact && all(s .* volumes .> bounds) || (_exact_least_barycentric(x, p) >= 0)::Bool)
     return ξ, λ, inside
 end
-_exact_offset(p, x, T) = Ferrite.Vec{3, T}(ntuple(i -> T(_rational(p[i]) - _rational(x[i])), 3))
-# An irrational coordinate such as π has no exact rational value; its `BigFloat` approximation stands in for it.
+# Base rounds a `Rational{BigInt}` through `BigFloat`, so a low ambient precision is raised for the offsets.
+_exact_offset(p, x, T) = setprecision(BigFloat, max(precision(BigFloat), 256)) do
+    Ferrite.Vec{3, T}(ntuple(i -> T(_rational(p[i]) - _rational(x[i])), 3))
+end
+# An irrational coordinate such as π has no exact rational value; its 256-bit `BigFloat` approximation stands in for
+# it, whatever the ambient precision.
 _rational(c) = Rational{BigInt}(c)
-_rational(c::AbstractIrrational) = Rational{BigInt}(BigFloat(c))
+_rational(c::AbstractIrrational) = setprecision(() -> Rational{BigInt}(BigFloat(c)), BigFloat, 256)
 _det3(a, b, c) = a[1] * (b[2] * c[3] - b[3] * c[2]) - a[2] * (b[1] * c[3] - b[3] * c[1]) + a[3] * (b[1] * c[2] - b[2] * c[1])
 _perm3(a, b, c) = abs(a[1]) * (abs(b[2] * c[3]) + abs(b[3] * c[2])) + abs(a[2]) * (abs(b[1] * c[3]) + abs(b[3] * c[1])) +
     abs(a[3]) * (abs(b[1] * c[2]) + abs(b[2] * c[1]))
