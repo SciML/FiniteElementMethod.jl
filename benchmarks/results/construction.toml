@@ -2,34 +2,34 @@ benchmark = "(c) problem construction time, numeric path against ModelingToolkit
 description = "discretize(pdesys, FEMDiscretization(Ω, t)) for a P1 heat equation with Dirichlet conditions, minimum of 3 calls after a first call"
 
 [cold_first_call]
-seconds = 34.474580772
+seconds = 5.361304656
 unknowns = 2500
 
 [environment]
-cpu = "AMD EPYC 7763 64-Core Processor"
+cpu = "AMD EPYC 7513 32-Core Processor"
 cpu_threads = 4
-date = "2026-11-23T04:29:09.383Z"
-git_sha = "42bbb1cd404c0cdb303d92258c4b7b6480ec687e"
-julia = "1.13.4"
+date = "2026-12-28T07:02:05.161Z"
+git_sha = "09017ede02aa6ecc10a559c72038dc06a3dde178"
+julia = "1.13.5"
 julia_threads = 1
-origin = "GitHub Actions run 45109978779 (Linux, shared runner)"
+origin = "GitHub Actions run 52221861291 (Linux, shared runner)"
 os = "Linux x86_64-linux-gnu"
 
     [environment.packages]
     Dates = "1.11.0"
     DomainSets = "0.8.3"
     Ferrite = "1.7.0"
-    FiniteElementMethod = "0.1.0 (path, see git_sha)"
+    FiniteElementMethod = "0.1.10 (path, see git_sha)"
     LinearAlgebra = "1.13.0"
-    MethodOfLines = "1.6.0"
-    ModelingToolkit = "11.46.1"
-    OrdinaryDiffEqBDF = "2.4.14"
-    PDEBase = "0.1.42"
-    PDESystemLibrary = "0.1.11"
+    MethodOfLines = "1.9.15"
+    ModelingToolkit = "11.50.0"
+    OrdinaryDiffEqBDF = "2.7.3"
+    PDEBase = "0.1.54"
+    PDESystemLibrary = "0.1.16"
     Pkg = "1.13.0"
     Printf = "1.11.0"
-    SciMLBase = "3.58.0"
-    Symbolics = "7.49.0"
+    SciMLBase = "3.63.10"
+    Symbolics = "7.56.1"
     TOML = "1.0.3"
 
 [mtk_codegen]
@@ -39,8 +39,8 @@ status = "not available today: codegen = :mtk is reserved until the upstream blo
 upstream_blockers = ["ModelingToolkit #5121", "ModelingToolkit #5312", "ModelingToolkit #5327", "ModelingToolkit #5325", "ModelingToolkit #5328", "SciMLBase #1602"]
 
 [[rows]]
-numeric_s = 0.036224302
+numeric_s = 0.03681736
 unknowns = 2500
 [[rows]]
-numeric_s = 0.104795689
+numeric_s = 0.122054315
 unknowns = 10000
