@@ -13,7 +13,7 @@ using DiffEqBase: BrownFullBasicInit
 using DomainSets: DomainSets
 using Ferrite: Ferrite, Lagrange, RefLine, RefTriangle, RefQuadrilateral, RefTetrahedron, RefHexahedron
 using ForwardDiff: ForwardDiff
-using LinearAlgebra: cross, dot, eigen, I, lu, lu!, mul!, norm, opnorm, SingularException, Symmetric
+using LinearAlgebra: cross, Diagonal, dot, eigen, I, lu, lu!, mul!, norm, opnorm, SingularException, Symmetric
 using ModelingToolkit: ModelingToolkit, @parameters, @variables, Differential, MTKParameters,
     ProblemTypeCtx, System, complete, getmetadata
 using NonlinearSolveFirstOrder: NewtonRaphson
@@ -54,6 +54,7 @@ export MeshDomain, Region, boundarypiece, boundarypieces, NormalDerivative
 export Weighted
 
 # Frequency-domain Maxwell: a separate entry point assembled directly on Ferrite, not through the PDESystem front end.
+include("maxwell/lumped.jl")
 include("maxwell/ports.jl")
 include("maxwell/model.jl")
 include("maxwell/driven.jl")
@@ -62,8 +63,12 @@ include("maxwell/sweep.jl")
 include("maxwell/adjoint.jl")
 export MaxwellMaterial, MaxwellModel, MaxwellTerm, maxwell_operator, maxwell_operator!
 export MaxwellSolution, driven_problem, solve_driven, field_values, maxwell_eigenmodes
-export WavePort, MaxwellSweep, solve_sweep
+export WavePort, LumpedPort, MaxwellSweep, solve_sweep
 export MaxwellSensitivities, s_parameter_sensitivities, adjoint_gradient
+# `public` does not parse before Julia 1.11.
+@static if VERSION >= v"1.11.0-DEV.469"
+    eval(Expr(:public, :LumpedPortData, :port_voltage, :port_current, :z_parameters))
+end
 
 include("precompile.jl")
 
