@@ -4,7 +4,8 @@
 struct KrylovKitEigensolver end
 
 # `_eigsolve(solver, op, x0, nev; krylovdim, tol, maxiter) -> (values, vectors)`: the `nev` eigenpairs of
-# largest magnitude of the linear map `op` from the start vector `x0`. The KrylovKit extension implements it for
+# largest magnitude of the linear map `op` from the start vector `x0`; fewer than `nev` are returned only when the
+# Krylov space of `x0` is an invariant subspace of smaller dimension. The KrylovKit extension implements it for
 # `KrylovKitEigensolver()`; without that package loaded only this fallback exists.
 function _eigsolve(solver, op, x0, nev; kwargs...)
     throw(ArgumentError("maxwell_eigenmodes needs an eigensolver: run `using KrylovKit` first"))
@@ -25,9 +26,9 @@ function _discrete_gradient(model)
     dhn = Ferrite.DofHandler(grid)
     Ferrite.add!(dhn, :phi, ip)
     Ferrite.close!(dhn)
-    qr = Ferrite.QuadratureRule{RefTetrahedron}(2)
-    cve, cvn = Ferrite.CellValues(qr, _NEDELEC), Ferrite.CellValues(qr, ip)
-    nq, ne, nn = Ferrite.getnquadpoints(qr), Ferrite.getnbasefunctions(cve), Ferrite.getnbasefunctions(cvn)
+    rule = Ferrite.QuadratureRule{RefTetrahedron}(2)
+    cve, cvn = Ferrite.CellValues(rule, _NEDELEC), Ferrite.CellValues(rule, ip)
+    nq, ne, nn = Ferrite.getnquadpoints(rule), Ferrite.getnbasefunctions(cve), Ferrite.getnbasefunctions(cvn)
     N, g = zeros(3nq, ne), zeros(3nq)
     rows, cols, vals = Int[], Int[], Float64[]
     for (ce, cn) in zip(Ferrite.CellIterator(dh), Ferrite.CellIterator(dhn))
@@ -36,12 +37,13 @@ function _discrete_gradient(model)
         for q in 1:nq, i in 1:ne
             N[(3q - 2):(3q), i] .= Ferrite.shape_value(cve, q, i)
         end
+        FN = qr(N)
         for a in 1:nn
             for q in 1:nq
                 g[(3q - 2):(3q)] .= Ferrite.shape_gradient(cvn, q, a)
             end
             # The gradient lies in the Nédélec space exactly, so the least-squares coefficients are integers.
-            c = round.(N \ g)
+            c = round.(FN \ g)
             for i in 1:ne
                 iszero(c[i]) && continue
                 push!(rows, Ferrite.celldofs(ce)[i])
@@ -182,9 +184,11 @@ shift-invert Arnoldi: one sparse LU of `Kc - σ Mε` at `σ` from `target_freque
 lossy), with KrylovKit's `eigsolve` on `u ↦ (Kc - σ Mε) \\ (Mε u)`. Shift-invert ranks modes by distance in
 `λ ∝ ω²`, so it computes at least `2nev` candidates, enough to contain the `nev` nearest in `ω`, and returns
 those; `krylovdim` grows with the candidate count. A Krylov space from one starting vector holds one vector per
-distinct eigenvalue, so repeated eigenvalues (such as those of disconnected or symmetric parts) would be found once;
-after the first pass the search is therefore restarted from vectors M-orthogonal to everything found, until a restart
-finds nothing nearer than the current `nev`-th mode (at most `nev` restarts), which preserves multiplicities. The
+distinct eigenvalue, so repeated eigenvalues (such as those of disconnected or symmetric parts) would be found once.
+Where such a space is exhausted before it holds the candidates asked for, the search restarts in the complement of
+what was found until it has them. After the first pass it is also restarted from vectors M-orthogonal to everything
+found, until a restart finds nothing nearer than the current `nev`-th mode (at most `nev` restarts), which preserves
+multiplicities. The
 extra restart costs about one more Krylov solve with the same factorisation.
 
 Edge elements carry the gradients of the nodal hat functions as an exact `λ = 0` null space (one mode per node
@@ -209,27 +213,33 @@ mode has `Im(ω) > 0` and decays as `exp(-Im(ω) t)`), and `modes` the [`Maxwell
 `Re(ω)`, with zeros on the PEC dofs, scaled to `∫ Re(εr) |E|² = 1` over the mesh (mesh units; to a unit dof
 norm where that integral is not positive) with the largest dof real. Conductivity, wave ports, absorbing boundaries and
 terms added with [`FiniteElementMethod.add_term!`](@ref) are not supported and are rejected, and so is any material
-with `real(εr) ≤ 0` or `μr ≤ 0` (the gradient projection needs a definite mass form; loss as `Im(εr)` is fine). A problem too
-small for a Krylov space of dimension `krylovdim` is solved densely, and `nev` may not exceed the number of
-modes outside the gradient null space.
+with `real(εr) ≤ 0` or `μr ≤ 0` (the gradient projection needs a definite mass form; loss as `Im(εr)` is fine). For
+the same reason the model needs `quadrature = 2` (the default) or higher: one-point integration gives a singular mass
+matrix. A problem too small for a Krylov space of dimension `krylovdim` is solved densely, and `nev` may not exceed the
+number of modes outside the gradient null space. A pair whose relative residual of the original pencil stays above
+`max(1000 tol, 1e-8)` is not returned, with a warning, so fewer than `nev` modes can come back.
 """
 function maxwell_eigenmodes(
         model::MaxwellModel; nev::Integer, target_frequency::Real, krylovdim::Integer = max(30, 2nev + 10),
         tol::Real = 1.0e-10, maxiter::Integer = 300, nullspace_tol::Union{Nothing, Real} = nothing
     )
-    nev >= 1 || throw(ArgumentError("nev must be positive, got $nev"))
+    nev >= 1 || throw(ArgumentError(lazy"nev must be positive, got $nev"))
+    nev, krylovdim, maxiter = Int(nev), Int(krylovdim), Int(maxiter)
     0 < target_frequency < Inf ||
-        throw(ArgumentError("target_frequency must be positive and finite, got $target_frequency"))
+        throw(ArgumentError(lazy"target_frequency must be positive and finite, got $target_frequency"))
     all(iszero, nonzeros(model.blocks.sigma)) ||
         throw(ArgumentError("maxwell_eigenmodes does not support conductivity (the problem is quadratic in ω); model it as Im(eps_r)"))
     bad = findfirst(m -> !(real(m.eps_r) > 0 && m.mu_r > 0), model.materials)
     bad === nothing || throw(
         ArgumentError(
-            "maxwell_eigenmodes supports ordinary passive materials only: cell $bad (cell sets " *
-                "$(sort!([name for (name, cells) in model.grid.cellsets if bad in cells]))) has eps_r = $(model.materials[bad].eps_r) " *
-                "and mu_r = $(model.materials[bad].mu_r), but real(eps_r) and mu_r must be positive (loss as Im(eps_r) is fine)"
+            lazy"maxwell_eigenmodes supports ordinary passive materials only: cell $bad (cell sets \
+            $(sort!([name for (name, cells) in model.grid.cellsets if bad in cells]))) has eps_r = $(model.materials[bad].eps_r) \
+            and mu_r = $(model.materials[bad].mu_r), but real(eps_r) and mu_r must be positive (loss as Im(eps_r) is fine)"
         )
     )
+    # One point per tetrahedron cannot integrate the quadratic mass form, which is then singular.
+    Ferrite.getnquadpoints(model.cellvalues) >= 4 ||
+        throw(ArgumentError("maxwell_eigenmodes needs a model assembled with quadrature = 2 or higher: one-point integration gives a singular mass matrix"))
     length(model.terms) == 4 ||
         throw(ArgumentError("maxwell_eigenmodes supports only the volume terms of MaxwellModel, not wave ports, absorbing boundaries or terms added with add_term!"))
     (; blocks, eps0, mu0, length_scale) = model
@@ -237,7 +247,7 @@ function maxwell_eigenmodes(
     lossy = !all(iszero, nonzeros(blocks.eps_imag))
     T = lossy ? ComplexF64 : Float64
     n = Ferrite.ndofs(model.dh)
-    free = setdiff(1:n, _pec_dofs(model.dh, model.grid, model.pec))
+    free = Ferrite.free_dofs(model.ch)
     isempty(free) && throw(ArgumentError("every edge dof of the model is on a PEC facet, so it has no modes"))
     K = blocks.curlcurl[free, free]
     M = lossy ? blocks.eps_real[free, free] + im * blocks.eps_imag[free, free] : blocks.eps_real[free, free]
@@ -264,10 +274,11 @@ function maxwell_eigenmodes(
     G = Gfull[free, _potential_dofs(dhn, model.grid, model.pec)]
     nphysical = length(free) - size(G, 2)  # the dimension of the discretely divergence-free fields
     nev <= nphysical ||
-        throw(ArgumentError("nev = $nev exceeds the $nphysical modes of the model outside the gradient null space"))
+        throw(ArgumentError(lazy"nev = $nev exceeds the $nphysical modes of the model outside the gradient null space"))
     # With every node on a PEC facet no gradient lies in the free dofs, and there is nothing to project out.
     project = size(G, 2) == 0 ? identity : _gradient_projection(G, M)
     op(x) = project(F \ (M * x))
+    residual_tol = max(1.0e3 * tol, 1.0e-8)  # the largest relative pencil residual of a returned pair
 
     x0 = project(T.(sin.(1.3 .* (1:length(free)) .^ 1.1)))
     # Shift-invert finds the modes nearest σ in λ ∝ ω², which favours those below the target. Every mode with
@@ -277,6 +288,31 @@ function maxwell_eigenmodes(
     # The dense spectrum also holds the projected-out gradients (θ = 0): their eigenvectors lie in the range of G,
     # which the projection annihilates, while every other eigenvector is left unchanged by it.
     physical(v) = norm(project(v)) > norm(v) / 2
+    # x less its components in the orthonormal basis W of `_ritz`, and a fixed start vector (one per k) deflated so.
+    deflated(x, W) = x - W * (lossy ? W' * x : transpose(W) * (M * x))
+    function restart_vector(k, W)
+        raw = project(T.(cos.(2.399963 .* k .* (1:length(free)) .^ 1.37 .+ k)))
+        start = deflated(raw, W)
+        return norm(start) > 1.0e-8 * norm(raw) ? start : nothing  # nothing is left outside the span of W
+    end
+    # The `howmany` eigenpairs of `op_s` from `start`. A Krylov space that is invariant before it holds that many
+    # (repeated eigenvalues) is extended by restarts in the complement of the pairs found. Not if those are
+    # inaccurate: an ill-conditioned solve also looks invariant, and only the dense fallback helps there.
+    function krylov(op_s, start, howmany, dim)
+        values, vectors = _eigsolve(KrylovKitEigensolver(), op_s, start, howmany; krylovdim = dim, tol, maxiter)
+        accurate(j) = _pencil_residual(K, M, σ + 1 / values[j], vectors[j]) <= residual_tol
+        all(accurate, eachindex(values)) || return values, vectors
+        while length(values) < howmany
+            _, _, W = _ritz(K, M, vectors, lossy)
+            next = restart_vector(nev + length(values), W)
+            next === nothing && break
+            more_values, more_vectors = _eigsolve(
+                KrylovKitEigensolver(), x -> deflated(op_s(x), W), next, howmany - length(values); krylovdim = dim, tol, maxiter
+            )
+            values, vectors = vcat(values, more_values), vcat(vectors, more_vectors)
+        end
+        return values, vectors
+    end
     # The candidates of the operator `op_s` from `start`, widened until at least `need` of them survive the filters
     # and, with the distance `d` (by default that of the `need`-th), they reach the bound above, or the space is
     # exhausted (dense).
@@ -286,8 +322,7 @@ function maxwell_eigenmodes(
         while true
             dim = max(krylovdim, howmany + 20)
             dense = dim >= length(free)
-            θ, vecs = dense ? _dense_eigs(op_s, length(free), T) :
-                _eigsolve(KrylovKitEigensolver(), op_s, start, howmany; krylovdim = dim, tol, maxiter)
+            θ, vecs = dense ? _dense_eigs(op_s, length(free), T) : krylov(op_s, start, howmany, dim)
             λ = σ .+ 1 ./ θ
             lossy || (λ = real.(λ))
             keep = findall(j -> isfinite(λ[j]) && physical(vecs[j]) && abs(λ[j]) >= λ_null, eachindex(λ))
@@ -299,7 +334,7 @@ function maxwell_eigenmodes(
                 continue
             end
             d = something(d_fixed, sort(dist)[need])
-            (dense || maximum(l -> abs(l - σ), λ[keep]) >= (2ωt + d) * d * scale + shift_offset) &&
+            (dense || maximum(l -> abs(l - σ), λ[keep]) >= (1 - 1.0e-8) * ((2ωt + d) * d * scale + shift_offset)) &&
                 return λ, vecs, keep, dense
             howmany = 2howmany
         end
@@ -325,21 +360,17 @@ function maxwell_eigenmodes(
         # ones, so restart from vectors M-orthogonal to the basis until a pass finds nothing nearer than the current
         # nev-th Ritz value: each pass can add one more direction of a (nearly) repeated eigenvalue.
         for pass in 1:nev
-            deflate(x) = x - Q * (lossy ? Q' * x : transpose(Q) * (M * x))
-            raw = project(T.(cos.(2.399963 .* pass .* (1:length(free)) .^ 1.37 .+ pass)))
-            start = deflate(raw)
-            norm(start) > 1.0e-8 * norm(raw) || break  # nothing is left outside the span of what was found
-            λ_found, found, new, _ = search(x -> deflate(op(x)), start, 1, d_nev)
+            start = restart_vector(pass, Q)
+            start === nothing && break
+            λ_found, found, new, _ = search(x -> deflated(op(x), Q), start, 1, d_nev)
             dist_new = abs.(sqrt.(complex.(λ_found[new]) ./ scale) .- ωt)
             any(<(d_nev * (1 - 1.0e-8)), dist_new) || break
             append!(pool, found)
             extract()
         end
     end
-    length(selected) < nev && @warn "maxwell_eigenmodes found $(length(selected)) of $nev modes"
     # Every Ritz pair is checked against the original pencil; a pair above what tol allows for gets the shift-invert
-    # image of its vector added to the subspace, a few times, and then a warning.
-    residual_tol = max(1.0e3 * tol, 1.0e-8)
+    # image of its vector added to the subspace, a few times.
     for _ in 1:6
         failing = [j for j in selected if _pencil_residual(K, M, θ[j], V[:, j]) > residual_tol]
         isempty(failing) && break
@@ -353,17 +384,21 @@ function maxwell_eigenmodes(
         end
         extract()
     end
-    for j in selected
-        r = _pencil_residual(K, M, θ[j], V[:, j])
-        r <= residual_tol || @warn "maxwell_eigenmodes: a returned pair has the relative residual $r of the original pencil, above $residual_tol; the shifted solve is ill-conditioned"
-    end
-    keep = selected[sortperm(real.(sqrt.(complex.(θ[selected]))))]
+    # A pair still above it is not a mode of the model and is not returned.
+    residuals = [_pencil_residual(K, M, θ[j], V[:, j]) for j in selected]
+    accurate = residuals .<= residual_tol
+    all(accurate) ||
+        @warn "maxwell_eigenmodes: omitted $(count(!, accurate)) pairs with relative residuals of the original pencil up to $(maximum(residuals)), above $residual_tol; the shifted solve is ill-conditioned"
+    keep = selected[accurate]
+    length(keep) < nev && @warn "maxwell_eigenmodes found $(length(keep)) of $nev modes"
+    # The assertions make the return type concrete: the Ritz state above is reassigned and captured.
+    keep = keep[sortperm(real.(sqrt.(complex.(θ[keep]))))]::Vector{Int}
 
-    omega = sqrt.(complex.(θ[keep])) ./ sqrt(scale)
+    omega = sqrt.(ComplexF64.(θ[keep])::Vector{ComplexF64}) ./ sqrt(scale)
     quality = [iszero(imag(ω)) ? Inf : real(ω) / (2imag(ω)) for ω in omega]
     Mr = blocks.eps_real[free, free]
     modes = map(keep, omega) do j, ω
-        v = ComplexF64.(V[:, j])
+        v = ComplexF64.(V[:, j])::Vector{ComplexF64}
         w = real(dot(v, Mr * v))
         v ./= w > 0 ? sqrt(w) : norm(v)  # Re(εr) ≤ 0 somewhere can make the weighted norm vanish
         v .*= conj(sign(v[argmax(abs.(v))]))

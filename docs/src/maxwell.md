@@ -73,7 +73,8 @@ facet cannot belong to two ports, to both a port and an `absorbing` set, or to b
 
 [`maxwell_eigenmodes`](@ref) finds the modes nearest a target frequency by shift-invert Arnoldi, with the
 PEC dofs eliminated and the `ω = 0` gradient null space of the edge elements projected out, so any target
-works, including one below the lowest mode. It needs `using KrylovKit`. Models with wave ports or absorbing
+works, including one below the lowest mode. Its Arnoldi solve needs `using KrylovKit` (only problems too small
+for a Krylov space are solved densely without it). The model needs `quadrature = 2` (the default) or higher. Models with wave ports or absorbing
 boundaries are rejected. A lossy material gives complex
 `ω`; the quality factor is `Q = Re(ω) / (2 Im(ω))`. Only ordinary passive materials are supported: `real(εr)` and `μr` must be positive (the gradient projection needs a definite mass form), otherwise an `ArgumentError` names the cell set. An air-filled 100 × 50 × 75 mm box has its TE101 mode
 at 2.498 GHz:

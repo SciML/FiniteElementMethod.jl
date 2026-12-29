@@ -379,3 +379,57 @@ end
     # Without KrylovKit the eigensolver hook has only its fallback, which names the package to load.
     @test_throws "KrylovKit" FiniteElementMethod._eigsolve(nothing, identity, zeros(2), 1)
 end
+
+@testset "one-point quadrature gives a singular mass form and is rejected" begin
+    grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0), Vec(0.0, 0.0, 1.0)]))
+    model(quadrature) = MaxwellModel(grid; quadrature, eps0 = 1.0, mu0 = 1.0)
+    @test_throws "quadrature = 2" maxwell_eigenmodes(model(1); nev = 1, target_frequency = 0.8)
+    full = model(2)
+    found = maxwell_eigenmodes(full; nev = 1, target_frequency = 0.8)
+    @test found.frequency ≈ [sqrt(40) / 2π] rtol = 1.0e-8
+    K, M, u = full.blocks.curlcurl, full.blocks.eps_real, found.modes[1].u
+    @test norm(K * u - 40 * (M * u)) / (norm(K * u) + 40 * norm(M * u)) < 1.0e-8
+end
+
+@testset "identical cavities: restarts, not a dense eigensystem, find the repeated mode" begin
+    cube = generate_grid(Tetrahedron, (1, 1, 1), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 1.0))
+    ncell, nnode, ncubes = length(cube.cells), length(cube.nodes), 1024
+    grid = Grid(
+        [Tetrahedron(ntuple(k -> c.nodes[k] + nnode * i, 4)) for i in 0:(ncubes - 1) for c in cube.cells],
+        [Node(Vec(x.x[1] + 2i, x.x[2], x.x[3])) for i in 0:(ncubes - 1) for x in cube.nodes],
+    )
+    rim = union(values(cube.facetsets)...)
+    addfacetset!(grid, "wall", Set(FacetIndex(ncell * i + f[1], f[2]) for i in 0:(ncubes - 1) for f in rim))
+    model = MaxwellModel(grid; pec = ["wall"], eps0 = 1.0, mu0 = 1.0)
+    maxwell_eigenmodes(model; nev = 2, target_frequency = 0.4)  # compile
+    stats = @timed maxwell_eigenmodes(model; nev = 2, target_frequency = 0.4)
+    println("identical cavities: ", stats.time, " s, ", stats.bytes, " bytes")
+    found = stats.value
+    @test found.frequency ≈ fill(sqrt(20) / 2π, 2) rtol = 1.0e-8
+    free = FiniteElementMethod.Ferrite.free_dofs(model.ch)
+    K, M = model.blocks.curlcurl[free, free], model.blocks.eps_real[free, free]
+    V = reduce(hcat, [m.u[free] for m in found.modes])
+    @test norm(K * V - 20 * (M * V)) / norm(K * V) < 1.0e-8
+    @test norm(V' * M * V - I) < 1.0e-8
+    # The dense eigensystem of the 1024 free dofs allocates several times this.
+    @test stats.bytes < 1.0e8
+end
+
+@testset "integer options of any type, and a concrete result" begin
+    model = box_model(2)
+    one = maxwell_eigenmodes(model; nev = 1, target_frequency = 0.8)
+    big_one = maxwell_eigenmodes(model; nev = big(1), target_frequency = 0.8, maxiter = big(300))
+    @test big_one.frequency == one.frequency
+    lowest(m) = maxwell_eigenmodes(m; nev = 1, target_frequency = 0.8).frequency[1]
+    @test (@inferred lowest(model)) == one.frequency[1]
+end
+
+@testset "a pair failing the residual bound is not returned" begin
+    # The singular one-point mass matrix, put into a model that passes the quadrature check: its only Ritz pair is far
+    # from the pencil.
+    grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0), Vec(0.0, 0.0, 1.0)]))
+    model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
+    copyto!(model.blocks.eps_real, MaxwellModel(grid; quadrature = 1, eps0 = 1.0, mu0 = 1.0).blocks.eps_real)
+    found = @test_logs (:warn, r"omitted 1 pairs") (:warn, r"found 0 of 1") match_mode = :any maxwell_eigenmodes(model; nev = 1, target_frequency = 0.8)
+    @test isempty(found.frequency) && isempty(found.modes)
+end
