@@ -288,6 +288,13 @@ end
 end
 
 @testset "periodic matching accepts integer mesh coordinates" begin
+    # `Float64` rounds `a + 9` to `a + 8`: only the original coordinates tell these two quadrilaterals apart.
+    a = Int64(2)^54
+    far_quad(width) = Grid([Quadrilateral((1, 2, 3, 4))], Node.([Vec(a, 0), Vec(a + width, 0), Vec(a + 9, 1), Vec(a, 1)]); facetsets = SIDES)
+    far_space(width) = FEMSpace(far_quad(width), [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "left", "right")])
+    @test far_space(9).ties == [2 => 1, 4 => 3]
+    @test_throws ArgumentError far_space(8)
+
     grid = Grid([Quadrilateral((1, 2, 3, 4))], Node.([Vec(0, 0), Vec(1, 0), Vec(1, 1), Vec(0, 1)]); facetsets = SIDES)
     space = FEMSpace(grid, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "left", "right")])
     @test space.ties == [2 => 1, 4 => 3]
@@ -348,6 +355,11 @@ end
     steady, ops = periodic_pair(Grid(straight.cells, nodes; facetsets = straight.facetsets))
     @test_throws "$MISMATCH: the facet of Γ_left" steady()
     @test_throws "$MISMATCH: the facet of Γ_left" ops()
+
+    # The midside node lies between the quadrature points of its facet.
+    bowed(x) = Grid(straight.cells, map(n -> n.x == Vec(0.0, 0.5) ? Node(Vec(x, 0.5)) : n, straight.nodes); facetsets = straight.facetsets)
+    @test first(periodic_pair(bowed(9.0e-7)))() isa SciMLBase.NonlinearProblem
+    @test_throws "$MISMATCH: the facet of Γ_left" first(periodic_pair(bowed(1.1e-6)))()
 end
 
 @testset "the periodic Jacobian scatter is type-stable and allocation-free" begin

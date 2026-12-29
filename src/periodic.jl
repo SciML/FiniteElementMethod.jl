@@ -112,15 +112,17 @@ end
 # The frame in which a periodic pair is matched: `cells` are the cells of `field` (interpolation `ip`) with a facet on either
 # piece, `lo` the corner of their bounding box and `tolerance` 1e-6 times its extent along each axis, so a thin mesh keeps its
 # translations. `scaled[d]` is the position of each dof `d` of `field` on the cells, measured from `lo` in the number type `T`
-# and divided by `tolerance`, so no other cell of the mesh rounds it. `T` is `Float64` when rounding over that box cannot
-# bring two nodes together, and exact rational arithmetic otherwise.
+# and divided by `tolerance`, so no other cell of the mesh rounds it. `T` is `Float64` when it holds every coordinate and
+# rounding over that box cannot bring two nodes together, and exact rational arithmetic otherwise.
 function _pair_frame(grid, dh, field, ip, cells)
     x = [Tuple(Ferrite.get_node_coordinate(grid, n)) for n in unique(n for c in cells for n in Ferrite.getcells(grid, c).nodes)]
     dim = length(first(x))
     lo = ntuple(k -> minimum(p -> p[k], x), dim)
-    extent = [Float64(maximum(p -> p[k], x)) - Float64(lo[k]) for k in 1:dim]
+    extent = [Float64(big(maximum(p -> p[k], x)) - big(lo[k])) for k in 1:dim]
     tolerance = max.(1.0e-6 .* extent, floatmin(Float64))
-    T = _nearly_coincident(x, 256 .* eps.(extent)) ? Rational{BigInt} : Float64
+    # A coordinate that `Float64` cannot hold would be rounded before any subtraction.
+    exact = any(p -> any(v -> !isequal(Float64(v), v), p), x) || _nearly_coincident(x, 256 .* eps.(extent))
+    T = exact ? Rational{BigInt} : Float64
     return lo, tolerance, _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, T), T
 end
 
@@ -138,17 +140,21 @@ function _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, ::Type
     return scaled
 end
 
-# The points of each of `facets` of `grid` at a quadrature rule of the mesh geometry, in the frame of `_pair_frame`. The rule
-# is exact to twice the geometric order with positive weights, so two facets whose maps agree at its points are the same facet,
-# and it is symmetric, so the set of points does not depend on the orientation of the facet in its cell.
+# The points of each of `facets` of `grid` at a quadrature rule of the mesh geometry and at its geometry nodes, in the frame
+# of `_pair_frame`. The rule is exact to twice the geometric order with positive weights, so two facets whose maps agree at
+# its points are the same facet; the nodes bound how far each may be from the other, which samples between them do not.
+# Both sets are symmetric, so they do not depend on the orientation of the facet in its cell.
 function _facet_points(grid, facets, lo, tolerance, ::Type{T}) where {T}
     geo = Ferrite.geometric_interpolation(Ferrite.getcelltype(grid))
     reference = Ferrite.reference_coordinates(geo)
     fv = Ferrite.FacetValues(Ferrite.FacetQuadratureRule{Ferrite.getrefshape(geo)}(2 * _order(geo)), geo, geo)
+    facet_nodes = Ferrite.dirichlet_facetdof_indices(geo)
     return map(facets) do (cell, facet)
         Ferrite.reinit!(fv, Ferrite.getcells(grid, cell), reference, facet)
         x = _vertices(grid, cell, lo, T)
-        [_scaled_point(geo, Ferrite.spatial_coordinate(fv, q, reference), x, tolerance) for q in 1:Ferrite.getnquadpoints(fv)]
+        ξs = [Ferrite.spatial_coordinate(fv, q, reference) for q in 1:Ferrite.getnquadpoints(fv)]
+        append!(ξs, (reference[i] for i in facet_nodes[facet]))
+        [_scaled_point(geo, ξ, x, tolerance) for ξ in ξs]
     end
 end
 
