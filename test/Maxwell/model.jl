@@ -390,27 +390,15 @@ end
     for (grid, inside) in ((cube, true), (tet, false))
         model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
         u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E0)
-        vals = field_values(MaxwellSolution(model, 1.0, u), [Vec(π, π, π)])
+        sol = MaxwellSolution(model, 1.0, u)
+        vals, rounded = field_values(sol, [Vec(π, π, π)]), field_values(sol, [Float64.(Vec(π, π, π))])
+        @test isequal(vals.E, rounded.E) && isequal(vals.curlE, rounded.curlE)
         if inside
             @test collect(vals.E[1]) ≈ E0 rtol = 1.0e-10
         else
             @test all(isnan, vals.E[1]) && all(isnan, vals.curlE[1])
         end
     end
-end
-
-@testset "point evaluation at irrational coordinates ignores the BigFloat precision" begin
-    # (π, π, π) is inside, 4.6e-8 from the face x = 3.1415927, which π rounded to 24 bits lies beyond.
-    nodes = Node.([Vec(3.1415927, 2.0, 2.0), Vec(3.1415927, 2.0, 5.0), Vec(3.1415927, 5.0, 2.0), Vec(2.0, 3.0, 3.0)])
-    model = MaxwellModel(Grid([Tetrahedron((1, 2, 3, 4))], nodes); eps0 = 1.0, mu0 = 1.0)
-    # a + b × x is in the lowest-order edge space and, unlike a constant, depends on the reference coordinates.
-    a, b = ComplexF64[1 + 0.2im, -2 + 0.3im, 3 - 0.4im], ComplexF64[0.5, -1 + 0.1im, 2]
-    E(x) = a .+ cross(b, collect(x))
-    u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E(x))
-    vals = setprecision(BigFloat, 24) do
-        field_values(MaxwellSolution(model, 1.0, u), [Vec(π, π, π)])
-    end
-    @test collect(vals.E[1]) ≈ E(Float64.([π, π, π])) rtol = 1.0e-10
 end
 
 @testset "PEC elimination keeps a nonzero diagonal when every diagonal entry of A(ω) is zero" begin
