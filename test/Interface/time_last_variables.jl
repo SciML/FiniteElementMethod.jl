@@ -66,4 +66,7 @@ end
     xs = range(0.1, 0.9, length = 5)
     @test sol(xs, 0.3, 0.7; dv = U) ≈ [(1 + a + 0.6) * (1 + 0.7^2) for a in xs] atol = 1.0e-6
     @test sol[U][:, end] ≈ [(1 + a + 2b) * 2 for (a, b) in zip(sol[x], sol[y])] atol = 1.0e-6
+    trace = sol(left, Float64[]; dv = U)
+    @test trace isa Matrix{Float64}
+    @test size(trace) == (length(piece_nodes(sol, left)), 0)
 end
