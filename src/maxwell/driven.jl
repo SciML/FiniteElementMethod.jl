@@ -110,11 +110,12 @@ exactly from the point's own coordinates, so a point on either side of a facet s
 trace however close it is; a point on the facet takes the trace of one of them. A point that no cell contains is
 evaluated in the cell it misses by the least, if that is within a barycentric roundoff of `max(1e-12, 64 eps(T))`
 with `T` the coarsest of that point's and the mesh coordinate types, independently for each point; other points get
-`NaN`s.
+`NaN`s. An irrational coordinate such as `π` is taken at its `Float64` value.
 """
 function field_values(sol::MaxwellSolution, points::AbstractVector{<:Ferrite.Vec{3}})
     (; model, u) = sol
     grid = model.grid
+    any(p -> eltype(p) <: AbstractIrrational, points) && (points = map(_float_point, points))
     roundoff(x) = 64 * eps(float(eltype(x)))
     mesh_tol = max(1.0e-12, roundoff(Ferrite.get_node_coordinate(grid, 1)))
     tol(p) = max(mesh_tol, roundoff(p))
@@ -144,6 +145,10 @@ function field_values(sol::MaxwellSolution, points::AbstractVector{<:Ferrite.Vec
     end
     return (; E, curlE)
 end
+
+# The exact point location has no rational value for an irrational coordinate.
+_float_point(p) = p
+_float_point(p::Ferrite.Vec{3, <:AbstractIrrational}) = Ferrite.Vec{3, Float64}(p)
 
 # Ferrite's point search accepts a cell that misses the point by up to its own tolerance (an absolute residual, so on
 # a small cell even its initial guess), which picks the wrong side of a normal jump near a facet or a cell beside the

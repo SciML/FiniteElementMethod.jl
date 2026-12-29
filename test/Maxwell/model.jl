@@ -381,6 +381,31 @@ end
     @test collect(far.E[2]) ≈ collect(near.E[2]) rtol = 1.0e-12
 end
 
+@testset "point evaluation at irrational coordinates" begin
+    # a + b × x is in the edge space; (π, π, π) is on a diagonal facet of the cube and in the box of the tetrahedron
+    # but beyond its slanted face.
+    a, b = ComplexF64[1 + 0.2im, -2 + 0.3im, 3 - 0.4im], ComplexF64[0.5, -1 + 0.1im, 2]
+    E(x) = a .+ cross(b, collect(x))
+    p, q = Vec(π, π, π), Vec{3, Float64}((π, π, π))
+    cube = generate_grid(Tetrahedron, (2, 2, 2), Vec(0.0, 0.0, 0.0), Vec(4.0, 4.0, 4.0))
+    tet = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(4.0, 0.0, 0.0), Vec(0.0, 4.0, 0.0), Vec(0.0, 0.0, 4.0)]))
+    for (grid, inside) in ((cube, true), (tet, false))
+        model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
+        u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E(x))
+        sol = MaxwellSolution(model, 1.0, u)
+        reference = field_values(sol, [q])
+        if inside
+            @test collect(reference.E[1]) ≈ E(q) rtol = 1.0e-10
+        else
+            @test all(isnan, reference.E[1]) && all(isnan, reference.curlE[1])
+        end
+        low = setprecision(() -> field_values(sol, [p]), BigFloat, 8)
+        for vals in (field_values(sol, [p]), low, field_values(sol, Vec{3}[p, q]))
+            @test all(isequal(reference.E[1]), vals.E) && all(isequal(reference.curlE[1]), vals.curlE)
+        end
+    end
+end
+
 @testset "PEC elimination keeps a nonzero diagonal when every diagonal entry of A(ω) is zero" begin
     model = MaxwellModel(generate_grid(Tetrahedron, (1, 1, 1)); pec = ["left"], eps0 = 1.0, mu0 = 1.0)
     A0 = maxwell_operator(model, 2.0)
