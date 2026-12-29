@@ -2,7 +2,8 @@
 # FEMDiscretization(Ω, t; test_space = SUPG(τ)) on a convection-dominated problem, against Galerkin.
 using Test
 using FiniteElementMethod: FiniteElementMethod, rectangle_grid
-using Ferrite: Ferrite, Triangle, Quadrilateral, Line, Vec
+using Ferrite: Ferrite, Triangle, Quadrilateral, Line, Vec, RefQuadrilateral
+using LinearAlgebra: norm, tr, ⋅
 
 include(joinpath(@__DIR__, "..", "frontend.jl"))
 
@@ -11,6 +12,7 @@ using Symbolics: Symbolics, expand_derivatives
 
 @variables x y u(..) w(..)
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+Dx_(r) = Differential(r)
 sides(Ω) = boundarypiece.(Ω, (:left, :right, :bottom, :top))
 
 # u_t = εu″ − u′ on (0, 1), u(0) = 0, u(1) = 1, u(0, x) = x, marched to its steady state, the boundary layer
@@ -27,6 +29,257 @@ function boundary_layer(test_space; nel = 20)
     @test SciMLBase.successful_retcode(sol)
     steady = sol[u(t, x)][end, :]
     return steady, maximum(abs.(steady .- layer.(sol[x])))
+end
+
+# M and K of ∂ₜu = ε Δu − b·∇u on a P1 quadrilateral grid, assembled with Ferrite as the SUPG weak form
+# ∫ (v + τ b·∇v)(u_t) + ε ∇v·∇u + v b·∇u + τ (b·∇v)(−ε Δu + b·∇u), with the cell diameter hK and the front end's
+# quadrature order 2. A τ of 0 is Galerkin.
+function supg_reference(grid, τ, b)
+    ip = Ferrite.Lagrange{RefQuadrilateral, 1}()
+    dh = Ferrite.DofHandler(grid)
+    Ferrite.add!(dh, :u, ip)
+    Ferrite.close!(dh)
+    cv = Ferrite.CellValues(Ferrite.QuadratureRule{RefQuadrilateral}(2), ip; update_hessians = true)
+    M, K = Ferrite.allocate_matrix(dh), Ferrite.allocate_matrix(dh)
+    n = Ferrite.getnbasefunctions(cv)
+    Me, Ke = zeros(n, n), zeros(n, n)
+    for cell in Ferrite.CellIterator(dh)
+        Ferrite.reinit!(cv, cell)
+        fill!(Me, 0)
+        fill!(Ke, 0)
+        xs = Ferrite.getcoordinates(cell)
+        hK = maximum(norm(xs[i] - xs[j]) for i in eachindex(xs) for j in eachindex(xs))
+        for q in 1:Ferrite.getnquadpoints(cv)
+            dΩ = Ferrite.getdetJdV(cv, q)
+            bq = b(Ferrite.spatial_coordinate(cv, q, xs))
+            τq = τ(hK, bq)
+            for i in 1:n
+                v, ∇v = Ferrite.shape_value(cv, q, i), Ferrite.shape_gradient(cv, q, i)
+                for j in 1:n
+                    ψ, ∇ψ, Hψ = Ferrite.shape_value(cv, q, j), Ferrite.shape_gradient(cv, q, j), Ferrite.shape_hessian(cv, q, j)
+                    Me[i, j] += (v + τq * (bq ⋅ ∇v)) * ψ * dΩ
+                    Ke[i, j] += (EPS * (∇v ⋅ ∇ψ) + v * (bq ⋅ ∇ψ) + τq * (bq ⋅ ∇v) * (-EPS * tr(Hψ) + bq ⋅ ∇ψ)) * dΩ
+                end
+            end
+        end
+        dofs = Ferrite.celldofs(cell)
+        M[dofs, dofs] += Me
+        K[dofs, dofs] += Ke
+    end
+    return M, K
+end
+
+@testset "SUPG operators on quadrilaterals against a hand assembly" begin
+    Ω = MeshDomain(rectangle_grid(Quadrilateral, (8, 8)))
+    U = u(t, x, y)
+    bcs = [[u(t, g) ~ 0 for g in boundarypieces(Ω)]; u(0, x, y) ~ 0]
+    dom = [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)]
+    # coordinate-dependent advection velocity (1 + y, x), and a constant one (1, 1/2)
+    @named varying = PDESystem(
+        [Dt(U) ~ EPS * (Dx(Dx(U)) + Dy(Dy(U))) - (1 + y) * Dx(U) - x * Dy(U)], bcs, dom, [t, x, y], [U], []
+    )
+    @named constant = PDESystem(
+        [Dt(U) ~ EPS * (Dx(Dx(U)) + Dy(Dy(U))) - Dx(U) - 0.5 * Dy(U)], bcs, dom, [t, x, y], [U], []
+    )
+    b_varying(X) = Vec(1 + X[2], X[1])
+    b_constant(X) = Vec(1.0, 0.5)
+    quotient(hK, b) = hK / (2 * sqrt(b[1]^2 + b[2]^2))
+    # (name, system, test space, τ(hK, b), b(X)); every case discretizes and matches its hand assembly.
+    cases = [
+        ("Galerkin", varying, Galerkin(), (hK, b) -> 0.0, b_varying),
+        ("τ = hK / 2, b from the equation", varying, SUPG((hK, b) -> 0.5 * hK), (hK, b) -> 0.5 * hK, b_varying),
+        ("τ = hK / 2|b|, constant b", constant, SUPG(quotient), quotient, b_constant),
+        ("explicit b holding the coordinates", varying, SUPG(0.05; b = [1 + y, x]), (hK, b) -> 0.05, b_varying),
+        ("τ = hK / 2|b|, b from the equation", varying, SUPG(quotient), quotient, b_varying),
+        ("number τ, constant b", constant, SUPG(0.05), (hK, b) -> 0.05, b_constant),
+        ("τ function without hK", varying, SUPG((hK, b) -> 0.05), (hK, b) -> 0.05, b_varying),
+        ("τ an expression in the coordinates", varying, SUPG(0.05 * (1 + y)), (hK, b) -> 0.05 * b[1], b_varying),
+    ]
+    @testset "$name" for (name, pdesys, space, τ, b) in cases
+        disc = FEMDiscretization(Ω, t; test_space = space)
+        @test discretize(pdesys, disc) isa SciMLBase.DAEProblem
+        ops = FiniteElementMethod.operators(pdesys, disc)
+        M, K = supg_reference(Ω.mesh, τ, b)
+        @test norm(ops.M - M) <= 1.0e-12 * norm(M)
+        @test norm(ops.K - K) <= 1.0e-12 * norm(K)
+    end
+end
+
+@testset "SUPG τ(hK, b) keeps its cell-size argument when a coordinate is named hK" begin
+    # A coordinate declared as `hK` is the symbol the kernels use for the cell size, so rewriting the coordinates of
+    # τ's result must not touch the argument τ was called with: renaming the coordinate leaves both operators unchanged.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    function operators_with(r)
+        eq = Dt(u(t, r)) ~ EPS * Dx_(r)(Dx_(r)(u(t, r))) - Dx_(r)(u(t, r))
+        @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, r) ~ 0], [r ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, r], [u(t, r)], [])
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG((h, b) -> h / 2)))
+    end
+    @variables z hK
+    renamed, collided = operators_with(z), operators_with(hK)
+    @test collided.M ≈ renamed.M atol = 1.0e-14
+    @test collided.K ≈ renamed.K atol = 1.0e-14
+end
+
+@testset "SUPG τ(hK, b) keeps a symbolic b when a coordinate is named like a coordinate slot" begin
+    # b = [y, 0] is mapped onto the second coordinate slot X₂; a first coordinate named X₂ must not capture it again.
+    Ω = MeshDomain(rectangle_grid(Quadrilateral, (3, 3)))
+    function operators_with(r, s, τ, b)
+        U = u(t, r, s)
+        eq = Dt(U) ~ EPS * (Differential(r)(Differential(r)(U)) + Differential(s)(Differential(s)(U))) - Differential(r)(U)
+        bcs = [[u(t, g) ~ 0 for g in boundarypieces(Ω)]; u(0, r, s) ~ 0]
+        @named pdesys = PDESystem([eq], bcs, [(r, s) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, r, s], [U], [])
+        space = SUPG(τ; b = b(s))
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space))
+    end
+    X₂ = Symbolics.variable(:X, 2)
+    # the second τ compares the components of b, which stay equal when both read the same coordinate
+    for (τ, b) in (((h, b) -> h * b[1], s -> [s, 0]), ((h, b) -> isequal(b[1], b[2]) ? h : h / 2, s -> [s, s]))
+        renamed, collided = operators_with(x, y, τ, b), operators_with(X₂, y, τ, b)
+        @test collided.M ≈ renamed.M atol = 1.0e-14
+        @test collided.K ≈ renamed.K atol = 1.0e-14
+    end
+end
+
+@testset "SUPG τ(hK, b) keeps the relations within an inferred b when a coordinate is named like a coordinate slot" begin
+    # b = (2y, y) is read from the equation onto the second coordinate slot X₂; with the first coordinate named X₂,
+    # τ must still see b[1] equal to 2b[2], so both operators match the hand assembly with τ = 1.
+    Ω = MeshDomain(rectangle_grid(Quadrilateral, (3, 3)))
+    τ(h, b) = isequal(b[1], 2b[2]) ? 1.0 : 0.5
+    function operators_with(r, s)
+        U = u(t, r, s)
+        Dr, Ds = Differential(r), Differential(s)
+        eq = Dt(U) ~ EPS * (Dr(Dr(U)) + Ds(Ds(U))) - 2s * Dr(U) - s * Ds(U)
+        bcs = [[u(t, g) ~ 0 for g in boundarypieces(Ω)]; u(0, r, s) ~ 0]
+        @named pdesys = PDESystem([eq], bcs, [(r, s) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, r, s], [U], [])
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(τ)))
+    end
+    M, K = supg_reference(Ω.mesh, (h, b) -> 1.0, X -> Vec(2X[2], X[2]))
+    for r in (x, Symbolics.variable(:X, 2))
+        ops = operators_with(r, y)
+        @test norm(ops.M - M) <= 1.0e-12 * norm(M)
+        @test norm(ops.K - K) <= 1.0e-12 * norm(K)
+    end
+end
+
+@testset "SUPG on distorted quadrilaterals against a hand assembly" begin
+    # On an axis-aligned grid every Q1 shape function has a zero Laplacian, so only a distorted grid checks the
+    # diffusion part −ε Δψ of the SUPG residual.
+    grid = rectangle_grid(Quadrilateral, (6, 6))
+    for (i, nd) in enumerate(grid.nodes)
+        X = nd.x
+        interior = all(c -> 1.0e-12 < c < 1 - 1.0e-12, X)
+        interior && (grid.nodes[i] = Ferrite.Node(X + 0.04 * Vec(sin(7i), cos(5i))))
+    end
+    Ω = MeshDomain(grid)
+    U = u(t, x, y)
+    bcs = [[u(t, g) ~ 0 for g in boundarypieces(Ω)]; u(0, x, y) ~ 0]
+    @named pdesys = PDESystem(
+        [Dt(U) ~ EPS * (Dx(Dx(U)) + Dy(Dy(U))) - (1 + y) * Dx(U) - x * Dy(U)], bcs,
+        [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [U], []
+    )
+    ops = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(0.05)))
+    M, K = supg_reference(grid, (hK, b) -> 0.05, X -> Vec(1 + X[2], X[1]))
+    @test norm(ops.M - M) <= 1.0e-12 * norm(M)
+    @test norm(ops.K - K) <= 1.0e-12 * norm(K)
+end
+
+@testset "SUPG τ(hK, b) sees an explicit b in the coordinates of the PDESystem" begin
+    # τ = h ∂b₁/∂x with b = [1 + x] is τ = h, which holds only if τ is called on b as written, in x.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    eq = Dt(u(t, x)) ~ EPS * Dx(Dx(u(t, x))) - (1 + x) * Dx(u(t, x))
+    @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, x) ~ 0], [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], [])
+    ops(τ) = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(τ; b = [1 + x])))
+    derived, direct = ops((h, b) -> h * Symbolics.derivative(b[1], x)), ops((h, b) -> h)
+    @test derived.M ≈ direct.M atol = 1.0e-14
+    @test derived.K ≈ direct.K atol = 1.0e-14
+end
+
+@testset "SUPG accepts a parameter named like a coordinate slot when τ and b do not use it" begin
+    # The diffusion parameter X₁ is the name of the first coordinate slot; τ = 0.05(1 + x) does not reference it.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    X₁ = Symbolics.variable(:X, 1)
+    function ops(κ, ps)
+        eq = Dt(u(t, x)) ~ κ * Dx(Dx(u(t, x))) - Dx(u(t, x))
+        @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, x) ~ 0], [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], ps)
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG(0.05 * (1 + x))))
+    end
+    named, literal = ops(X₁, [X₁ => EPS]), ops(EPS, [])
+    @test named.M ≈ literal.M atol = 1.0e-14
+    @test named.K ≈ literal.K atol = 1.0e-14
+end
+
+@testset "SUPG accepts a coordinate named like a parameter slot" begin
+    # The coordinate P₁ is the name of the first parameter slot, and τ and b in P₁ depend on position only.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    @parameters κ
+    function ops(r, space)
+        eq = Dt(u(t, r)) ~ κ * Dx_(r)(Dx_(r)(u(t, r))) - Dx_(r)(u(t, r))
+        @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, r) ~ 0], [r ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, r], [u(t, r)], [κ => EPS])
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space(r)))
+    end
+    for space in (r -> SUPG(0.05 * (1 + r)), r -> SUPG((h, b) -> 0.05 * b[1]; b = [1 + r]))
+        named, plain = ops(Symbolics.variable(:P, 1), space), ops(x, space)
+        @test named.M ≈ plain.M atol = 1.0e-14
+        @test named.K ≈ plain.K atol = 1.0e-14
+    end
+end
+
+@testset "SUPG accepts coordinates and parameters named like the state and test slots" begin
+    # V, W₁ and U₁ name the test function, its gradient and the state inside the weak form; a PDESystem may use them
+    # for a coordinate in τ and b, or for a parameter that τ and b do not use.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    function ops(r, space, κ = 1, ps = [])
+        eq = Dt(u(t, r)) ~ κ * Dx_(r)(Dx_(r)(u(t, r))) - r * Dx_(r)(u(t, r))
+        @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, r) ~ 0], [r ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, r], [u(t, r)], ps)
+        return FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space))
+    end
+    names = (Symbolics.variable(:V), Symbolics.variable(:W, 1), Symbolics.variable(:U, 1))
+    @testset "coordinate $r" for r in names
+        for space in (s -> SUPG((h, b) -> b[1]), s -> SUPG(0.05 * (1 + s); b = [s]))
+            renamed, plain = ops(r, space(r)), ops(x, space(x))
+            @test renamed.M ≈ plain.M atol = 1.0e-14
+            @test renamed.K ≈ plain.K atol = 1.0e-14
+        end
+    end
+    @testset "parameter $κ" for κ in names
+        space = SUPG((h, b) -> h / 2; b = [1])
+        named, literal = ops(x, space, κ, [κ => EPS]), ops(x, space, EPS)
+        @test named.M ≈ literal.M atol = 1.0e-14
+        @test named.K ≈ literal.K atol = 1.0e-14
+    end
+end
+
+@testset "SUPG calls τ(hK, b) on the folded b of the weak form" begin
+    # Ordinary numbers in an explicit b reach τ with their types, also when the front end checks τ for parameters.
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    eq = Dt(u(t, x)) ~ EPS * Dx(Dx(u(t, x))) - Dx(u(t, x))
+    @named pdesys = PDESystem([eq], [u(t, lo) ~ 0, u(t, hi) ~ 0, u(0, x) ~ 0], [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], [])
+    ops(space) = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = space))
+    speed_τ(h, speed::Float64) = h / (2speed)
+    typed, direct = ops(SUPG((h, b) -> speed_τ(h, b[1]); b = [1.0])), ops(SUPG((h, b) -> h / 2; b = [1.0]))
+    @test typed.M ≈ direct.M atol = 1.0e-14
+    @test typed.K ≈ direct.K atol = 1.0e-14
+    # h = 1/4 on this grid, so each τ below is 0.125; a b converted to Float64 misses the method or takes the other branch.
+    typed_τs = (
+        ([1], (h, b::Vector{Int}) -> h / 2),
+        ([1.0f0], (h, b::Vector{Float32}) -> h / 2),
+        ([1 // 2], (h, b) -> b[1] isa Rational ? 0.125 : 0.25),
+    )
+    @testset "explicit b = $b" for (b, τ) in typed_τs
+        kept, constant = ops(SUPG(τ; b)), ops(SUPG(0.125; b))
+        @test kept.M ≈ constant.M atol = 1.0e-14
+        @test kept.K ≈ constant.K atol = 1.0e-14
+    end
+    # b reaches τ in the container it was given in.
+    tupled = ops(SUPG((h, b::Tuple) -> h / (2b[1]); b = (1.0,)))
+    @test tupled.M ≈ direct.M atol = 1.0e-14
+    @test tupled.K ≈ direct.K atol = 1.0e-14
 end
 
 @testset verbose = true "SUPG front end" begin
@@ -103,7 +356,7 @@ end
             "SUPG: equation 1 has τ = 0.05 and b·∇v = $(c * W1), which reference parameters of the PDESystem; τ and b " *
                 "must be numbers or expressions in the coordinates, time and hK, so write the parameter's value"
         ) lower(advected(c), SUPG(0.05; b = [c]); ps = [c => 1.0])
-        # The same error with b inferred from the equation, so τ and b·∇v hold the analysis' parameter slot, whose
+        # The same error with b inferred from the equation, so τ and b·∇v are read back from the analysis' slots, whose
         # printed form is the analysis' business: the fixed text around them is checked.
         msg = errmsg(() -> lower(advected(c), SUPG((hK, b) -> hK / (2abs(b[1]))); ps = [c => 1.0]))
         @test startswith(msg, "ArgumentError: SUPG: equation 1 has τ = ")
@@ -115,6 +368,17 @@ end
             "SUPG: equation 1 has τ = k and b·∇v = $W1, which reference parameters of the PDESystem; τ and b must be " *
                 "numbers or expressions in the coordinates, time and hK, so write the parameter's value"
         ) lower(advected(1), SUPG(k); ps = [k => 0.05])
+        # The kernels bind the parameter slot P₁ to the first parameter, so writing it names that parameter too.
+        P1 = Symbolics.variable(:P, 1)
+        diffused = Dt(u(t, x)) ~ k * Dx(Dx(u(t, x))) - Dx(u(t, x))
+        @testset "parameter slot in $name" for (name, space) in (
+                ("a number τ", SUPG(P1; b = [1])), ("τ(hK, b)", SUPG((hK, b) -> P1; b = [1])),
+                ("τ(hK, b) with an inferred b", SUPG((hK, b) -> P1)), ("b", SUPG(0.05; b = [P1])),
+            )
+            msg = errmsg(() -> lower(diffused, space; ps = [k => 0.01]))
+            @test startswith(msg, "ArgumentError: SUPG: equation 1 has τ = ")
+            @test occursin("which reference parameters of the PDESystem", msg)
+        end
         # A parameter elsewhere in the equation is fine.
         sol = solve(lower(Dt(u(t, x)) ~ k * Dx(Dx(u(t, x))) - Dx(u(t, x)), SUPG(0.05); ps = [k => 0.01]), EXACT_ROWS)
         @test SciMLBase.successful_retcode(sol)
