@@ -176,6 +176,41 @@ end
     end
 end
 
+# One cell spans from the near nodes to 2^54, so no origin keeps both of them apart from its far vertex in Float64.
+@testset "a periodic cell that itself reaches far keeps its near nodes apart" begin
+    height = 2.0^40
+    function triangles(far, order)
+        near = [Vec(0.0, 0.0), Vec(0.5, 0.0), Vec(far, 2.0^38), Vec(0.5, height), Vec(0.0, height), Vec(far, 3 * 2.0^38)]
+        # The same two triangles for every choice of the vertex listed first.
+        cells = [Ferrite.Triangle(Tuple(circshift([1, 2, 3], order))), Ferrite.Triangle(Tuple(circshift([4, 5, 6], order)))]
+        grid = Grid(cells, Node.(near))
+        for (name, y) in (("bottom", 0.0), ("top", height))
+            addfacetset!(grid, name, X -> X[2] == y)
+        end
+        return grid
+    end
+    for far in (-2.0^54, 2.0^54), order in 0:2, degree in 1:3
+        ties(grid) = FEMSpace(grid, [:u => Lagrange{Ferrite.RefTriangle, degree}()]; periodic = [(:u, "bottom", "top")]).ties
+        @test length(ties(triangles(far, order))) == degree + 1
+    end
+    @test FEMSpace(triangles(-2.0^54, 0), [:u => Lagrange{Ferrite.RefTriangle, 1}()]; periodic = [(:u, "bottom", "top")]).ties == [4 => 2, 5 => 1]
+end
+
+# On faces narrower than the tolerance every sample point is near every other, so the diagonals are told apart by their nodes.
+@testset "periodic facets must join corresponding nodes, however narrow they are" begin
+    # The cube twice, 1e-7 thin in y and one above the other, pairing the face at x = 0 of the lower one with `set` of the upper one.
+    function cubes(set)
+        cube = five_tetrahedra_cube()
+        nodes = [Node(Vec(n.x[1], offset + 1.0e-7 * n.x[2], n.x[3])) for offset in (0.0, 1.0) for n in cube.nodes]
+        cells = [cube.cells; [Ferrite.Tetrahedron(c.nodes .+ 8) for c in cube.cells]]
+        upper = [Ferrite.FacetIndex(c + 5, f) for (c, f) in Ferrite.getfacetset(cube, set)]
+        return Grid(cells, nodes; facetsets = Dict("lo" => Set(Ferrite.getfacetset(cube, "x1_lo")), "hi" => Set(upper)))
+    end
+    space(grid) = FEMSpace(grid, [:u => Lagrange{Ferrite.RefTetrahedron, 1}()]; periodic = [(:u, "lo", "hi")])
+    @test length(space(cubes("x1_lo")).ties) == 4
+    @test_throws "joins nodes that no facet of Γ_hi joins" space(cubes("x1_hi"))
+end
+
 @testset "Float32 periodic pieces preserve small coordinate differences" begin
     function float32_pair(left_top, right_bottom, right_top; right_span = (31.0f0, 32.0f0))
         xlo, xhi = right_span
@@ -201,7 +236,7 @@ end
     dh = Ferrite.DofHandler(short_grid)
     Ferrite.add!(dh, :u, ip)
     Ferrite.close!(dh)
-    _, _, scaled, _, _ = FiniteElementMethod._pair_frame(short_grid, dh, :u, ip, [1, 2])
+    _, _, scaled, _ = FiniteElementMethod._pair_frame(short_grid, dh, :u, ip, [1, 2])
     @test scaled[7][2] < scaled[8][2]
 end
 

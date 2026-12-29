@@ -75,105 +75,101 @@ function _matching_problem(coords, scaled, da, db, matched, unmatched, shift, ss
     return nothing
 end
 
-_frame_coordinate(x) = x
-_frame_coordinate(x::Ferrite.Vec{D, T}) where {D, T <: Union{Float16, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32}} = convert(Ferrite.Vec{D, Float64}, x)
-
-# Whether moving a cell's vertices `x` by `-lo` changes the separation of two of them by more than 1e-6 of it. This is
-# judged edge by edge, not by the cell's bounding box, which is wide for a slanted cell with short edges.
-function _blurs_edges(x, lo)
-    gap(p, q) = float.(max.(p, q) .- min.(p, q))
-    exact = Tuple.(x)
-    moved = [float.(Tuple(p - lo)) for p in x]
-    return any(Iterators.product(eachindex(x), eachindex(x))) do (i, j)
-        edge = gap(exact[i], exact[j])
-        return norm(gap(moved[i], moved[j]) .- edge) > 1.0e-6 * norm(edge)
+# Whether two distinct points of `x` are within `resolution` of each other along every axis.
+function _nearly_coincident(x::Vector{<:NTuple{D, Any}}, resolution) where {D}
+    bins = Dict{NTuple{D, Float64}, Vector{eltype(x)}}()
+    for p in x
+        key = ntuple(k -> floor(Float64(p[k]) / resolution[k]), D)
+        for offset in Iterators.product(ntuple(_ -> -1:1, D)...), q in get(bins, key .+ offset, eltype(x)[])
+            p != q && all(ntuple(k -> abs(Float64(p[k]) - Float64(q[k])) <= resolution[k], D)) && return true
+        end
+        push!(get!(bins, key, eltype(x)[]), p)
     end
+    return false
 end
 
-# For cells that lose detail in the pair frame, interpolate in individual cell frames.
-# Keep their offsets exact when combining them with the interpolated coordinates.
-function _cell_frames(grid, cells, lo::Ferrite.Vec{D, T}) where {D, T}
-    local_nodes = Ferrite.Node{D, T}[]
-    pair_origin = Rational{BigInt}.(Vector(lo))
-    offsets = Vector{Rational{BigInt}}[]
-    local_cells = map(cells) do c
-        cell = Ferrite.getcells(grid, c)
-        x = _frame_coordinate.(Ferrite.getcoordinates(grid, c))
-        origin = Ferrite.Vec(ntuple(k -> minimum(p -> p[k], x), D))
-        push!(offsets, Rational{BigInt}.(Vector(origin)) .- pair_origin)
-        first_id = length(local_nodes)
-        append!(local_nodes, Ferrite.Node.(x .- Ref(origin)))
-        return typeof(cell)(ntuple(i -> first_id + i, length(cell.nodes)))
+# Lagrange shape values at nodes are simple fractions, which exact arithmetic recovers from their rounded values.
+_weight(::Type{Float64}, w) = w
+_weight(::Type{T}, w) where {T <: Rational} = rationalize(BigInt, w; tol = 1.0e-12)
+
+# The vertices of cell `c` measured from `lo`, in `T`. Each coordinate is converted before the subtraction.
+function _vertices(grid, c, lo, ::Type{T}) where {T}
+    return [Ferrite.Vec(ntuple(k -> T(x[k]) - T(lo[k]), length(x))) for x in Ferrite.getcoordinates(grid, c)]
+end
+
+# The image of the reference point `ξ` in the cell with vertices `x` and geometry `geo`, divided by `tolerance`. It is
+# formed from the first vertex, so translated cells give exactly translated points in exact arithmetic.
+function _scaled_point(geo, ξ, x::Vector{<:Ferrite.Vec{D, T}}, tolerance) where {D, T}
+    p = x[1]
+    for i in 2:length(x)
+        p += _weight(T, Ferrite.reference_shape_value(geo, ξ, i)) * (x[i] - x[1])
     end
-    return Ferrite.Grid(local_cells, local_nodes), offsets
+    return T[p[k] / T(tolerance[k]) for k in 1:D]
 end
 
-function _scaled_point(p, offset::Vector{T}, tolerance) where {T}
-    return (T.(p) .+ offset) ./ T.(tolerance)
-end
-
-#     _pair_frame(grid, dh, field, ip, cells) -> (lo, tolerance, scaled, local_grid, offsets)
+#     _pair_frame(grid, dh, field, ip, cells) -> (lo, tolerance, scaled, T)
 #
 # The frame in which a periodic pair is matched: `cells` are the cells of `field` (interpolation `ip`) with a facet on either
 # piece, `lo` the corner of their bounding box and `tolerance` 1e-6 times its extent along each axis, so a thin mesh keeps its
-# translations. `local_grid` is those cells alone, in their order, moved by `-lo`, and `scaled[d]` the position on it of each
-# dof `d` of `field` on the cells, divided by `tolerance`: interpolated there, neither the distance of the cells from the origin
-# nor any other cell of the mesh rounds a position. If a cell is thinner than the frame resolves, or the move blurs its edges,
-# the local grid uses a separate origin for each cell. Its `offsets` give those origins relative to `lo`.
+# translations. `scaled[d]` is the position of each dof `d` of `field` on the cells, measured from `lo` in the number type `T`
+# and divided by `tolerance`, so no other cell of the mesh rounds it. `T` is `Float64` when rounding over that box cannot
+# bring two nodes together, and exact rational arithmetic otherwise.
 function _pair_frame(grid, dh, field, ip, cells)
-    ids = unique(n for c in cells for n in Ferrite.getcells(grid, c).nodes)
-    x = [_frame_coordinate(Ferrite.get_node_coordinate(grid, n)) for n in ids]
-    lo = Ferrite.Vec(ntuple(k -> minimum(p -> p[k], x), length(first(x))))
-    hi = Ferrite.Vec(ntuple(k -> maximum(p -> p[k], x), length(first(x))))
-    extent = Vector(hi - lo)
+    x = [Tuple(Ferrite.get_node_coordinate(grid, n)) for n in unique(n for c in cells for n in Ferrite.getcells(grid, c).nodes)]
+    dim = length(first(x))
+    lo = ntuple(k -> minimum(p -> p[k], x), dim)
+    extent = [Float64(maximum(p -> p[k], x)) - Float64(lo[k]) for k in 1:dim]
     tolerance = max.(1.0e-6 .* extent, floatmin(Float64))
-    resolution = eps.(float.(extent))
-    needs_cell_frames = any(cells) do c
-        xc = _frame_coordinate.(Ferrite.getcoordinates(grid, c))
-        thin = any(eachindex(extent)) do k
-            lower, upper = extrema(p -> p[k], xc)
-            return 0 < 1.0e-6 * (upper - lower) <= resolution[k]
-        end
-        return thin || _blurs_edges(xc, lo)
-    end
-    if needs_cell_frames
-        local_grid, offsets = _cell_frames(grid, cells, lo)
-    else
-        local_id = Dict(n => k for (k, n) in enumerate(ids))
-        local_cells = [(cell = Ferrite.getcells(grid, c); typeof(cell)(map(n -> local_id[n], cell.nodes))) for c in cells]
-        local_grid = Ferrite.Grid(local_cells, [Ferrite.Node(p - lo) for p in x])
-        offsets = fill(zeros(Float64, length(lo)), length(cells))
-    end
-    scaled = _scaled_dof_positions(local_grid, offsets, tolerance, dh, field, ip, cells)
-    return Vector(lo), tolerance, scaled, local_grid, offsets
+    T = _nearly_coincident(x, 256 .* eps.(extent)) ? Rational{BigInt} : Float64
+    return lo, tolerance, _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, T), T
 end
 
-function _scaled_dof_positions(local_grid, offsets::Vector{Vector{T}}, tolerance, dh, field, ip, cells) where {T}
-    local_dh = Ferrite.DofHandler(local_grid)
-    Ferrite.add!(local_dh, field, ip)
-    Ferrite.close!(local_dh)
-    positions = [Ferrite.apply_analytical!(zeros(Ferrite.ndofs(local_dh)), local_dh, field, p -> p[k]) for k in eachindex(tolerance)]
+function _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, ::Type{T}) where {T}
+    refs = Ferrite.reference_coordinates(ip)
     scaled = Dict{Int, Vector{T}}()
-    for sdh in dh.subdofhandlers, (k, c) in enumerate(cells)
+    for sdh in dh.subdofhandlers, c in cells
         field in sdh.field_names && c in sdh.cellset || continue
-        for (l, d) in zip(Ferrite.celldofs(local_dh, k), view(Ferrite.celldofs(dh, c), Ferrite.dof_range(sdh, field)))
-            scaled[d] = _scaled_point(getindex.(positions, l), offsets[k], tolerance)
+        geo = Ferrite.geometric_interpolation(typeof(Ferrite.getcells(grid, c)))
+        x = _vertices(grid, c, lo, T)
+        for (ξ, d) in zip(refs, view(Ferrite.celldofs(dh, c), Ferrite.dof_range(sdh, field)))
+            scaled[d] = _scaled_point(geo, ξ, x, tolerance)
         end
     end
     return scaled
 end
 
-# The points of each of `facets` of `grid` at a quadrature rule of the mesh geometry, scaled by `tolerance`. The rule is exact
-# to twice the geometric order with positive weights, so two facets whose maps agree at its points are the same facet, and it is
-# symmetric, so the set of points does not depend on the orientation of the facet in its cell.
-function _facet_points(grid, facets, offsets, tolerance)
-    ip = Ferrite.geometric_interpolation(Ferrite.getcelltype(grid))
-    fv = Ferrite.FacetValues(Ferrite.FacetQuadratureRule{Ferrite.getrefshape(ip)}(2 * _order(ip)), ip, ip)
+# The points of each of `facets` of `grid` at a quadrature rule of the mesh geometry, in the frame of `_pair_frame`. The rule
+# is exact to twice the geometric order with positive weights, so two facets whose maps agree at its points are the same facet,
+# and it is symmetric, so the set of points does not depend on the orientation of the facet in its cell.
+function _facet_points(grid, facets, lo, tolerance, ::Type{T}) where {T}
+    geo = Ferrite.geometric_interpolation(Ferrite.getcelltype(grid))
+    reference = Ferrite.reference_coordinates(geo)
+    fv = Ferrite.FacetValues(Ferrite.FacetQuadratureRule{Ferrite.getrefshape(geo)}(2 * _order(geo)), geo, geo)
     return map(facets) do (cell, facet)
-        x = Ferrite.getcoordinates(grid, cell)
-        Ferrite.reinit!(fv, Ferrite.getcells(grid, cell), x, facet)
-        [_scaled_point(Vector(Ferrite.spatial_coordinate(fv, q, x)), offsets[cell], tolerance) for q in 1:Ferrite.getnquadpoints(fv)]
+        Ferrite.reinit!(fv, Ferrite.getcells(grid, cell), reference, facet)
+        x = _vertices(grid, cell, lo, T)
+        [_scaled_point(geo, Ferrite.spatial_coordinate(fv, q, reference), x, tolerance) for q in 1:Ferrite.getnquadpoints(fv)]
     end
+end
+
+# `nothing` if the dofs of each of the facets `fa`, mapped by `matched`, are the dofs of one of the facets `fb`, else why not.
+# Sample points cannot tell two diagonals apart on a face narrower than the tolerance; the node correspondence can.
+function _connectivity_problem(dh, field, ip, coords, fa, fb, matched, a, b)
+    local_dofs = Ferrite.dirichlet_facetdof_indices(ip)
+    function facet_dofs((c, f))
+        sdh = dh.subdofhandlers[findfirst(s -> c in s.cellset, dh.subdofhandlers)]
+        dofs = view(Ferrite.celldofs(dh, c), Ferrite.dof_range(sdh, field))
+        return [dofs[i] for i in local_dofs[f]]
+    end
+    image = Dict(matched)
+    joined = Set(Set(facet_dofs(f)) for f in fb)
+    for f in fa
+        dofs = facet_dofs(f)
+        Set(image[d] for d in dofs) in joined && continue
+        return "the facet of Γ_$a centred at $(_tuple_str(sum(coords[dofs]) / length(dofs))) joins nodes that no facet of Γ_$b joins: " *
+            "the two pieces are triangulated differently"
+    end
+    return nothing
 end
 
 # `nothing` if the facets of Γ_a (the scaled points `pa` of each), translated by `sshift`, are the facets of Γ_b one to one,
@@ -218,9 +214,7 @@ function periodic_ties(grid, dh, ips, nodes, periodic, prescribed; dirichlet = D
         carrying = Set(_field_cells(dh, field))
         fa, fb = ([f for f in Ferrite.getfacetset(grid, String(set)) if f[1] in carrying] for set in (a, b))
         cells = unique([f[1] for f in [fa; fb]])
-        lo, tolerance, scaled, local_grid, offsets = _pair_frame(grid, dh, field, ips[field], cells)
-        local_cell = Dict(c => k for (k, c) in enumerate(cells))
-        local_facets(fs) = [Ferrite.FacetIndex(local_cell[c], f) for (c, f) in fs]
+        lo, tolerance, scaled, T = _pair_frame(grid, dh, field, ips[field], cells)
         mean_coord(ds) = sum(scaled[d] for d in ds) / length(ds)
         sshift = mean_coord(db) - mean_coord(da)
         shift = Float64.(sshift .* tolerance)
@@ -228,7 +222,8 @@ function periodic_ties(grid, dh, ips, nodes, periodic, prescribed; dirichlet = D
         _within_unit(sshift) && throw(ArgumentError("periodic pieces $names coincide: their centroids are the same point, so there is no translation between them"))
         matched, unmatched = _match_translate(scaled, da, db, sshift)
         problem = _matching_problem(coords, scaled, da, db, matched, unmatched, shift, sshift, tolerance, a, b)
-        problem === nothing && (problem = _facet_problem(_facet_points(local_grid, local_facets(fa), offsets, tolerance), _facet_points(local_grid, local_facets(fb), offsets, tolerance), sshift, lo, tolerance, a, b))
+        problem === nothing && (problem = _facet_problem(_facet_points(grid, fa, lo, tolerance, T), _facet_points(grid, fb, lo, tolerance, T), sshift, lo, tolerance, a, b))
+        problem === nothing && (problem = _connectivity_problem(dh, field, ips[field], coords, fa, fb, matched, a, b))
         problem === nothing || throw(
             ArgumentError(
                 "periodic pieces $names do not match under a translation: $problem; the translation between their centroids is " *
