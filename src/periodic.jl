@@ -75,13 +75,13 @@ function _matching_problem(coords, scaled, da, db, matched, unmatched, shift, ss
     return nothing
 end
 
-# Whether two distinct points of `x` are within `resolution` of each other along every axis.
+# Whether two of the points `x`, each of a different node, are within `resolution` of each other along every axis.
 function _nearly_coincident(x::Vector{<:NTuple{D, Any}}, resolution) where {D}
     bins = Dict{NTuple{D, Float64}, Vector{eltype(x)}}()
     for p in x
         key = ntuple(k -> floor(Float64(p[k]) / resolution[k]), D)
         for offset in Iterators.product(ntuple(_ -> -1:1, D)...), q in get(bins, key .+ offset, eltype(x)[])
-            p != q && all(ntuple(k -> abs(Float64(p[k]) - Float64(q[k])) <= resolution[k], D)) && return true
+            all(ntuple(k -> abs(Float64(p[k]) - Float64(q[k])) <= resolution[k], D)) && return true
         end
         push!(get!(bins, key, eltype(x)[]), p)
     end
@@ -113,16 +113,22 @@ end
 # piece, `lo` the corner of their bounding box and `tolerance` 1e-6 times its extent along each axis, so a thin mesh keeps its
 # translations. `scaled[d]` is the position of each dof `d` of `field` on the cells, measured from `lo` in the number type `T`
 # and divided by `tolerance`, so no other cell of the mesh rounds it. `T` is `Float64` when it holds every coordinate and
-# rounding over that box cannot bring two nodes together, and exact rational arithmetic otherwise.
+# rounding over that box cannot bring two nodes, of the mesh or of the field, together, and exact rational arithmetic
+# otherwise.
 function _pair_frame(grid, dh, field, ip, cells)
     x = [Tuple(Ferrite.get_node_coordinate(grid, n)) for n in unique(n for c in cells for n in Ferrite.getcells(grid, c).nodes)]
     dim = length(first(x))
     lo = ntuple(k -> minimum(p -> p[k], x), dim)
     extent = [Float64(big(maximum(p -> p[k], x)) - big(lo[k])) for k in 1:dim]
     tolerance = max.(1.0e-6 .* extent, floatmin(Float64))
+    rounding = 256 .* eps.(extent)
     # A coordinate that `Float64` cannot hold would be rounded before any subtraction.
-    exact = any(p -> any(v -> !isequal(Float64(v), v), p), x) || _nearly_coincident(x, 256 .* eps.(extent))
-    T = exact ? Rational{BigInt} : Float64
+    if !any(p -> any(v -> !isequal(Float64(v), v), p), x) && !_nearly_coincident(x, rounding)
+        scaled = _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, Float64)
+        dofs = [ntuple(k -> p[k], dim) for p in values(scaled)]
+        _nearly_coincident(dofs, rounding ./ tolerance) || return lo, tolerance, scaled, Float64
+    end
+    T = Rational{BigInt}
     return lo, tolerance, _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, T), T
 end
 
@@ -140,26 +146,19 @@ function _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, ::Type
     return scaled
 end
 
-# `(samples, nodes)` of each of `facets` of `grid`: its points at a quadrature rule of the mesh geometry and at its geometry
-# nodes, in the frame of `_pair_frame`. The rule is exact to twice the geometric order with positive weights, so two facets
-# whose maps agree at its points are the same facet; the nodes bound how far each may be from the other, which samples
-# between them do not. Both sets are symmetric, so they do not depend on the orientation of the facet in its cell.
+# The geometry nodes of each of `facets`, in the frame of `_pair_frame`. They determine the facet's map.
 function _facet_points(grid, facets, lo, tolerance, ::Type{T}) where {T}
-    geo = Ferrite.geometric_interpolation(Ferrite.getcelltype(grid))
-    reference = Ferrite.reference_coordinates(geo)
-    fv = Ferrite.FacetValues(Ferrite.FacetQuadratureRule{Ferrite.getrefshape(geo)}(2 * _order(geo)), geo, geo)
-    facet_nodes = Ferrite.dirichlet_facetdof_indices(geo)
-    return map(facets) do (cell, facet)
-        Ferrite.reinit!(fv, Ferrite.getcells(grid, cell), reference, facet)
-        x = _vertices(grid, cell, lo, T)
-        samples = [_scaled_point(geo, Ferrite.spatial_coordinate(fv, q, reference), x, tolerance) for q in 1:Ferrite.getnquadpoints(fv)]
-        (samples, [_scaled_point(geo, reference[i], x, tolerance) for i in facet_nodes[facet]])
+    return map(facets) do (c, f)
+        cell = Ferrite.getcells(grid, c)
+        map(Ferrite.dirichlet_facetdof_indices(Ferrite.geometric_interpolation(typeof(cell)))[f]) do i
+            x = Ferrite.get_node_coordinate(grid, cell.nodes[i])
+            T[(T(x[k]) - T(lo[k])) / T(tolerance[k]) for k in eachindex(tolerance)]
+        end
     end
 end
 
-# `nothing` if the dofs of each of the facets `fa`, mapped by `matched`, are the dofs of one of the facets `fb`, else why not.
-# Sample points cannot tell two diagonals apart on a face narrower than the tolerance; the node correspondence can.
-function _connectivity_problem(dh, field, ip, coords, fa, fb, matched, a, b)
+# For each of the facets `fa`, the index in `fb` of the facet whose dofs are its dofs mapped by `matched`; or why one has none.
+function _matched_facets(dh, field, ip, coords, fa, fb, matched, a, b)
     local_dofs = Ferrite.dirichlet_facetdof_indices(ip)
     function facet_dofs((c, f))
         sdh = dh.subdofhandlers[findfirst(s -> c in s.cellset, dh.subdofhandlers)]
@@ -167,14 +166,16 @@ function _connectivity_problem(dh, field, ip, coords, fa, fb, matched, a, b)
         return [dofs[i] for i in local_dofs[f]]
     end
     image = Dict(matched)
-    joined = Set(Set(facet_dofs(f)) for f in fb)
+    joined = Dict(Set(facet_dofs(f)) => g for (g, f) in enumerate(fb))
+    partners = Int[]
     for f in fa
         dofs = facet_dofs(f)
-        Set(image[d] for d in dofs) in joined && continue
-        return "the facet of Γ_$a centred at $(_tuple_str(sum(coords[dofs]) / length(dofs))) joins nodes that no facet of Γ_$b joins: " *
+        g = get(joined, Set(image[d] for d in dofs), nothing)
+        g === nothing && return "the facet of Γ_$a centred at $(_tuple_str(sum(coords[dofs]) / length(dofs))) joins nodes that no facet of Γ_$b joins: " *
             "the two pieces are triangulated differently"
+        push!(partners, g)
     end
-    return nothing
+    return partners
 end
 
 # Whether the points `p`, translated by `shift`, pair off one to one with the points `q`, each pair within the tolerance.
@@ -193,23 +194,18 @@ function _pairs_off(p, q, shift)
     return length(p) == length(q) && all(i -> claim(i, falses(length(q))), eachindex(p))
 end
 
-# `nothing` if the facets of Γ_a (`(samples, nodes)` of each in `pa`), translated by `sshift`, are the facets of Γ_b one to
-# one, else why not. Facets are paired by their mean points, and the samples and the nodes of a pair must each pair off.
-function _facet_problem(pa, pb, sshift, origin, tolerance, a, b)
-    centres = [sum([samples; nodes]) / (length(samples) + length(nodes)) for (samples, nodes) in [pa; pb]]
-    place(f) = _tuple_str(origin .+ Float64.(centres[f] .* tolerance))
-    na = length(pa)
-    matched, unmatched = _match_translate(centres, 1:na, na .+ eachindex(pb), sshift)
-    isempty(unmatched) || return "the facet of Γ_$a centred at $(place(first(unmatched))) has no facet of Γ_$b at the translated place: " *
-        "the two pieces are triangulated differently, or a facet is curved differently"
+# `nothing` if each facet of Γ_a (the scaled nodes `pa` of each), translated by `sshift`, has the nodes of its facet
+# `partners` of Γ_b, and no facet of Γ_b is left over or used twice; else why not.
+function _facet_problem(pa, pb, partners, sshift, origin, tolerance, a, b)
+    place(p) = _tuple_str(origin .+ Float64.(sum(p) ./ length(p) .* tolerance))
     hits = zeros(Int, length(pb))
-    for (f, g) in matched
-        hits[g - na] += 1
-        all(map((p, q) -> _pairs_off(p, q, sshift), pa[f], pb[g - na])) || return "the facet of Γ_$a centred at $(place(f)) and the facet of " *
-            "Γ_$b centred at $(place(g)) differ in shape: the two pieces are curved differently"
+    for (f, g) in enumerate(partners)
+        hits[g] += 1
+        _pairs_off(pa[f], pb[g], sshift) || return "the facet of Γ_$a centred at $(place(pa[f])) and the facet of " *
+            "Γ_$b centred at $(place(pb[g])) differ in shape: the two pieces are curved differently"
     end
     g = findfirst(!=(1), hits)
-    g === nothing || return "the facet of Γ_$b centred at $(place(na + g)) is the image of $(hits[g]) facets of Γ_$a: the two pieces are triangulated differently"
+    g === nothing || return "the facet of Γ_$b centred at $(place(pb[g])) is the image of $(hits[g]) facets of Γ_$a: the two pieces are triangulated differently"
     return nothing
 end
 
@@ -243,8 +239,11 @@ function periodic_ties(grid, dh, ips, nodes, periodic, prescribed; dirichlet = D
         _within_unit(sshift) && throw(ArgumentError("periodic pieces $names coincide: their centroids are the same point, so there is no translation between them"))
         matched, unmatched = _match_translate(scaled, da, db, sshift)
         problem = _matching_problem(coords, scaled, da, db, matched, unmatched, shift, sshift, tolerance, a, b)
-        problem === nothing && (problem = _facet_problem(_facet_points(grid, fa, lo, tolerance, T), _facet_points(grid, fb, lo, tolerance, T), sshift, lo, tolerance, a, b))
-        problem === nothing && (problem = _connectivity_problem(dh, field, ips[field], coords, fa, fb, matched, a, b))
+        if problem === nothing
+            partners = _matched_facets(dh, field, ips[field], coords, fa, fb, matched, a, b)
+            problem = partners isa String ? partners :
+                _facet_problem(_facet_points(grid, fa, lo, tolerance, T), _facet_points(grid, fb, lo, tolerance, T), partners, sshift, lo, tolerance, a, b)
+        end
         problem === nothing || throw(
             ArgumentError(
                 "periodic pieces $names do not match under a translation: $problem; the translation between their centroids is " *

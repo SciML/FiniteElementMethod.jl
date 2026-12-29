@@ -155,7 +155,8 @@ it, are refused. On a mismatch `discretize` throws an `ArgumentError` that names
 the mismatch. Each pair is matched on the cells of its field that have a facet on either piece:
 positions are measured from the corner of their bounding box and compared to `1e-6` times its
 extent along each axis, so neither the distance of the mesh from the origin nor the rest of the
-mesh matters. When two nodes of those cells are so close, compared with that box, that rounding
+mesh matters. Far from the origin, though, the rounding of the stored coordinates can exceed that
+tolerance along a short axis, and the pair is then refused. When two nodes of those cells, of the mesh or of the field, are so close, compared with that box, that rounding
 could bring them together, positions are computed in exact rational arithmetic instead. The nodes
 each facet joins must correspond too, however small the facet.
 The pairs are per field, so one field may be periodic

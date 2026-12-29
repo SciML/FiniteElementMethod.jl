@@ -330,9 +330,9 @@ end
     @test FiniteElementMethod._within_unit(Rational{BigInt}[1 // 1, 0 // 1])
     @test !FiniteElementMethod._within_unit(Rational{BigInt}[1 // 1 + eps_q, 0 // 1])
     ends(h) = [Rational{BigInt}[-h, 0], Rational{BigInt}[h, 0]]
-    pa = [(ends(1 // 1), ends(1 // 1))]
-    pb = [(ends(2 // 1 + eps_q), ends(2 // 1 + eps_q))]
-    problem = FiniteElementMethod._facet_problem(pa, pb, Rational{BigInt}[0 // 1, 0 // 1], [0.0, 0.0], [1.0, 1.0], "a", "b")
+    pa = [ends(1 // 1)]
+    pb = [ends(2 // 1 + eps_q)]
+    problem = FiniteElementMethod._facet_problem(pa, pb, [1], Rational{BigInt}[0 // 1, 0 // 1], [0.0, 0.0], [1.0, 1.0], "a", "b")
     @test problem !== nothing && occursin("differ in shape", problem)
 end
 
@@ -377,6 +377,29 @@ end
         @test length(space(stacked(1.0 + 9.0e-7), a, b).ties) == 3
         @test_throws "differ in shape" space(stacked(1.0 + 1.1e-6), a, b)
     end
+end
+
+@testset "periodic field nodes that rounding would merge are kept apart" begin
+    # The midpoint (0, 0) of one edge and the vertex (0, 1e-17) of another are the same point once measured from the box corner.
+    points = [Vec(1.0, 0.0), Vec(-1.0, 0.0), Vec(0.0, -1.0), Vec(0.0, 1.0e-17), Vec(0.5, 0.5), Vec(-0.5, 0.5)]
+    cells = [Ferrite.Triangle((3k + 1, 3k + 2, 3k + 3)) for k in 0:3]
+    grid = Grid(cells, Node.([points; [p + Vec(10.0, 0.0) for p in points]]); facetsets = Dict("a" => [Ferrite.FacetIndex(c, 1) for c in 1:2], "b" => [Ferrite.FacetIndex(c, 1) for c in 3:4]))
+    @test length(FEMSpace(grid, [:u => Lagrange{Ferrite.RefTriangle, 2}()]; periodic = [(:u, "a", "b")]).ties) == 6
+end
+
+@testset "periodic facets are chosen by the nodes they join" begin
+    # Two edges closer than the tolerance, a long and a short one, whose translates swap levels: nearest centres pair a
+    # long edge with a short one.
+    rectangle(x0, x1, y0, y1) = [Vec(x0, y0), Vec(x1, y0), Vec(x1, y1), Vec(x0, y1)]
+    points = [
+        rectangle(-1.0, 1.0, -1.0, 0.0); rectangle(-0.5, 0.5, 1.0e-7, 1.0 + 1.0e-7)
+        rectangle(9.0, 11.0, 1.0e-7, 1.0 + 1.0e-7); rectangle(9.5, 10.5, -1.0, 0.0)
+    ]
+    grid = Grid(
+        [Quadrilateral(Tuple(4k .+ (1, 2, 3, 4))) for k in 0:3], Node.(points);
+        facetsets = Dict("a" => [Ferrite.FacetIndex(1, 3), Ferrite.FacetIndex(2, 1)], "b" => [Ferrite.FacetIndex(3, 1), Ferrite.FacetIndex(4, 3)])
+    )
+    @test length(FEMSpace(grid, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, "a", "b")]).ties) == 4
 end
 
 @testset "the periodic Jacobian scatter is type-stable and allocation-free" begin
