@@ -115,7 +115,7 @@ with `T` the coarsest of that point's and the mesh coordinate types, independent
 function field_values(sol::MaxwellSolution, points::AbstractVector{<:Ferrite.Vec{3}})
     (; model, u) = sol
     grid = model.grid
-    points = map(_float_point, points)
+    any(p -> eltype(p) <: AbstractIrrational, points) && (points = map(_float_point, points))
     roundoff(x) = 64 * eps(float(eltype(x)))
     mesh_tol = max(1.0e-12, roundoff(Ferrite.get_node_coordinate(grid, 1)))
     tol(p) = max(mesh_tol, roundoff(p))
