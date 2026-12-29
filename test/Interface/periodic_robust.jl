@@ -329,8 +329,9 @@ end
     eps_q = Rational{BigInt}(1, BigInt(10)^20)
     @test FiniteElementMethod._within_unit(Rational{BigInt}[1 // 1, 0 // 1])
     @test !FiniteElementMethod._within_unit(Rational{BigInt}[1 // 1 + eps_q, 0 // 1])
-    pa = [[Rational{BigInt}[-1 // 1, 0 // 1], Rational{BigInt}[1 // 1, 0 // 1]]]
-    pb = [[Rational{BigInt}[-(2 // 1 + eps_q), 0 // 1], Rational{BigInt}[2 // 1 + eps_q, 0 // 1]]]
+    ends(h) = [Rational{BigInt}[-h, 0], Rational{BigInt}[h, 0]]
+    pa = [(ends(1 // 1), ends(1 // 1))]
+    pb = [(ends(2 // 1 + eps_q), ends(2 // 1 + eps_q))]
     problem = FiniteElementMethod._facet_problem(pa, pb, Rational{BigInt}[0 // 1, 0 // 1], [0.0, 0.0], [1.0, 1.0], "a", "b")
     @test problem !== nothing && occursin("differ in shape", problem)
 end
@@ -360,6 +361,22 @@ end
     bowed(x) = Grid(straight.cells, map(n -> n.x == Vec(0.0, 0.5) ? Node(Vec(x, 0.5)) : n, straight.nodes); facetsets = straight.facetsets)
     @test first(periodic_pair(bowed(9.0e-7)))() isa SciMLBase.NonlinearProblem
     @test_throws "$MISMATCH: the facet of Γ_left" first(periodic_pair(bowed(1.1e-6)))()
+
+    # On a facet shorter than the tolerance, a midside node moved past it is near no node of the other piece, although
+    # every point of the other piece is near one of its nodes: the answer must not depend on which piece is first.
+    function stacked(x)
+        heights = (0.0, 1.0e-7, 1.0)
+        points = [Vec(a, b) for b in (0.0, 5.0e-8, 1.0e-7, 0.50000005, 1.0) for a in (0.0, 0.5, 1.0)]
+        points[6] = Vec(x, 5.0e-8)
+        cell(o) = Ferrite.QuadraticQuadrilateral((o + 1, o + 3, o + 9, o + 7, o + 2, o + 6, o + 8, o + 4, o + 5))
+        return Grid([cell(0), cell(6)], Node.(points); facetsets = Dict("left" => [Ferrite.FacetIndex(c, 4) for c in 1:2], "right" => [Ferrite.FacetIndex(c, 2) for c in 1:2]))
+    end
+    space(grid, a, b) = FEMSpace(grid, [:u => Lagrange{RefQuadrilateral, 1}()]; periodic = [(:u, a, b)])
+    for (a, b) in (("left", "right"), ("right", "left"))
+        @test length(space(stacked(1.0), a, b).ties) == 3
+        @test length(space(stacked(1.0 + 9.0e-7), a, b).ties) == 3
+        @test_throws "differ in shape" space(stacked(1.0 + 1.1e-6), a, b)
+    end
 end
 
 @testset "the periodic Jacobian scatter is type-stable and allocation-free" begin

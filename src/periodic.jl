@@ -140,10 +140,10 @@ function _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, ::Type
     return scaled
 end
 
-# The points of each of `facets` of `grid` at a quadrature rule of the mesh geometry and at its geometry nodes, in the frame
-# of `_pair_frame`. The rule is exact to twice the geometric order with positive weights, so two facets whose maps agree at
-# its points are the same facet; the nodes bound how far each may be from the other, which samples between them do not.
-# Both sets are symmetric, so they do not depend on the orientation of the facet in its cell.
+# `(samples, nodes)` of each of `facets` of `grid`: its points at a quadrature rule of the mesh geometry and at its geometry
+# nodes, in the frame of `_pair_frame`. The rule is exact to twice the geometric order with positive weights, so two facets
+# whose maps agree at its points are the same facet; the nodes bound how far each may be from the other, which samples
+# between them do not. Both sets are symmetric, so they do not depend on the orientation of the facet in its cell.
 function _facet_points(grid, facets, lo, tolerance, ::Type{T}) where {T}
     geo = Ferrite.geometric_interpolation(Ferrite.getcelltype(grid))
     reference = Ferrite.reference_coordinates(geo)
@@ -152,9 +152,8 @@ function _facet_points(grid, facets, lo, tolerance, ::Type{T}) where {T}
     return map(facets) do (cell, facet)
         Ferrite.reinit!(fv, Ferrite.getcells(grid, cell), reference, facet)
         x = _vertices(grid, cell, lo, T)
-        ξs = [Ferrite.spatial_coordinate(fv, q, reference) for q in 1:Ferrite.getnquadpoints(fv)]
-        append!(ξs, (reference[i] for i in facet_nodes[facet]))
-        [_scaled_point(geo, ξ, x, tolerance) for ξ in ξs]
+        samples = [_scaled_point(geo, Ferrite.spatial_coordinate(fv, q, reference), x, tolerance) for q in 1:Ferrite.getnquadpoints(fv)]
+        (samples, [_scaled_point(geo, reference[i], x, tolerance) for i in facet_nodes[facet]])
     end
 end
 
@@ -178,10 +177,26 @@ function _connectivity_problem(dh, field, ip, coords, fa, fb, matched, a, b)
     return nothing
 end
 
-# `nothing` if the facets of Γ_a (the scaled points `pa` of each), translated by `sshift`, are the facets of Γ_b one to one,
-# else why not. Facets are paired by their mean points, and a pair must agree at every point.
+# Whether the points `p`, translated by `shift`, pair off one to one with the points `q`, each pair within the tolerance.
+# Whether such a pairing exists does not depend on which side is translated; it is found by augmenting paths.
+function _pairs_off(p, q, shift)
+    partner = zeros(Int, length(q))
+    function claim(i, seen)
+        return any(eachindex(q)) do j
+            (seen[j] || !_within_unit(p[i] .+ shift .- q[j])) && return false
+            seen[j] = true
+            (partner[j] == 0 || claim(partner[j], seen)) || return false
+            partner[j] = i
+            return true
+        end
+    end
+    return length(p) == length(q) && all(i -> claim(i, falses(length(q))), eachindex(p))
+end
+
+# `nothing` if the facets of Γ_a (`(samples, nodes)` of each in `pa`), translated by `sshift`, are the facets of Γ_b one to
+# one, else why not. Facets are paired by their mean points, and the samples and the nodes of a pair must each pair off.
 function _facet_problem(pa, pb, sshift, origin, tolerance, a, b)
-    centres = [sum(p) / length(p) for p in [pa; pb]]
+    centres = [sum([samples; nodes]) / (length(samples) + length(nodes)) for (samples, nodes) in [pa; pb]]
     place(f) = _tuple_str(origin .+ Float64.(centres[f] .* tolerance))
     na = length(pa)
     matched, unmatched = _match_translate(centres, 1:na, na .+ eachindex(pb), sshift)
@@ -190,7 +205,7 @@ function _facet_problem(pa, pb, sshift, origin, tolerance, a, b)
     hits = zeros(Int, length(pb))
     for (f, g) in matched
         hits[g - na] += 1
-        all(p -> any(q -> _within_unit(p .+ sshift .- q), pb[g - na]), pa[f]) || return "the facet of Γ_$a centred at $(place(f)) and the facet of " *
+        all(map((p, q) -> _pairs_off(p, q, sshift), pa[f], pb[g - na])) || return "the facet of Γ_$a centred at $(place(f)) and the facet of " *
             "Γ_$b centred at $(place(g)) differ in shape: the two pieces are curved differently"
     end
     g = findfirst(!=(1), hits)
