@@ -548,7 +548,11 @@ Base.getindex(A::FEMSolution, sym::Num, args...) = A[sym][args...]
 _values_eltype(A::FEMTimeSolution) = eltype(eltype(A.original_sol.u))
 _values_eltype(A::FEMSteadySolution) = eltype(A.original_sol.u)
 
-_interpolation_buffer(interp, ::Type) = nothing
+function _interpolation_buffer(interp, ::Type{T}) where {T}
+    ext = Base.get_extension(@__MODULE__, :FiniteElementMethodOrdinaryDiffEqCoreExt)
+    ext === nothing && return nothing
+    return ext.interpolation_buffer(interp, T)::Union{Nothing, Vector{T}}
+end
 
 function _interpolation_buffer(interp::Union{SciMLBase.LinearInterpolation, SciMLBase.HermiteInterpolation}, ::Type{T}) where {T}
     interp.t isa AbstractVector{T} && interp.u isa Vector{Vector{T}} || return nothing
