@@ -94,6 +94,26 @@ on(s) = ifelse(t > s, 1.0, 0.0)
         end
     end
 
+    @testset "stored values that underflow in some rows are not used" begin
+        @variables v(..)
+        U, V = u(t, x, y), v(t, x, y)
+        lap(f) = Dx(Dx(f)) + Dy(Dy(f))
+        function fields(first_source, second_source; ps = [])
+            @named s = PDESystem(
+                [Dt(U) ~ lap(U) + first_source, Dt(V) ~ lap(V) + second_source], [u(0, x, y) ~ 0.0, v(0, x, y) ~ 0.0],
+                [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [U, V], ps
+            )
+            return discretize(s, FEMDiscretization(Ω, t; boundary_check = :off))
+        end
+        # Row by row: the large rows would hide the small ones in a norm.
+        same_rows(r, full) = all(isapprox.(r, full; rtol = 1.0e-12, atol = 0))
+        k = nextfloat(0.0)
+        r = residual(fields(κ * t, t; ps = [κ => k]), 1.0e90)
+        @test same_rows(r, residual(fields(k * 1.0e90, 1.0e90), 0.0))
+        source = ifelse(x > 0, 1.0, k) * t
+        @test same_rows(residual(loaded(source), 1.0e90), residual(loaded(ifelse(x > 0, 1.0, k) * 1.0e90), 0.0))
+    end
+
     @testset "a zero factor may be an underflow" begin
         @parameters a b
         prob = loaded(a * t / (b + t); ps = [a => 1.0e90, b => 1.0e150])

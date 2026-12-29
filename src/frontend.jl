@@ -374,10 +374,55 @@ end
 # A row of the stored vectors that sums to less than this part of its terms is assembled in full instead.
 const MIN_MODE_SUM = 1.0e-5
 
-# Time factors, and the largest entry of a stored vector, are used only between these sizes: their products then
+# Time factors, and the values a stored vector is summed from, are used only between these sizes: their products then
 # neither overflow nor underflow. A zero is outside them, since it may be an underflow.
 const STORABLE_SIZES = (1.0e-100, 1.0e100)
 _storable(x) = STORABLE_SIZES[1] <= abs(x) <= STORABLE_SIZES[2]
+
+# A source-only `LinearOp` that also clears `storable` when a source coefficient at some quadrature point, alone or times
+# the measure, is not `_storable`. The entries of the assembled vector cannot tell: a value that underflowed leaves a
+# zero, or a row of another size.
+struct StorableOp{O <: LinearOp, R <: Ref{Bool}}
+    op::O
+    storable::R
+end
+_sized(s::StorableOp, n) = StorableOp(_sized(s.op, n), s.storable)
+_start_cell!(s::StorableOp, dofs) = _start_cell!(s.op, dofs)
+_finish_cell!(s::StorableOp, dofs) = _finish_cell!(s.op, dofs)
+function _kernel!(s::StorableOp, k, e::Val, vals, xs, ranges, p, t)
+    s.storable[] &= _storable_coeffs(k, e, vals, xs, ranges, p, t)
+    return _kernel!(s.op, k, e, vals, xs, ranges, p, t)
+end
+
+# A kernel without `coeffs` has no values to check.
+_storable_coeffs(::KernelSpec, e, vals, xs, ranges, p, t) = false
+function _storable_coeffs(blk::LinearBlock, ::Val{E}, vals, xs, ranges, p, t) where {E}
+    isempty(ranges[E]) && return true
+    ve = vals[E]
+    hK = _cell_size(blk, xs)
+    storable = true
+    for q in 1:Ferrite.getnquadpoints(ve)
+        X = Ferrite.spatial_coordinate(ve, q, xs)
+        cF = _coeffs(blk.source, X, t, _normal(ve, q, X), p, hK)
+        storable &= _all_storable(cF, Ferrite.getdetJdV(ve, q))
+    end
+    return storable
+end
+
+_all_storable(::Tuple{}, dΩ) = true
+function _all_storable(c::Tuple, dΩ)
+    x = first(c)
+    return (x isa StructuralZero || (_storable(x) && _storable(x * dΩ))) && _all_storable(Base.tail(c), dΩ)
+end
+
+# `assemble_sources!` into a new vector, and whether that vector may be stored.
+function _assemble_mode(ctx::AssemblyContext, kernels, p, t)
+    F = zeros(Ferrite.ndofs(ctx.dh))
+    ne = _max_ndofs(ctx.dh)
+    op = StorableOp(LinearOp(nothing, nothing, F, zeros(ne, ne), zeros(ne, ne), zeros(ne)), Ref(true))
+    _assemble!(op, ctx, _split(ctx, kernels, (:source,))..., p, t)
+    return F, op.storable[]
+end
 
 _mode_row(::Tuple{}, ::Tuple{}, i) = (0.0, 0.0)
 function _mode_row(factors::Tuple, Fs::Tuple, i)
@@ -388,6 +433,7 @@ end
 
 # `out .+= Σ g Fg`. Returns `false` when the terms of some row cancel, since their rounding errors, made in separate
 # assemblies, do not cancel with them. Each row is judged by its own terms, so that no other row can hide it.
+_add_modes!(out, ::Tuple{}, ::Tuple{}) = true
 function _add_modes!(out, factors, Fs)
     accurate = true
     for i in eachindex(out)
@@ -429,9 +475,10 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
         F
     else
         full, unseparated = Tuple(dynamic), Tuple(rest)
-        Fs = Tuple(assemble_sources!(zeros(n), ctx, Tuple(ks), pvals, t0) for (_, ks) in modes)
-        # A vector that overflowed, or is so small (zero included) that it lost digits, is never used.
-        storable = all(Fg -> _storable(maximum(abs, Fg)), Fs)
+        assembled = Tuple(_assemble_mode(ctx, Tuple(ks), pvals, t0) for (_, ks) in modes)
+        Fs = map(first, assembled)
+        # Vectors summed from values that overflow or underflow (an exact zero included) are never used.
+        storable = all(last, assembled)
         gs = compile_tuple(first.(modes), (wf.analysis.slots.T, wf.analysis.slots.P))
         function (out, t)
             factors = gs(t, pvals)
