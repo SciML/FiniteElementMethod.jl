@@ -391,34 +391,25 @@ end
     @test norm(K * u - 40 * (M * u)) / (norm(K * u) + 40 * norm(M * u)) < 1.0e-8
 end
 
-@testset "identical cavities: restarts, not a dense eigensystem, find the repeated mode" begin
+@testset "an isolated resonance next to a repeated one is not lost" begin
+    # 128 one-free-edge cubes with mu_r = 1e-4, one of them 5e-6 lower in λ: the shift-invert values are so close in
+    # absolute terms that Arnoldi stops after one vector, which mixes the two resonances.
     cube = generate_grid(Tetrahedron, (1, 1, 1), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 1.0))
-    ncell, nnode, ncubes = length(cube.cells), length(cube.nodes), 1024
+    ncell, nnode, ncubes = length(cube.cells), length(cube.nodes), 128
     grid = Grid(
         [Tetrahedron(ntuple(k -> c.nodes[k] + nnode * i, 4)) for i in 0:(ncubes - 1) for c in cube.cells],
         [Node(Vec(x.x[1] + 2i, x.x[2], x.x[3])) for i in 0:(ncubes - 1) for x in cube.nodes],
     )
     rim = union(values(cube.facetsets)...)
     addfacetset!(grid, "wall", Set(FacetIndex(ncell * i + f[1], f[2]) for i in 0:(ncubes - 1) for f in rim))
-    model = MaxwellModel(grid; pec = ["wall"], eps0 = 1.0, mu0 = 1.0)
-    maxwell_eigenmodes(model; nev = 2, target_frequency = 0.4)  # compile
-    stats = @timed maxwell_eigenmodes(model; nev = 2, target_frequency = 0.4)
-    println("identical cavities: ", stats.time, " s, ", stats.bytes, " bytes")
-    found = stats.value
-    @test found.frequency ≈ fill(sqrt(20) / 2π, 2) rtol = 1.0e-8
-    free = FiniteElementMethod.Ferrite.free_dofs(model.ch)
-    K, M = model.blocks.curlcurl[free, free], model.blocks.eps_real[free, free]
-    V = reduce(hcat, [m.u[free] for m in found.modes])
-    @test norm(K * V - 20 * (M * V)) / norm(K * V) < 1.0e-8
-    @test norm(V' * M * V - I) < 1.0e-8
-    # The dense eigensystem of the 1024 free dofs allocates several times this.
-    @test stats.bytes < 1.0e8
-    # Above the resonance copies of it cannot end the search, which goes dense: restarting first would add to that.
-    dense = @timed maxwell_eigenmodes(model; nev = 2, target_frequency = 1.0, krylovdim = 10_000)
-    widened = @timed maxwell_eigenmodes(model; nev = 2, target_frequency = 1.0)
-    println("target above the resonance: ", widened.time, " s, ", widened.bytes, " bytes; dense ", dense.time, " s, ", dense.bytes)
-    @test widened.value.frequency ≈ fill(sqrt(20) / 2π, 2) rtol = 1.0e-8
-    @test widened.bytes < 1.5 * dense.bytes
+    addcellset!(grid, "one", Set((7ncell + 1):(8ncell)))
+    addcellset!(grid, "rest", Set(c for c in 1:(ncubes * ncell) if !(7ncell < c <= 8ncell)))
+    materials = Dict(
+        "one" => MaxwellMaterial(; eps_r = 1 / (1 - 5.0e-6), mu_r = 1.0e-4), "rest" => MaxwellMaterial(; mu_r = 1.0e-4)
+    )
+    model = MaxwellModel(grid; materials, pec = ["wall"], eps0 = 1.0, mu0 = 1.0)
+    found = maxwell_eigenmodes(model; nev = 2, target_frequency = 40.0)
+    @test found.frequency ≈ sqrt.(2.0e5 .* [1 - 5.0e-6, 1.0]) ./ 2π rtol = 1.0e-9
 end
 
 @testset "integer options of any type, and a concrete result" begin
@@ -426,6 +417,7 @@ end
     one = maxwell_eigenmodes(model; nev = 1, target_frequency = 0.8)
     big_one = maxwell_eigenmodes(model; nev = big(1), target_frequency = 0.8, maxiter = big(300))
     @test big_one.frequency == one.frequency
+    @test maxwell_eigenmodes(model; nev = 1, target_frequency = 0.8, krylovdim = typemax(UInt)).frequency ≈ one.frequency rtol = 1.0e-8
     lowest(m) = maxwell_eigenmodes(m; nev = 1, target_frequency = 0.8).frequency[1]
     @test (@inferred lowest(model)) == one.frequency[1]
 end

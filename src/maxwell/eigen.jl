@@ -4,8 +4,7 @@
 struct KrylovKitEigensolver end
 
 # `_eigsolve(solver, op, x0, nev; krylovdim, tol, maxiter) -> (values, vectors)`: the `nev` eigenpairs of
-# largest magnitude of the linear map `op` from the start vector `x0`; fewer than `nev` are returned only when the
-# Krylov space of `x0` is an invariant subspace of smaller dimension. The KrylovKit extension implements it for
+# largest magnitude of the linear map `op` from the start vector `x0`. The KrylovKit extension implements it for
 # `KrylovKitEigensolver()`; without that package loaded only this fallback exists.
 function _eigsolve(solver, op, x0, nev; kwargs...)
     throw(ArgumentError("maxwell_eigenmodes needs an eigensolver: run `using KrylovKit` first"))
@@ -184,11 +183,9 @@ shift-invert Arnoldi: one sparse LU of `Kc - σ Mε` at `σ` from `target_freque
 lossy), with KrylovKit's `eigsolve` on `u ↦ (Kc - σ Mε) \\ (Mε u)`. Shift-invert ranks modes by distance in
 `λ ∝ ω²`, so it computes at least `2nev` candidates, enough to contain the `nev` nearest in `ω`, and returns
 those; `krylovdim` grows with the candidate count. A Krylov space from one starting vector holds one vector per
-distinct eigenvalue, so repeated eigenvalues (such as those of disconnected or symmetric parts) would be found once.
-Where such a space is exhausted before it holds `nev` candidates and further copies of them could end the search, it
-restarts in the complement of what was found until it has `nev` (only for `nev²` up to the number of free dofs). After the first pass it is also restarted from vectors M-orthogonal to everything
-found, until a restart finds nothing nearer than the current `nev`-th mode (at most `nev` restarts), which preserves
-multiplicities. The
+distinct eigenvalue, so repeated eigenvalues (such as those of disconnected or symmetric parts) would be found once;
+after the first pass the search is therefore restarted from vectors M-orthogonal to everything found, until a restart
+finds nothing nearer than the current `nev`-th mode (at most `nev` restarts), which preserves multiplicities. The
 extra restart costs about one more Krylov solve with the same factorisation.
 
 Edge elements carry the gradients of the nodal hat functions as an exact `λ = 0` null space (one mode per node
@@ -224,7 +221,8 @@ function maxwell_eigenmodes(
         tol::Real = 1.0e-10, maxiter::Integer = 300, nullspace_tol::Union{Nothing, Real} = nothing
     )
     nev >= 1 || throw(ArgumentError(lazy"nev must be positive, got $nev"))
-    nev, krylovdim, maxiter = Int(nev), Int(krylovdim), Int(maxiter)
+    # Saturate: a size beyond Int still means "larger than the model".
+    nev, krylovdim, maxiter = (Int(min(x, typemax(Int))) for x in (nev, krylovdim, maxiter))
     0 < target_frequency < Inf ||
         throw(ArgumentError(lazy"target_frequency must be positive and finite, got $target_frequency"))
     all(iszero, nonzeros(model.blocks.sigma)) ||
@@ -278,7 +276,6 @@ function maxwell_eigenmodes(
     # With every node on a PEC facet no gradient lies in the free dofs, and there is nothing to project out.
     project = size(G, 2) == 0 ? identity : _gradient_projection(G, M)
     op(x) = project(F \ (M * x))
-    residual_tol = max(1.0e3 * tol, 1.0e-8)  # the largest relative pencil residual of a returned pair
 
     x0 = project(T.(sin.(1.3 .* (1:length(free)) .^ 1.1)))
     # Shift-invert finds the modes nearest σ in λ ∝ ω², which favours those below the target. Every mode with
@@ -288,40 +285,6 @@ function maxwell_eigenmodes(
     # The dense spectrum also holds the projected-out gradients (θ = 0): their eigenvectors lie in the range of G,
     # which the projection annihilates, while every other eigenvector is left unchanged by it.
     physical(v) = norm(project(v)) > norm(v) / 2
-    # x less its components in the orthonormal basis W of `_ritz`, and a fixed start vector (one per k) deflated so.
-    deflated(x, W) = x - W * (lossy ? W' * x : transpose(W) * (M * x))
-    function restart_vector(k, W)
-        raw = project(T.(cos.(2.399963 .* k .* (1:length(free)) .^ 1.37 .+ k)))
-        start = deflated(raw, W)
-        return norm(start) > 1.0e-8 * norm(raw) ? start : nothing  # nothing is left outside the span of W
-    end
-    # The stopping rule above for candidates at the values `λ` with the `need`-th nearest at the distance `d`.
-    reaches(λ, d) = maximum(l -> abs(l - σ), λ) >= (1 - 1.0e-8) * ((2ωt + d) * d * scale + shift_offset)
-    eigenvalues(θ) = lossy ? σ .+ 1 ./ θ : real.(σ .+ 1 ./ θ)
-    # The `howmany` eigenpairs of `op_s` from `start`. A Krylov space that is invariant before it holds `need` of them
-    # (repeated eigenvalues) is extended by restarts in the complement of the pairs found, which adds copies of their
-    # values only. So not if copies cannot meet the stopping rule (the search would widen to the dense solve anyway),
-    # nor for so many that the restarts would cost like that solve, nor if the pairs are inaccurate (an
-    # ill-conditioned solve also looks invariant, and only the dense fallback helps there).
-    function krylov(op_s, start, howmany, dim, need, d_fixed)
-        values, vectors = _eigsolve(KrylovKitEigensolver(), op_s, start, howmany; krylovdim = dim, tol, maxiter)
-        (length(values) < need && need^2 <= length(free)) || return values, vectors
-        λ = filter(l -> isfinite(l) && abs(l) >= λ_null, eigenvalues(values))
-        isempty(λ) && return values, vectors
-        d = something(d_fixed, minimum(abs.(sqrt.(complex.(λ) ./ scale) .- ωt)))
-        accurate(j) = _pencil_residual(K, M, σ + 1 / values[j], vectors[j]) <= residual_tol
-        (reaches(λ, d) && all(accurate, eachindex(values))) || return values, vectors
-        while length(values) < need
-            _, _, W = _ritz(K, M, vectors, lossy)
-            next = restart_vector(nev + length(values), W)
-            next === nothing && break
-            more_values, more_vectors = _eigsolve(
-                KrylovKitEigensolver(), x -> deflated(op_s(x), W), next, need - length(values); krylovdim = dim, tol, maxiter
-            )
-            values, vectors = vcat(values, more_values), vcat(vectors, more_vectors)
-        end
-        return values, vectors
-    end
     # The candidates of the operator `op_s` from `start`, widened until at least `need` of them survive the filters
     # and, with the distance `d` (by default that of the `need`-th), they reach the bound above, or the space is
     # exhausted (dense).
@@ -331,8 +294,10 @@ function maxwell_eigenmodes(
         while true
             dim = max(krylovdim, howmany + 20)
             dense = dim >= length(free)
-            θ, vecs = dense ? _dense_eigs(op_s, length(free), T) : krylov(op_s, start, howmany, dim, need, d_fixed)
-            λ = eigenvalues(θ)
+            θ, vecs = dense ? _dense_eigs(op_s, length(free), T) :
+                _eigsolve(KrylovKitEigensolver(), op_s, start, howmany; krylovdim = dim, tol, maxiter)
+            λ = σ .+ 1 ./ θ
+            lossy || (λ = real.(λ))
             keep = findall(j -> isfinite(λ[j]) && physical(vecs[j]) && abs(λ[j]) >= λ_null, eachindex(λ))
             dist = abs.(sqrt.(complex.(λ[keep]) ./ scale) .- ωt)
             keep = keep[sortperm(dist)]
@@ -342,7 +307,7 @@ function maxwell_eigenmodes(
                 continue
             end
             d = something(d_fixed, sort(dist)[need])
-            (dense || reaches(λ[keep], d)) &&
+            (dense || maximum(l -> abs(l - σ), λ[keep]) >= (2ωt + d) * d * scale + shift_offset) &&
                 return λ, vecs, keep, dense
             howmany = 2howmany
         end
@@ -368,9 +333,11 @@ function maxwell_eigenmodes(
         # ones, so restart from vectors M-orthogonal to the basis until a pass finds nothing nearer than the current
         # nev-th Ritz value: each pass can add one more direction of a (nearly) repeated eigenvalue.
         for pass in 1:nev
-            start = restart_vector(pass, Q)
-            start === nothing && break
-            λ_found, found, new, _ = search(x -> deflated(op(x), Q), start, 1, d_nev)
+            deflate(x) = x - Q * (lossy ? Q' * x : transpose(Q) * (M * x))
+            raw = project(T.(cos.(2.399963 .* pass .* (1:length(free)) .^ 1.37 .+ pass)))
+            start = deflate(raw)
+            norm(start) > 1.0e-8 * norm(raw) || break  # nothing is left outside the span of what was found
+            λ_found, found, new, _ = search(x -> deflate(op(x)), start, 1, d_nev)
             dist_new = abs.(sqrt.(complex.(λ_found[new]) ./ scale) .- ωt)
             any(<(d_nev * (1 - 1.0e-8)), dist_new) || break
             append!(pool, found)
@@ -379,6 +346,7 @@ function maxwell_eigenmodes(
     end
     # Every Ritz pair is checked against the original pencil; a pair above what tol allows for gets the shift-invert
     # image of its vector added to the subspace, a few times.
+    residual_tol = max(1.0e3 * tol, 1.0e-8)
     for _ in 1:6
         failing = [j for j in selected if _pencil_residual(K, M, θ[j], V[:, j]) > residual_tol]
         isempty(failing) && break
