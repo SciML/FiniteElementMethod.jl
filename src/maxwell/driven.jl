@@ -115,6 +115,7 @@ with `T` the coarsest of that point's and the mesh coordinate types, independent
 function field_values(sol::MaxwellSolution, points::AbstractVector{<:Ferrite.Vec{3}})
     (; model, u) = sol
     grid = model.grid
+    points = map(_float_point, points)
     roundoff(x) = 64 * eps(float(eltype(x)))
     mesh_tol = max(1.0e-12, roundoff(Ferrite.get_node_coordinate(grid, 1)))
     tol(p) = max(mesh_tol, roundoff(p))
@@ -144,6 +145,10 @@ function field_values(sol::MaxwellSolution, points::AbstractVector{<:Ferrite.Vec
     end
     return (; E, curlE)
 end
+
+# The exact point location has no rational value for an irrational coordinate.
+_float_point(p) = p
+_float_point(p::Ferrite.Vec{3, <:AbstractIrrational}) = Ferrite.Vec{3, Float64}(p)
 
 # Ferrite's point search accepts a cell that misses the point by up to its own tolerance (an absolute residual, so on
 # a small cell even its initial guess), which picks the wrong side of a normal jump near a facet or a cell beside the
@@ -175,10 +180,7 @@ function _tet_coords(grid, cell, p)
     inside = !outside && (exact && all(s .* volumes .> bounds) || (_exact_least_barycentric(x, p) >= 0)::Bool)
     return ξ, λ, inside
 end
-_exact_offset(p, x, T) = Ferrite.Vec{3, T}(ntuple(i -> T(_rational(p[i]) - _rational(x[i])), 3))
-# An irrational coordinate such as π has no exact rational value; its `Float64` value stands in for it.
-_rational(c) = Rational{BigInt}(c)
-_rational(c::AbstractIrrational) = Rational{BigInt}(Float64(c))
+_exact_offset(p, x, T) = Ferrite.Vec{3, T}(ntuple(i -> T(Rational{BigInt}(p[i]) - Rational{BigInt}(x[i])), 3))
 _det3(a, b, c) = a[1] * (b[2] * c[3] - b[3] * c[2]) - a[2] * (b[1] * c[3] - b[3] * c[1]) + a[3] * (b[1] * c[2] - b[2] * c[1])
 _perm3(a, b, c) = abs(a[1]) * (abs(b[2] * c[3]) + abs(b[3] * c[2])) + abs(a[2]) * (abs(b[1] * c[3]) + abs(b[3] * c[1])) +
     abs(a[3]) * (abs(b[1] * c[2]) + abs(b[2] * c[1]))
@@ -189,7 +191,7 @@ function _exact_least_barycentric(x, p)
     outside = -one(BigInt) // 0
     all(isfinite, p) || return outside
     v = map(xi -> Rational{BigInt}.(Tuple(xi)), x)
-    q = _rational.(Tuple(p))
+    q = Rational{BigInt}.(Tuple(p))
     d(i, j, k, l) = _det3(j .- i, k .- i, l .- i)
     volume = d(v...)
     volume == 0 && return outside
