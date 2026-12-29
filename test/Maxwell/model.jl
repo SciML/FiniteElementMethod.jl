@@ -391,7 +391,7 @@ end
         model = MaxwellModel(grid; eps0 = 1.0, mu0 = 1.0)
         u = Matrix(model.blocks.eps_real) \ FiniteElementMethod.maxwell_rhs(model, 1.0, x -> im .* E0)
         sol = MaxwellSolution(model, 1.0, u)
-        vals, rounded = field_values(sol, [Vec(π, π, π)]), field_values(sol, [Float64.(Vec(π, π, π))])
+        vals, rounded = field_values(sol, [Vec(π, π, π)]), field_values(sol, [Vec{3, Float64}((π, π, π))])
         @test isequal(vals.E, rounded.E) && isequal(vals.curlE, rounded.curlE)
         if inside
             @test collect(vals.E[1]) ≈ E0 rtol = 1.0e-10
