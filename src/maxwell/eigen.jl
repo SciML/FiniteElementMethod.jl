@@ -165,10 +165,12 @@ end
 # Whether the real symmetric matrix `A` is positive definite beyond roundoff: the Cholesky factorisation of `A` scaled
 # to a unit diagonal succeeds, and no squared pivot is at the level of the rounding error of a zero one.
 function _is_definite(A)
-    d = diag(A)
+    # The diagonal is collected and the product taken two factors at a time: Julia 1.10 and 1.11 otherwise go through
+    # a dense matrix.
+    d = Vector(diag(A))
     all(>(0), d) || return false
     S = Diagonal(inv.(sqrt.(d)))
-    F = cholesky(Symmetric(S * A * S); check = false)
+    F = cholesky(Symmetric((S * A) * S); check = false)
     return issuccess(F) && minimum(diag(sparse(F.L)))^2 > 100 * size(A, 1) * eps()
 end
 

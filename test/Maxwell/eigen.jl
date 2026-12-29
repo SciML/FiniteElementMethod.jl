@@ -1,5 +1,5 @@
 # Eigenmodes of a PEC rectangular cavity against the analytic TE/TM frequencies.
-using FiniteElementMethod, Ferrite, KrylovKit, LinearAlgebra, Random, Test
+using FiniteElementMethod, Ferrite, KrylovKit, LinearAlgebra, Random, SparseArrays, Test
 include(joinpath(@__DIR__, "..", "shared", "maxwell.jl"))
 
 const BOX = (1.0, 0.5, 0.75)
@@ -390,6 +390,12 @@ end
     free = FiniteElementMethod.Ferrite.free_dofs(model.ch)
     @test norm((K * u - 32 * (M * u))[free]) / (norm((K * u)[free]) + 32 * norm((M * u)[free])) < 1.0e-8
     @test all(iszero, u[model.ch.prescribed_dofs])
+end
+
+@testset "the definiteness check keeps the mass sparse" begin
+    A = sparse(1.0I, 5000, 5000)
+    @test FiniteElementMethod._is_definite(A)
+    @test (@allocated FiniteElementMethod._is_definite(A)) < 10^7 # a dense scaled copy takes 2e8 bytes
 end
 
 @testset "one-point quadrature gives a singular mass form and is rejected" begin
