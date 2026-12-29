@@ -78,7 +78,19 @@ end
 _frame_coordinate(x) = x
 _frame_coordinate(x::Ferrite.Vec{D, T}) where {D, T <: Union{Float16, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32}} = convert(Ferrite.Vec{D, Float64}, x)
 
-# For cells small enough to lose separation in the pair frame, interpolate in individual cell frames.
+# Whether moving a cell's vertices `x` by `-lo` changes the separation of two of them by more than 1e-6 of it. This is
+# judged edge by edge, not by the cell's bounding box, which is wide for a slanted cell with short edges.
+function _blurs_edges(x, lo)
+    gap(p, q) = float.(max.(p, q) .- min.(p, q))
+    exact = Tuple.(x)
+    moved = [float.(Tuple(p - lo)) for p in x]
+    return any(Iterators.product(eachindex(x), eachindex(x))) do (i, j)
+        edge = gap(exact[i], exact[j])
+        return norm(gap(moved[i], moved[j]) .- edge) > 1.0e-6 * norm(edge)
+    end
+end
+
+# For cells that lose detail in the pair frame, interpolate in individual cell frames.
 # Keep their offsets exact when combining them with the interpolated coordinates.
 function _cell_frames(grid, cells, lo::Ferrite.Vec{D, T}) where {D, T}
     local_nodes = Ferrite.Node{D, T}[]
@@ -106,8 +118,8 @@ end
 # piece, `lo` the corner of their bounding box and `tolerance` 1e-6 times its extent along each axis, so a thin mesh keeps its
 # translations. `local_grid` is those cells alone, in their order, moved by `-lo`, and `scaled[d]` the position on it of each
 # dof `d` of `field` on the cells, divided by `tolerance`: interpolated there, neither the distance of the cells from the origin
-# nor any other cell of the mesh rounds a position. If rounding in this frame can exceed a cell's own relative scale, the
-# local grid uses a separate origin for each cell. Its `offsets` give those origins relative to `lo`.
+# nor any other cell of the mesh rounds a position. If a cell is thinner than the frame resolves, or the move blurs its edges,
+# the local grid uses a separate origin for each cell. Its `offsets` give those origins relative to `lo`.
 function _pair_frame(grid, dh, field, ip, cells)
     ids = unique(n for c in cells for n in Ferrite.getcells(grid, c).nodes)
     x = [_frame_coordinate(Ferrite.get_node_coordinate(grid, n)) for n in ids]
@@ -118,10 +130,11 @@ function _pair_frame(grid, dh, field, ip, cells)
     resolution = eps.(float.(extent))
     needs_cell_frames = any(cells) do c
         xc = _frame_coordinate.(Ferrite.getcoordinates(grid, c))
-        any(eachindex(extent)) do k
+        thin = any(eachindex(extent)) do k
             lower, upper = extrema(p -> p[k], xc)
             return 0 < 1.0e-6 * (upper - lower) <= resolution[k]
         end
+        return thin || _blurs_edges(xc, lo)
     end
     if needs_cell_frames
         local_grid, offsets = _cell_frames(grid, cells, lo)

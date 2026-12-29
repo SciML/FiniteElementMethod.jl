@@ -155,8 +155,9 @@ it, are refused. On a mismatch `discretize` throws an `ArgumentError` that names
 the mismatch. Each pair is matched on the cells of its field that have a facet on either piece:
 positions are measured from the corner of their bounding box and compared to `1e-6` times its
 extent along each axis, so neither the distance of the mesh from the origin nor the rest of the
-mesh matters. When the pair spans distances large enough to round away local detail, positions
-are interpolated in each cell's own frame and combined with the cell offsets for matching.
+mesh matters. When a cell is too thin for that frame to resolve, or moving it to the corner would
+change the separation of two of its vertices by more than `1e-6` of it, positions are interpolated
+in each cell's own frame and combined with the cell offsets for matching.
 The pairs are per field, so one field may be periodic
 where another carries Dirichlet pieces, and they work with any element space, including the
 Taylor–Hood pair of a Navier–Stokes system, in the time-dependent and steady paths and with

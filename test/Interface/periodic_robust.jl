@@ -149,6 +149,33 @@ end
     end
 end
 
+# A slanted cell has a wide bounding box, but moving it to the corner of the pair's cells still rounds its short edges away.
+@testset "a distant cell does not erase the nodes of a sheared periodic pair" begin
+    height = 2.0^40
+    function sheared(x0, s)
+        nodes = Node.([Vec(0.0, 0.0), Vec(0.5, 0.0), Vec(0.5 + s, height), Vec(s, height), Vec(x0, 0.0), Vec(x0 + 16, 0.0), Vec(x0 + 16 + s, height), Vec(x0 + s, height)])
+        return Grid(
+            [Quadrilateral((1, 2, 3, 4)), Quadrilateral((5, 6, 7, 8))], nodes;
+            facetsets = Dict("bottom" => [Ferrite.FacetIndex(1, 1), Ferrite.FacetIndex(2, 1)], "top" => [Ferrite.FacetIndex(1, 3), Ferrite.FacetIndex(2, 3)])
+        )
+    end
+    for x0 in (-32.0, -2.0^54), s in (0.0, 2.0^21, 2.0^22, 2.0^30, -2.0^30)
+        Ω = MeshDomain(sheared(x0, s))
+        bottom, top = boundarypiece.(Ω, (:bottom, :top))
+        Dt = Differential(t)
+        @named heat = PDESystem(
+            [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))], [u(t, bottom) ~ u(t, top), u(0, x, y) ~ 0],
+            [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], []
+        )
+        disc = FEMDiscretization(Ω, t; boundary_check = :off)
+        @test discretize(heat, disc) isa SciMLBase.DAEProblem
+        ops = FiniteElementMethod.operators(heat, disc; periodic_identification = true)
+        @test ops.metadata.space.ties == [3 => 2, 4 => 1, 7 => 6, 8 => 5]
+        @test size(ops.P) == (8, 4)
+        @test all(ops.P[a, :] == ops.P[b, :] for (a, b) in ops.metadata.space.ties)
+    end
+end
+
 @testset "Float32 periodic pieces preserve small coordinate differences" begin
     function float32_pair(left_top, right_bottom, right_top; right_span = (31.0f0, 32.0f0))
         xlo, xhi = right_span
