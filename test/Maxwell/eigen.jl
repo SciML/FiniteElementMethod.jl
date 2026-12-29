@@ -413,6 +413,12 @@ end
     @test norm(V' * M * V - I) < 1.0e-8
     # The dense eigensystem of the 1024 free dofs allocates several times this.
     @test stats.bytes < 1.0e8
+    # Above the resonance copies of it cannot end the search, which goes dense: restarting first would add to that.
+    dense = @timed maxwell_eigenmodes(model; nev = 2, target_frequency = 1.0, krylovdim = 10_000)
+    widened = @timed maxwell_eigenmodes(model; nev = 2, target_frequency = 1.0)
+    println("target above the resonance: ", widened.time, " s, ", widened.bytes, " bytes; dense ", dense.time, " s, ", dense.bytes)
+    @test widened.value.frequency ≈ fill(sqrt(20) / 2π, 2) rtol = 1.0e-8
+    @test widened.bytes < 1.5 * dense.bytes
 end
 
 @testset "integer options of any type, and a concrete result" begin

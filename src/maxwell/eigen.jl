@@ -185,8 +185,8 @@ lossy), with KrylovKit's `eigsolve` on `u ↦ (Kc - σ Mε) \\ (Mε u)`. Shift-i
 `λ ∝ ω²`, so it computes at least `2nev` candidates, enough to contain the `nev` nearest in `ω`, and returns
 those; `krylovdim` grows with the candidate count. A Krylov space from one starting vector holds one vector per
 distinct eigenvalue, so repeated eigenvalues (such as those of disconnected or symmetric parts) would be found once.
-Where such a space is exhausted before it holds the candidates asked for, the search restarts in the complement of
-what was found until it has them. After the first pass it is also restarted from vectors M-orthogonal to everything
+Where such a space is exhausted before it holds `nev` candidates and further copies of them could end the search, it
+restarts in the complement of what was found until it has `nev` (only for `nev²` up to the number of free dofs). After the first pass it is also restarted from vectors M-orthogonal to everything
 found, until a restart finds nothing nearer than the current `nev`-th mode (at most `nev` restarts), which preserves
 multiplicities. The
 extra restart costs about one more Krylov solve with the same factorisation.
@@ -295,19 +295,28 @@ function maxwell_eigenmodes(
         start = deflated(raw, W)
         return norm(start) > 1.0e-8 * norm(raw) ? start : nothing  # nothing is left outside the span of W
     end
-    # The `howmany` eigenpairs of `op_s` from `start`. A Krylov space that is invariant before it holds that many
-    # (repeated eigenvalues) is extended by restarts in the complement of the pairs found. Not if those are
-    # inaccurate: an ill-conditioned solve also looks invariant, and only the dense fallback helps there.
-    function krylov(op_s, start, howmany, dim)
+    # The stopping rule above for candidates at the values `λ` with the `need`-th nearest at the distance `d`.
+    reaches(λ, d) = maximum(l -> abs(l - σ), λ) >= (1 - 1.0e-8) * ((2ωt + d) * d * scale + shift_offset)
+    eigenvalues(θ) = lossy ? σ .+ 1 ./ θ : real.(σ .+ 1 ./ θ)
+    # The `howmany` eigenpairs of `op_s` from `start`. A Krylov space that is invariant before it holds `need` of them
+    # (repeated eigenvalues) is extended by restarts in the complement of the pairs found, which adds copies of their
+    # values only. So not if copies cannot meet the stopping rule (the search would widen to the dense solve anyway),
+    # nor for so many that the restarts would cost like that solve, nor if the pairs are inaccurate (an
+    # ill-conditioned solve also looks invariant, and only the dense fallback helps there).
+    function krylov(op_s, start, howmany, dim, need, d_fixed)
         values, vectors = _eigsolve(KrylovKitEigensolver(), op_s, start, howmany; krylovdim = dim, tol, maxiter)
+        (length(values) < need && need^2 <= length(free)) || return values, vectors
+        λ = filter(l -> isfinite(l) && abs(l) >= λ_null, eigenvalues(values))
+        isempty(λ) && return values, vectors
+        d = something(d_fixed, minimum(abs.(sqrt.(complex.(λ) ./ scale) .- ωt)))
         accurate(j) = _pencil_residual(K, M, σ + 1 / values[j], vectors[j]) <= residual_tol
-        all(accurate, eachindex(values)) || return values, vectors
-        while length(values) < howmany
+        (reaches(λ, d) && all(accurate, eachindex(values))) || return values, vectors
+        while length(values) < need
             _, _, W = _ritz(K, M, vectors, lossy)
             next = restart_vector(nev + length(values), W)
             next === nothing && break
             more_values, more_vectors = _eigsolve(
-                KrylovKitEigensolver(), x -> deflated(op_s(x), W), next, howmany - length(values); krylovdim = dim, tol, maxiter
+                KrylovKitEigensolver(), x -> deflated(op_s(x), W), next, need - length(values); krylovdim = dim, tol, maxiter
             )
             values, vectors = vcat(values, more_values), vcat(vectors, more_vectors)
         end
@@ -322,9 +331,8 @@ function maxwell_eigenmodes(
         while true
             dim = max(krylovdim, howmany + 20)
             dense = dim >= length(free)
-            θ, vecs = dense ? _dense_eigs(op_s, length(free), T) : krylov(op_s, start, howmany, dim)
-            λ = σ .+ 1 ./ θ
-            lossy || (λ = real.(λ))
+            θ, vecs = dense ? _dense_eigs(op_s, length(free), T) : krylov(op_s, start, howmany, dim, need, d_fixed)
+            λ = eigenvalues(θ)
             keep = findall(j -> isfinite(λ[j]) && physical(vecs[j]) && abs(λ[j]) >= λ_null, eachindex(λ))
             dist = abs.(sqrt.(complex.(λ[keep]) ./ scale) .- ωt)
             keep = keep[sortperm(dist)]
@@ -334,7 +342,7 @@ function maxwell_eigenmodes(
                 continue
             end
             d = something(d_fixed, sort(dist)[need])
-            (dense || maximum(l -> abs(l - σ), λ[keep]) >= (1 - 1.0e-8) * ((2ωt + d) * d * scale + shift_offset)) &&
+            (dense || reaches(λ[keep], d)) &&
                 return λ, vecs, keep, dense
             howmany = 2howmany
         end
