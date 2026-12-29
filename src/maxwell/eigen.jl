@@ -162,6 +162,16 @@ function _ritz(K, M, vectors, lossy)
     return E.values, Q * E.vectors, Q
 end
 
+# Whether the real symmetric matrix `A` is positive definite beyond roundoff: the Cholesky factorisation of `A` scaled
+# to a unit diagonal succeeds, and no squared pivot is at the level of the rounding error of a zero one.
+function _is_definite(A)
+    d = diag(A)
+    all(>(0), d) || return false
+    S = Diagonal(inv.(sqrt.(d)))
+    F = cholesky(Symmetric(S * A * S); check = false)
+    return issuccess(F) && minimum(diag(sparse(F.L)))^2 > 100 * size(A, 1) * eps()
+end
+
 # The largest ratio between the εr (real part) or μr values of the cells.
 function _material_contrast(materials)
     spread(values) = maximum(values) / minimum(values)
@@ -175,7 +185,8 @@ end
 The `nev` resonant modes of `model` whose complex angular frequencies `ω` are nearest `ωt = 2π target_frequency`
 (`target_frequency` in Hz, real and positive), that is with the least `|ω - ωt|`, sorted by `Re(ω)`. For a
 lossless model this is the nearest eigenfrequency; with loss a strongly damped mode counts as further from the
-target than its real frequency alone suggests. Requires `using KrylovKit`.
+target than its real frequency alone suggests. The Arnoldi path requires `using KrylovKit`. Small problems solved
+densely can run without the extension.
 
 Source-free modes satisfy `Kc u = λ (Mε' + i Mε'') u` (see [`MaxwellModel`](@ref)) on the dofs off the PEC
 facets, which are eliminated rather than constrained, with `λ = ω² μ0 ε0 L²`. The problem is solved by
@@ -210,11 +221,13 @@ mode has `Im(ω) > 0` and decays as `exp(-Im(ω) t)`), and `modes` the [`Maxwell
 `Re(ω)`, with zeros on the PEC dofs, scaled to `∫ Re(εr) |E|² = 1` over the mesh (mesh units; to a unit dof
 norm where that integral is not positive) with the largest dof real. Conductivity, wave ports, absorbing boundaries and
 terms added with [`FiniteElementMethod.add_term!`](@ref) are not supported and are rejected, and so is any material
-with `real(εr) ≤ 0` or `μr ≤ 0` (the gradient projection needs a definite mass form; loss as `Im(εr)` is fine). For
-the same reason the model needs `quadrature = 2` (the default) or higher: one-point integration gives a singular mass
-matrix. A problem too small for a Krylov space of dimension `krylovdim` is solved densely, and `nev` may not exceed the
-number of modes outside the gradient null space. A pair whose relative residual of the original pencil stays above
-`max(1000 tol, 1e-8)` is not returned, with a warning, so fewer than `nev` modes can come back.
+with `real(εr) ≤ 0` or `μr ≤ 0` (the gradient projection needs a definite mass form; loss as `Im(εr)` is fine). For the
+same reason the real part of the mass matrix must be positive definite on the edges off the PEC facets. The default
+`quadrature = 2` and higher ensure that; a model with `quadrature = 1` is accepted only where its reduced mass is still
+definite, as it can be when PEC facets eliminate enough edges. A problem too small for a Krylov space of dimension
+`krylovdim` is solved densely, and `nev` may not exceed the number of modes outside the gradient null space. A pair
+whose relative residual of the original pencil stays above `max(1000 tol, 1e-8)` is not returned, with a warning, so
+fewer than `nev` modes can come back.
 """
 function maxwell_eigenmodes(
         model::MaxwellModel; nev::Integer, target_frequency::Real, krylovdim::Integer = max(30, 2nev + 10),
@@ -235,9 +248,6 @@ function maxwell_eigenmodes(
             and mu_r = $(model.materials[bad].mu_r), but real(eps_r) and mu_r must be positive (loss as Im(eps_r) is fine)"
         )
     )
-    # One point per tetrahedron cannot integrate the quadratic mass form, which is then singular.
-    Ferrite.getnquadpoints(model.cellvalues) >= 4 ||
-        throw(ArgumentError("maxwell_eigenmodes needs a model assembled with quadrature = 2 or higher: one-point integration gives a singular mass matrix"))
     length(model.terms) == 4 ||
         throw(ArgumentError("maxwell_eigenmodes supports only the volume terms of MaxwellModel, not wave ports, absorbing boundaries or terms added with add_term!"))
     (; blocks, eps0, mu0, length_scale) = model
@@ -248,7 +258,15 @@ function maxwell_eigenmodes(
     free = Ferrite.free_dofs(model.ch)
     isempty(free) && throw(ArgumentError("every edge dof of the model is on a PEC facet, so it has no modes"))
     K = blocks.curlcurl[free, free]
-    M = lossy ? blocks.eps_real[free, free] + im * blocks.eps_imag[free, free] : blocks.eps_real[free, free]
+    Mr = blocks.eps_real[free, free]
+    # One point per tetrahedron cannot integrate the quadratic mass form: the matrix can then be singular.
+    Ferrite.getnquadpoints(model.cellvalues) >= 4 || _is_definite(Mr) || throw(
+        ArgumentError(
+            "maxwell_eigenmodes needs a mass matrix that is positive definite on the edges off the PEC facets, and " *
+                "with one-point integration this model's is not: assemble it with quadrature = 2 or higher"
+        )
+    )
+    M = lossy ? Mr + im * blocks.eps_imag[free, free] : Mr
     # Classifying a mode as static is a question of precision: its λ is zero up to roundoff in the spectrum scale
     # ‖K‖/‖M‖, so the cutoff is relative to that scale, not to the target (a high target would discard the lowest
     # physical modes) and not to a conditioning bound (the shift floor below, which is far above the lowest modes
@@ -372,7 +390,6 @@ function maxwell_eigenmodes(
 
     omega = sqrt.(ComplexF64.(θ[keep])::Vector{ComplexF64}) ./ sqrt(scale)
     quality = [iszero(imag(ω)) ? Inf : real(ω) / (2imag(ω)) for ω in omega]
-    Mr = blocks.eps_real[free, free]
     modes = map(keep, omega) do j, ω
         v = ComplexF64.(V[:, j])::Vector{ComplexF64}
         w = real(dot(v, Mr * v))

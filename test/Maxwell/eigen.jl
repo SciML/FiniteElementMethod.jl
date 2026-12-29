@@ -380,6 +380,18 @@ end
     @test_throws "KrylovKit" FiniteElementMethod._eigsolve(nothing, identity, zeros(2), 1)
 end
 
+@testset "one-point quadrature with a definite mass on the free edges is solved" begin
+    # The body diagonal is the only free edge: stiffness 4 and centroid-rule mass 1/8, so λ = 32.
+    grid = generate_grid(Tetrahedron, (1, 1, 1), Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 1.0))
+    model = MaxwellModel(grid; pec = CUBE_FACES, quadrature = 1, eps0 = 1.0, mu0 = 1.0)
+    found = maxwell_eigenmodes(model; nev = 1, target_frequency = 0.53)
+    @test found.frequency ≈ [sqrt(32) / 2π] rtol = 1.0e-8
+    K, M, u = model.blocks.curlcurl, model.blocks.eps_real, found.modes[1].u
+    free = FiniteElementMethod.Ferrite.free_dofs(model.ch)
+    @test norm((K * u - 32 * (M * u))[free]) / (norm((K * u)[free]) + 32 * norm((M * u)[free])) < 1.0e-8
+    @test all(iszero, u[model.ch.prescribed_dofs])
+end
+
 @testset "one-point quadrature gives a singular mass form and is rejected" begin
     grid = Grid([Tetrahedron((1, 2, 3, 4))], Node.([Vec(0.0, 0.0, 0.0), Vec(1.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0), Vec(0.0, 0.0, 1.0)]))
     model(quadrature) = MaxwellModel(grid; quadrature, eps0 = 1.0, mu0 = 1.0)
