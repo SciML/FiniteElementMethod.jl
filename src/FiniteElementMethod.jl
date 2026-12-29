@@ -13,7 +13,7 @@ using DiffEqBase: BrownFullBasicInit
 using DomainSets: DomainSets
 using Ferrite: Ferrite, Lagrange, RefLine, RefTriangle, RefQuadrilateral, RefTetrahedron, RefHexahedron
 using ForwardDiff: ForwardDiff
-using LinearAlgebra: cross, dot, eigen, I, lu, lu!, mul!, norm, opnorm, SingularException, Symmetric
+using LinearAlgebra: cholesky, cross, diag, Diagonal, dot, eigen, I, issuccess, lu, lu!, mul!, norm, opnorm, qr, SingularException, Symmetric
 using ModelingToolkit: ModelingToolkit, @parameters, @variables, Differential, MTKParameters,
     ProblemTypeCtx, System, complete, getmetadata
 using NonlinearSolveFirstOrder: NewtonRaphson

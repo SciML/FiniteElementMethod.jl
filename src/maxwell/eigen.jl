@@ -25,9 +25,9 @@ function _discrete_gradient(model)
     dhn = Ferrite.DofHandler(grid)
     Ferrite.add!(dhn, :phi, ip)
     Ferrite.close!(dhn)
-    qr = Ferrite.QuadratureRule{RefTetrahedron}(2)
-    cve, cvn = Ferrite.CellValues(qr, _NEDELEC), Ferrite.CellValues(qr, ip)
-    nq, ne, nn = Ferrite.getnquadpoints(qr), Ferrite.getnbasefunctions(cve), Ferrite.getnbasefunctions(cvn)
+    rule = Ferrite.QuadratureRule{RefTetrahedron}(2)
+    cve, cvn = Ferrite.CellValues(rule, _NEDELEC), Ferrite.CellValues(rule, ip)
+    nq, ne, nn = Ferrite.getnquadpoints(rule), Ferrite.getnbasefunctions(cve), Ferrite.getnbasefunctions(cvn)
     N, g = zeros(3nq, ne), zeros(3nq)
     rows, cols, vals = Int[], Int[], Float64[]
     for (ce, cn) in zip(Ferrite.CellIterator(dh), Ferrite.CellIterator(dhn))
@@ -36,12 +36,13 @@ function _discrete_gradient(model)
         for q in 1:nq, i in 1:ne
             N[(3q - 2):(3q), i] .= Ferrite.shape_value(cve, q, i)
         end
+        FN = qr(N)
         for a in 1:nn
             for q in 1:nq
                 g[(3q - 2):(3q)] .= Ferrite.shape_gradient(cvn, q, a)
             end
             # The gradient lies in the Nédélec space exactly, so the least-squares coefficients are integers.
-            c = round.(N \ g)
+            c = round.(FN \ g)
             for i in 1:ne
                 iszero(c[i]) && continue
                 push!(rows, Ferrite.celldofs(ce)[i])
@@ -161,6 +162,18 @@ function _ritz(K, M, vectors, lossy)
     return E.values, Q * E.vectors, Q
 end
 
+# Whether the real symmetric matrix `A` is positive definite beyond roundoff: the Cholesky factorisation of `A` scaled
+# to a unit diagonal succeeds, and no squared pivot is at the level of the rounding error of a zero one.
+function _is_definite(A)
+    # The diagonal is collected and the product taken two factors at a time: Julia 1.10 and 1.11 otherwise go through
+    # a dense matrix.
+    d = Vector(diag(A))
+    all(>(0), d) || return false
+    S = Diagonal(inv.(sqrt.(d)))
+    F = cholesky(Symmetric((S * A) * S); check = false)
+    return issuccess(F) && minimum(diag(sparse(F.L)))^2 > 100 * size(A, 1) * eps()
+end
+
 # The largest ratio between the εr (real part) or μr values of the cells.
 function _material_contrast(materials)
     spread(values) = maximum(values) / minimum(values)
@@ -174,7 +187,8 @@ end
 The `nev` resonant modes of `model` whose complex angular frequencies `ω` are nearest `ωt = 2π target_frequency`
 (`target_frequency` in Hz, real and positive), that is with the least `|ω - ωt|`, sorted by `Re(ω)`. For a
 lossless model this is the nearest eigenfrequency; with loss a strongly damped mode counts as further from the
-target than its real frequency alone suggests. Requires `using KrylovKit`.
+target than its real frequency alone suggests. The Arnoldi path requires `using KrylovKit`. Small problems solved
+densely can run without the extension.
 
 Source-free modes satisfy `Kc u = λ (Mε' + i Mε'') u` (see [`MaxwellModel`](@ref)) on the dofs off the PEC
 facets, which are eliminated rather than constrained, with `λ = ω² μ0 ε0 L²`. The problem is solved by
@@ -209,25 +223,31 @@ mode has `Im(ω) > 0` and decays as `exp(-Im(ω) t)`), and `modes` the [`Maxwell
 `Re(ω)`, with zeros on the PEC dofs, scaled to `∫ Re(εr) |E|² = 1` over the mesh (mesh units; to a unit dof
 norm where that integral is not positive) with the largest dof real. Conductivity, wave ports, absorbing boundaries and
 terms added with [`FiniteElementMethod.add_term!`](@ref) are not supported and are rejected, and so is any material
-with `real(εr) ≤ 0` or `μr ≤ 0` (the gradient projection needs a definite mass form; loss as `Im(εr)` is fine). A problem too
-small for a Krylov space of dimension `krylovdim` is solved densely, and `nev` may not exceed the number of
-modes outside the gradient null space.
+with `real(εr) ≤ 0` or `μr ≤ 0` (the gradient projection needs a definite mass form; loss as `Im(εr)` is fine). For the
+same reason the real part of the mass matrix must be positive definite on the edges off the PEC facets. The default
+`quadrature = 2` and higher ensure that; a model with `quadrature = 1` is accepted only where its reduced mass is still
+definite, as it can be when PEC facets eliminate enough edges. A problem too small for a Krylov space of dimension
+`krylovdim` is solved densely, and `nev` may not exceed the number of modes outside the gradient null space. A pair
+whose relative residual of the original pencil stays above `max(1000 tol, 1e-8)` is not returned, with a warning, so
+fewer than `nev` modes can come back.
 """
 function maxwell_eigenmodes(
         model::MaxwellModel; nev::Integer, target_frequency::Real, krylovdim::Integer = max(30, 2nev + 10),
         tol::Real = 1.0e-10, maxiter::Integer = 300, nullspace_tol::Union{Nothing, Real} = nothing
     )
-    nev >= 1 || throw(ArgumentError("nev must be positive, got $nev"))
+    nev >= 1 || throw(ArgumentError(lazy"nev must be positive, got $nev"))
+    # Saturate: a size beyond Int still means "larger than the model".
+    nev, krylovdim, maxiter = (Int(min(x, typemax(Int))) for x in (nev, krylovdim, maxiter))
     0 < target_frequency < Inf ||
-        throw(ArgumentError("target_frequency must be positive and finite, got $target_frequency"))
+        throw(ArgumentError(lazy"target_frequency must be positive and finite, got $target_frequency"))
     all(iszero, nonzeros(model.blocks.sigma)) ||
         throw(ArgumentError("maxwell_eigenmodes does not support conductivity (the problem is quadratic in ω); model it as Im(eps_r)"))
     bad = findfirst(m -> !(real(m.eps_r) > 0 && m.mu_r > 0), model.materials)
     bad === nothing || throw(
         ArgumentError(
-            "maxwell_eigenmodes supports ordinary passive materials only: cell $bad (cell sets " *
-                "$(sort!([name for (name, cells) in model.grid.cellsets if bad in cells]))) has eps_r = $(model.materials[bad].eps_r) " *
-                "and mu_r = $(model.materials[bad].mu_r), but real(eps_r) and mu_r must be positive (loss as Im(eps_r) is fine)"
+            lazy"maxwell_eigenmodes supports ordinary passive materials only: cell $bad (cell sets \
+            $(sort!([name for (name, cells) in model.grid.cellsets if bad in cells]))) has eps_r = $(model.materials[bad].eps_r) \
+            and mu_r = $(model.materials[bad].mu_r), but real(eps_r) and mu_r must be positive (loss as Im(eps_r) is fine)"
         )
     )
     length(model.terms) == 4 ||
@@ -237,10 +257,18 @@ function maxwell_eigenmodes(
     lossy = !all(iszero, nonzeros(blocks.eps_imag))
     T = lossy ? ComplexF64 : Float64
     n = Ferrite.ndofs(model.dh)
-    free = setdiff(1:n, _pec_dofs(model.dh, model.grid, model.pec))
+    free = Ferrite.free_dofs(model.ch)
     isempty(free) && throw(ArgumentError("every edge dof of the model is on a PEC facet, so it has no modes"))
     K = blocks.curlcurl[free, free]
-    M = lossy ? blocks.eps_real[free, free] + im * blocks.eps_imag[free, free] : blocks.eps_real[free, free]
+    Mr = blocks.eps_real[free, free]
+    # One point per tetrahedron cannot integrate the quadratic mass form: the matrix can then be singular.
+    Ferrite.getnquadpoints(model.cellvalues) >= 4 || _is_definite(Mr) || throw(
+        ArgumentError(
+            "maxwell_eigenmodes needs a mass matrix that is positive definite on the edges off the PEC facets, and " *
+                "with one-point integration this model's is not: assemble it with quadrature = 2 or higher"
+        )
+    )
+    M = lossy ? Mr + im * blocks.eps_imag[free, free] : Mr
     # Classifying a mode as static is a question of precision: its λ is zero up to roundoff in the spectrum scale
     # ‖K‖/‖M‖, so the cutoff is relative to that scale, not to the target (a high target would discard the lowest
     # physical modes) and not to a conditioning bound (the shift floor below, which is far above the lowest modes
@@ -264,7 +292,7 @@ function maxwell_eigenmodes(
     G = Gfull[free, _potential_dofs(dhn, model.grid, model.pec)]
     nphysical = length(free) - size(G, 2)  # the dimension of the discretely divergence-free fields
     nev <= nphysical ||
-        throw(ArgumentError("nev = $nev exceeds the $nphysical modes of the model outside the gradient null space"))
+        throw(ArgumentError(lazy"nev = $nev exceeds the $nphysical modes of the model outside the gradient null space"))
     # With every node on a PEC facet no gradient lies in the free dofs, and there is nothing to project out.
     project = size(G, 2) == 0 ? identity : _gradient_projection(G, M)
     op(x) = project(F \ (M * x))
@@ -336,9 +364,8 @@ function maxwell_eigenmodes(
             extract()
         end
     end
-    length(selected) < nev && @warn "maxwell_eigenmodes found $(length(selected)) of $nev modes"
     # Every Ritz pair is checked against the original pencil; a pair above what tol allows for gets the shift-invert
-    # image of its vector added to the subspace, a few times, and then a warning.
+    # image of its vector added to the subspace, a few times.
     residual_tol = max(1.0e3 * tol, 1.0e-8)
     for _ in 1:6
         failing = [j for j in selected if _pencil_residual(K, M, θ[j], V[:, j]) > residual_tol]
@@ -353,17 +380,20 @@ function maxwell_eigenmodes(
         end
         extract()
     end
-    for j in selected
-        r = _pencil_residual(K, M, θ[j], V[:, j])
-        r <= residual_tol || @warn "maxwell_eigenmodes: a returned pair has the relative residual $r of the original pencil, above $residual_tol; the shifted solve is ill-conditioned"
-    end
-    keep = selected[sortperm(real.(sqrt.(complex.(θ[selected]))))]
+    # A pair still above it is not a mode of the model and is not returned.
+    residuals = [_pencil_residual(K, M, θ[j], V[:, j]) for j in selected]
+    accurate = residuals .<= residual_tol
+    all(accurate) ||
+        @warn "maxwell_eigenmodes: omitted $(count(!, accurate)) pairs with relative residuals of the original pencil up to $(maximum(residuals)), above $residual_tol; the shifted solve is ill-conditioned"
+    keep = selected[accurate]
+    length(keep) < nev && @warn "maxwell_eigenmodes found $(length(keep)) of $nev modes"
+    # The assertions make the return type concrete: the Ritz state above is reassigned and captured.
+    keep = keep[sortperm(real.(sqrt.(complex.(θ[keep]))))]::Vector{Int}
 
-    omega = sqrt.(complex.(θ[keep])) ./ sqrt(scale)
+    omega = sqrt.(ComplexF64.(θ[keep])::Vector{ComplexF64}) ./ sqrt(scale)
     quality = [iszero(imag(ω)) ? Inf : real(ω) / (2imag(ω)) for ω in omega]
-    Mr = blocks.eps_real[free, free]
     modes = map(keep, omega) do j, ω
-        v = ComplexF64.(V[:, j])
+        v = ComplexF64.(V[:, j])::Vector{ComplexF64}
         w = real(dot(v, Mr * v))
         v ./= w > 0 ? sqrt(w) : norm(v)  # Re(εr) ≤ 0 somewhere can make the weighted norm vanish
         v .*= conj(sign(v[argmax(abs.(v))]))
