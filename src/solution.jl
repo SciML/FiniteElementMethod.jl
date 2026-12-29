@@ -548,19 +548,25 @@ Base.getindex(A::FEMSolution, sym::Num, args...) = A[sym][args...]
 _values_eltype(A::FEMTimeSolution) = eltype(eltype(A.original_sol.u))
 _values_eltype(A::FEMSteadySolution) = eltype(A.original_sol.u)
 
+_interpolation_buffer(interp, ::Type) = nothing
+
+function _interpolation_buffer(interp::Union{SciMLBase.LinearInterpolation, SciMLBase.HermiteInterpolation}, ::Type{T}) where {T}
+    interp.t isa AbstractVector{T} && interp.u isa Vector{Vector{T}} || return nothing
+    if interp isa SciMLBase.HermiteInterpolation
+        interp.du isa Vector{Vector{T}} || return nothing
+    end
+    return similar(first(interp.u))
+end
+
 function _query_states(A::FEMTimeSolution, ts)
     sol, md = A.original_sol, A.disc_data
     states = _states(md, (sol(t) for t in ts))
     isempty(ts) && return states
     sol isa SciMLBase.DAESolution || return states
-    isconcretetype(eltype(ts)) || return states
-    # A concrete inferred result includes promotion from all interpolation data, including slopes.
-    inferred = code_typed(sol, (eltype(ts),); optimize = false)
-    length(inferred) == 1 || return states
-    V = last(only(inferred))
-    isconcretetype(V) && V <: Vector || return states
-    buf = V(undef, length(first(sol.u)))
-    applicable(sol.interp, buf, first(ts), nothing, Val{0}, sol.prob.p, :left) || return states
+    T = eltype(ts)
+    T <: Union{Float16, Float32, Float64} && isconcretetype(T) || return states
+    buf = _interpolation_buffer(sol.interp, T)
+    buf === nothing && return states
     # Each evaluator consumes the buffer before the next interpolation overwrites it.
     return _states(md, ((sol(buf, t, Val{0}); buf) for t in ts))
 end

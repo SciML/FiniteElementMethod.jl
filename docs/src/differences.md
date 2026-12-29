@@ -84,6 +84,8 @@ with these differences.
     Vector arguments give a tensor product and scalar arguments drop their axis;
     `sol(t, pts::Vector{<:Vec}; dv)` evaluates at scattered points, and `sol(t, x, y)` with no
     `dv` returns one value per dependent variable.
+    Batched queries consume one interpolated state at a time and reuse its storage for
+    supported in-place interpolators with matching floating-point time and state types.
   - **Only first spatial derivatives are accepted as keys.** `sol[Differential(x)(u(t, x, y))]`
     is the cellwise gradient L2-projected onto the field's space and read at the nodes, and
     `sol(t, x, y; dv = Differential(x)(u(t, x, y)))` is the pointwise gradient. Higher

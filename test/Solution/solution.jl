@@ -68,6 +68,11 @@ end
 (interp::AllocatingOnlyLinear)(tvals, idxs, deriv, p, continuity::Symbol = :left) =
     interp.inner(tvals, idxs, deriv, p, continuity)
 
+struct ForwardingInterpolator{I} <: SciMLBase.AbstractDiffEqInterpolation
+    inner::I
+end
+(interp::ForwardingInterpolator)(args...) = interp.inner(args...)
+
 struct AllocatingOnlySolution{S, P} <: SciMLBase.AbstractTimeseriesSolution{Float64, 2, Vector{Vector{Float64}}}
     inner::S
     props::P
@@ -793,14 +798,16 @@ end
 end
 
 @testset "Allocating-only interpolation remains supported" begin
-    interpolator(ts, states) = AllocatingOnlyLinear(SciMLBase.LinearInterpolation(ts, states))
-    sol, syms = affine_series(; interpolator)
-    (; t, x, y, u, Γ) = syms
-    U = u(t, x, y)
-    @test sol(0.25, 0.2, 0.3; dv = U) ≈ 1.2
-    @test sol([0.25, 0.5], 0.2, 0.3; dv = U) ≈ [1.2, 1.6]
-    @test sol([0.25, 0.5], Γ; dv = U) ≈ [0.0 1.5 3.0; 0.0 2.0 4.0]
-    @test sol([big"0.25"], 0.2, 0.3; dv = U) isa Vector{BigFloat}
+    @testset "$adapt" for adapt in (identity, ForwardingInterpolator)
+        interpolator(ts, states) = adapt(AllocatingOnlyLinear(SciMLBase.LinearInterpolation(ts, states)))
+        sol, syms = affine_series(; interpolator)
+        (; t, x, y, u, Γ) = syms
+        U = u(t, x, y)
+        @test sol(0.25, 0.2, 0.3; dv = U) ≈ 1.2
+        @test sol([0.25, 0.5], 0.2, 0.3; dv = U) ≈ [1.2, 1.6]
+        @test sol([0.25, 0.5], Γ; dv = U) ≈ [0.0 1.5 3.0; 0.0 2.0 4.0]
+        @test sol([big"0.25"], 0.2, 0.3; dv = U) isa Vector{BigFloat}
+    end
 end
 
 @testset "Allocating-only outer solution remains supported" begin
@@ -826,6 +833,7 @@ end
         return SciMLBase.wrap_sol(raw_hermite)
     end
     point(a, time) = hermite(a)(time, 0.0, 0.5; dv = U)
+    @test point(0.5, [0.0, 0.25]) ≈ [1.0, 1.375]
     a = big"1e-30"
     @test (point(a, 0.25) - point(zero(a), 0.25)) / a ≈ 0.75
     @test (point(a, [0.0, 0.25]) - point(zero(a), [0.0, 0.25])) / a ≈ [0, 0.75]
@@ -883,6 +891,12 @@ end
     kept_states = nt * ndofs * sizeof(Float64)
     @test (@allocated sol(ts, 0.2, 0.3; dv = U)) < kept_states ÷ 2
     @test (@allocated sol(ts, 0.2, 0.3; dv = 2U)) < kept_states
+
+    τ = ts[2]
+    short = [τ]
+    @test only(sol(short, 0.2, 0.3; dv = U)) == sol(τ, 0.2, 0.3; dv = U)
+    scalar_bytes = @allocated sol(τ, 0.2, 0.3; dv = U)
+    @test (@allocated sol(short, 0.2, 0.3; dv = U)) < scalar_bytes + sizeof(first(sol.original_sol.u))
 end
 
 @testset "The solution precompile workload runs" begin
