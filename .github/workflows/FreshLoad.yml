@@ -1,0 +1,30 @@
+name: "Fresh environment load"
+
+# Loads (and so precompiles) the package against the newest registered dependencies, as a new user gets it.
+# The schedule is what catches an upstream release: the other workflows only run on pushes and pull requests.
+on:
+  pull_request:
+    branches:
+      - master
+    paths-ignore:
+      - 'docs/**'
+  schedule:
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  load:
+    name: "Fresh environment load"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1"
+      - name: "Load the package in a temporary environment"
+        run: julia -e 'using Pkg; Pkg.activate(temp = true); Pkg.develop(path = "."); Pkg.status(mode = PKGMODE_MANIFEST); using FiniteElementMethod'
