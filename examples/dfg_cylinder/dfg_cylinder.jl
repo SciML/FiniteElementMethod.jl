@@ -82,8 +82,9 @@ end
 "Absolute tolerances: `abstol` on the differential variables, none (1e8) on the algebraic ones."
 differential_abstol(prob, abstol) = [d ? abstol : 1.0e8 for d in prob.differential_vars]
 
-const DFG_LINSOLVE = UMFPACKFactorization(control = (; irstep = 2))
-const DFG_ALG = DFBDF(linsolve = DFG_LINSOLVE)
+const DFG_ALG = DFBDF(linsolve = UMFPACKFactorization())
+"UMFPACK with two steps of iterative refinement, for when plain UMFPACK leaves too large a residual: pass `alg = DFBDF(linsolve = DFG_REFINED_LINSOLVE)` to `dfg_solve`."
+const DFG_REFINED_LINSOLVE = UMFPACKFactorization(control = (; irstep = 2))
 
 "Raise unless `sol` succeeded and reached its final time (a callback can stop it early with `Terminated`, a success code); a DAE solve that stopped early must not report coefficients."
 function check_solved(sol)

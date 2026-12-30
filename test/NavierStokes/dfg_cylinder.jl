@@ -13,6 +13,7 @@ include(joinpath(@__DIR__, "..", "..", "examples", "dfg_cylinder", "reference.jl
     r = dfg_solve(; h, hc)
     @info "DFG 2D-1" r.ndofs r.build_s r.solve_s r.coefficients
     @test SciMLBase.successful_retcode(r.sol)
+    @test DFG_ALG == DFBDF(linsolve = UMFPACKFactorization())
     stopped = solve(r.prob, DFG_ALG; abstol = differential_abstol(r.prob, 1.0e-7), reltol = 1.0e-7, maxiters = 3)
     @test_throws "the DFG solve stopped at t = " check_solved(stopped)
     # Terminated is a success code, so the final time is checked too.
@@ -45,7 +46,7 @@ include(joinpath(@__DIR__, "..", "..", "examples", "dfg_cylinder", "reference.jl
         x = randn(Xoshiro(149), length(prob.u0))
         b = W * x
         linear_prob = LinearProblem(W, b)
-        refined = LinearSolve.solve(linear_prob, DFG_LINSOLVE)
+        refined = LinearSolve.solve(linear_prob, DFG_REFINED_LINSOLVE)
         # The relative linear residual should be near Float64 rounding error.
         @test norm(W * refined.u - b) <= 100eps(Float64) * norm(b)
 
@@ -55,11 +56,15 @@ include(joinpath(@__DIR__, "..", "..", "examples", "dfg_cylinder", "reference.jl
         @test LinearSolve.solve!(cache).u ≈ x
 
         stored_entries = nnz(W)
-        W[end, 1] = eps(Float64)
+        W[end, 1] = 0.5
         @test nnz(W) == stored_entries + 1
+        x_updated = randn(Xoshiro(150), length(x))
+        b_updated = W * x_updated
         cache.A = W
-        cache.b = W * x
-        @test LinearSolve.solve!(cache).u ≈ x
+        cache.b = b_updated
+        updated = LinearSolve.solve!(cache)
+        @test updated.u ≈ x_updated
+        @test norm(W * updated.u - b_updated) <= 100eps(Float64) * norm(b_updated)
     end
 
     # The hand-written steady solution on the same mesh: same dof numbering after FieldWise renumbering.

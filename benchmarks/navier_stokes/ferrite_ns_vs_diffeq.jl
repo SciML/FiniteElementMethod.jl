@@ -2,9 +2,8 @@
 # (Ferrite 1.7, MIT licence), run as published apart from three changes that do not touch the numerics: the mesh
 # comes from `dfg_channel_grid` of the example (the same geometry for both sides of the comparison; the tutorial's
 # own Gmsh rectangle-minus-circle with `Mesh.MeshSizeMax = 0.05` is kept as `tutorial_grid`), the VTK output loop
-# is replaced by `solve` with `saveat`, the progress bar and logging are off, and the linear solver is named as
-# UMFPACK: the tutorial predates LinearSolve's current sparse default, whose supernodal LU rejects the change of
-# sparsity pattern between Rodas5P's W matrices that UMFPACK, the default when the tutorial was written, accepts. Everything else
+# is replaced by `solve` with `saveat`, the progress bar and logging are off, and UMFPACK is used explicitly to
+# match the factorization used by the original tutorial. Everything else
 # (Q2Q1 Taylor–Hood with a vector velocity, ν = 1e-3, the inflow ramp `min(1.5t, 1.5)`, Rodas5P with the Ferrite
 # Dirichlet limiter, `abstol = 1e-4`, `reltol = 1e-5`, `dt = 1e-3`, the free-dof error norm) is the tutorial's.
 #

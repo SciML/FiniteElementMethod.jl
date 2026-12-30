@@ -191,7 +191,7 @@ disc = FEMDiscretization(
   iteration (203 iterations for 202 steps to `t = 0.5` at `c = 0.05` and 207 for 203 at `c = 0.025`, with no
   Newton failure), so a linear solve error would not be iterated away; here it is at rounding level.
   The [cylinder benchmark](navier_stokes.md#formulation-choices) has different Newton matrices and
-  reports different residuals for the same solvers. Compare the relative linear residual on
+  offers iterative refinement as an option. Compare the relative linear residual on
   representative Newton systems when choosing a factorization. LinearSolve exposes UMFPACK's
   iterative refinement as `UMFPACKFactorization(control = (; irstep = 2))`.
 

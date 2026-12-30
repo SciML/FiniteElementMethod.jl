@@ -37,8 +37,16 @@ disc = FEMDiscretization(Ω, t; spaces = Dict(u => Q2, v => Q2, p => Q1),
     pairing = Dict(eqs[3] => p), natural = [Γout], initializealg = CheckInit())
 prob = discretize(dfg, disc)
 abstol = [d ? 1e-7 : 1e8 for d in prob.differential_vars]   # pressure and Dirichlet rows out of error control
-sol = solve(prob, DFBDF(linsolve = UMFPACKFactorization(control = (; irstep = 2)));
+sol = solve(prob, DFBDF(linsolve = UMFPACKFactorization());
     abstol, reltol = 1e-7)
+```
+
+When plain UMFPACK leaves too large a linear residual, for instance on a finer mesh, pass a
+factorization with iterative refinement through the `alg` keyword of the script's `dfg_solve`
+(see [Formulation choices](@ref)):
+
+```julia
+r = dfg_solve(; h = 0.01, hc = 0.00167, alg = DFBDF(linsolve = DFG_REFINED_LINSOLVE))
 ```
 
 ## Vortex shedding at Reynolds number 100
@@ -82,12 +90,15 @@ the benchmark), not the benchmark's amplitudes or lift oscillation.
 - **Steady state.** 2D-1 is steady; the DAE is integrated to `t = 60`, where the flow has
   settled to the solver tolerance, and the coefficients include the `∂ₜu` term of the
   functional.
-- **Linear solver.** The example uses UMFPACK with two steps of iterative refinement enabled to
-  reduce linear residuals on finer cylinder meshes. An explicit factorization also avoids a
-  sparse QR fallback on singular Newton matrices. The example's `check_solved` raises if
-  integration stops before the final time. The default sparse LU is also available with LinearSolve
+- **Linear solver.** By default the example uses plain UMFPACK, which is accurate enough at the
+  16 430 unknowns here and avoids the cost of iterative refinement. An explicit factorization
+  also avoids a sparse QR fallback on singular Newton matrices. The example's `check_solved`
+  raises if integration stops before the final time. The default sparse LU is also available with LinearSolve
   5.21 or later, where [the sparsity-pattern fix](https://github.com/SciML/LinearSolve.jl/pull/1402)
   rebuilds the analysis when the stored Newton matrix pattern changes in place.
+  When plain UMFPACK leaves too large a linear residual, use `DFG_REFINED_LINSOLVE`, which is
+  `UMFPACKFactorization(control = (; irstep = 2))` and adds two steps of iterative refinement.
+  Select it with `dfg_solve(; h, hc, alg = DFBDF(linsolve = DFG_REFINED_LINSOLVE))`.
   The [axisymmetric swirl example](axisymmetric_swirl.md#discretization-and-solve) measures how the
   relative residual and factorization cost vary by problem. Compare residuals on representative
   Newton systems when choosing solver settings.
