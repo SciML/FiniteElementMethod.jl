@@ -225,6 +225,29 @@ end
         @test_throws ArgumentError("cannot pin u: replacing one of its equation rows is unsupported; row redundancy could not be established from the weak form") discretize(coupled, disc)
     end
 
+    @testset "a rescaled coupling is not redundant" begin
+        Ω1 = MeshDomain(rectangle_grid(Line, (4,)))
+        Γl, Γr = boundarypiece.(Ω1, (:x1_lo, :x1_hi))
+        U, V = u(x), v(x)
+        insulated = [NormalDerivative(Γ)(u(Γ)) ~ 0 for Γ in (Γl, Γr)]
+        held = [insulated; v(Γl) ~ 0; v(Γr) ~ 0]
+        disc = FEMDiscretization(Ω1; pin = [u => (0.0,)])
+        coupled(term, bcs) = discretize(PDESystem([Dx(Dx(U)) + term ~ 1, Dx(Dx(V)) ~ 0], bcs, [(x,) ∈ Ω1], [x], [U, V], []; name = :coupled), disc)
+        rejection = ArgumentError("cannot pin u: replacing one of its equation rows is unsupported; row redundancy could not be established from the weak form")
+        for c in (1.0, 2.0^-44)
+            # Integrating the first equation gives c v = 1 whatever the scale of v.
+            @test_throws rejection coupled(c * V, [insulated; [NormalDerivative(Γ)(v(Γ)) ~ 0 for Γ in (Γl, Γr)]])
+            @test_throws rejection coupled(c * x * Dx(V), held)
+            # ∫ ∂ₓ((1 + x) φ) vanishes for every free dof φ of v.
+            @test coupled(c * Dx((1 + x) * V), held) isa SciMLBase.NonlinearProblem
+        end
+        c = 2.0^-44
+        @test coupled(c * Dx(V), [u(Γl) ~ u(Γr), v(Γl) ~ v(Γr)]) isa SciMLBase.NonlinearProblem
+        traced = [NormalDerivative(Γl)(u(Γl)) ~ c * v(Γl), insulated[2], v(Γr) ~ 0]
+        @test coupled(0, [traced; v(Γl) ~ 0]) isa SciMLBase.NonlinearProblem
+        @test_throws rejection coupled(0, [traced; NormalDerivative(Γl)(v(Γl)) ~ 0])
+    end
+
     @testset "a periodic conservative equation can be pinned" begin
         Ω2 = MeshDomain(rectangle_grid(Triangle, (3, 3)))
         Γl, Γr, Γb, Γt = sides(Ω2)

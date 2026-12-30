@@ -376,25 +376,79 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
     return F
 end
 
-function _steady_pins!(prescribed, wf, fields, K, ties, coords, pvals, pins)
+# The bilinear terms of one equation integrated against a constant test function, per trial dof. `magnitude` bounds
+# the quadrature contributions summed into `signed`, so roundoff from cancellation is judged on that dof's own scale.
+struct BalanceOp
+    signed::Vector{Float64}
+    magnitude::Vector{Float64}
+    se::Vector{Float64}
+    me::Vector{Float64}
+end
+
+_sized(op::BalanceOp, n) = op
+_start_cell!(op::BalanceOp, dofs) = (fill!(op.se, 0); fill!(op.me, 0); nothing)
+function _finish_cell!(op::BalanceOp, dofs)
+    for (i, d) in enumerate(dofs)
+        op.signed[d] += op.se[i]
+        op.magnitude[d] += op.me[i]
+    end
+    return nothing
+end
+
+function _kernel!(op::BalanceOp, k, ::Val{E}, vals, xs, ranges::NTuple{NF}, p, t) where {E, NF}
+    isempty(ranges[E]) && return nothing
+    ve = vals[E]
+    for q in 1:Ferrite.getnquadpoints(ve)
+        dΩ = Ferrite.getdetJdV(ve, q)
+        X = Ferrite.spatial_coordinate(ve, q, xs)
+        dim = length(X)
+        c = k.coeffs(X, t, _normal(ve, q, X), p)
+        for b in 1:NF
+            cu, g0 = c[b], NF + (b - 1) * dim
+            cg = sum(d -> abs(c[g0 + d]), 1:dim)
+            iszero(cu) && iszero(cg) && continue
+            for (j, col) in enumerate(ranges[b])
+                ∇φ = Ferrite.shape_gradient(vals[b], q, j)
+                op.se[col] += (cu * Ferrite.shape_value(vals[b], q, j) + sum(d -> c[g0 + d] * ∇φ[d], 1:dim)) * dΩ
+                op.me[col] += (abs(cu) + cg * sum(abs, ∇φ)) * abs(dΩ)
+            end
+        end
+    end
+    return nothing
+end
+
+# Whether the rows of equation `f` sum to zero for every free dof, with tied dofs summed into their master.
+function _redundant_rows(f, terms, test_rules, slots, ctx, free, ties, pvals)
+    volume, groups = [], []
+    for (term, ex) in terms
+        term.eq == f || continue
+        balance = Symbolics.expand(substitute(ex, test_rules))
+        isequal(_unwrap_arg(balance), 0) && continue
+        term.kind === :nonlinear && return false
+        coeffs = compile_tuple([checked_derivative(Num(balance), s) for s in [slots.U; slots.G]], (slots.X, slots.T, slots.N, slots.P))
+        k = (; eq = f, coeffs)
+        term isa FacetTerm ? push!(groups, (ctx.facetsets[term.piece], (k,), term.piece)) : push!(volume, k)
+    end
+    isempty(volume) && isempty(groups) && return true
+    n, ne = Ferrite.ndofs(ctx.dh), _max_ndofs(ctx.dh)
+    op = BalanceOp(zeros(n), zeros(n), zeros(ne), zeros(ne))
+    _assemble!(op, ctx, Tuple(volume), Tuple(groups), pvals, 0.0)
+    for (m, s) in ties
+        op.signed[s] += op.signed[m]
+        op.magnitude[s] += op.magnitude[m]
+    end
+    return all(d -> abs(op.signed[d]) <= 1.0e-10 * op.magnitude[d], free)
+end
+
+function _steady_pins!(prescribed, wf, fields, ctx, ties, coords, pvals, pins)
     slots = wf.analysis.slots
     rules = Dict{Any, Any}(unwrap(P) => v for (P, v) in zip(slots.P, pvals))
     terms = [(t, substitute(unwrap(t.integrand), rules)) for t in [wf.volume; wf.facet] if t.kind in (:bilinear, :nonlinear)]
     shift = Symbolics.variable(gensym(:shift))
     taken = [prescribed; first.(ties)]
-    free = setdiff(axes(K, 1), taken)
+    free = setdiff(1:Ferrite.ndofs(ctx.dh), taken)
     test_rules = Dict{Any, Any}(unwrap(w) => 0 for w in wf.test.W)
     test_rules[unwrap(wf.test.V)] = 1
-    # For an unprescribed field, P′ sums the tied equations and P identifies their columns.
-    if !isempty(pins) && !isempty(ties)
-        P = periodic_projection(size(K, 1), ties)
-        K = P' * K * P
-        masters = setdiff(axes(P, 1), first.(ties))
-        columns = findall(d -> d ∉ prescribed, masters)
-    else
-        masters = axes(K, 1)
-        columns = free
-    end
     unpinned = Symbol[]
     for (f, (name, r)) in enumerate(fields)
         U = unwrap(slots.U[f])
@@ -408,14 +462,7 @@ function _steady_pins!(prescribed, wf, fields, K, ties, coords, pvals, pins)
             continue
         end
         invariant || throw(ArgumentError("cannot pin $(name): its constant is already fixed or its shift invariance cannot be proven, because of a Dirichlet condition on it, a weak reaction, or a nonlinear term in its value"))
-        rows = findall(in(r), masters)
-        block = K[rows, columns]
-        absolute = vec(sum(abs, block; dims = 1))
-        tolerance = max.(1.0e-10 .* absolute, 1.0e-12 * maximum(absolute; init = 0.0))
-        nonlinear_vanishes = all(terms) do (t, ex)
-            t.eq != f || t.kind !== :nonlinear || isequal(_unwrap_arg(Symbolics.expand(substitute(ex, test_rules))), 0)
-        end
-        (!isempty(rows) && all(abs.(vec(sum(block; dims = 1))) .<= tolerance) && nonlinear_vanishes) ||
+        _redundant_rows(f, terms, test_rules, slots, ctx, free, ties, pvals) ||
             throw(ArgumentError("cannot pin $(name): replacing one of its equation rows is unsupported; row redundancy could not be established from the weak form"))
         point = pins[f]
         push!(prescribed, argmin(d -> sum(k -> (coords[d][k] - point[k])^2, eachindex(point)), intersect(r, free)))
@@ -445,7 +492,7 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet, s
     fields = [name => field_range(space, name) for name in names]
     prescribed = copy(prescribed_dofs(space))
     if steady
-        _steady_pins!(prescribed, wf, fields, K, space.ties, coords, pvals, pins)
+        _steady_pins!(prescribed, wf, fields, ctx, space.ties, coords, pvals, pins)
         append!(values0, zeros(length(prescribed) - length(values0)))
     end
     ops = FEMOperators(
