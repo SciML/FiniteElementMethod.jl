@@ -96,6 +96,10 @@ with a time derivative needs one. A field without a time derivative, such as `v`
 must be paired with it through `FEMDiscretization(…; pairing = Dict(eq => v))` when the pairing
 cannot be inferred.
 
+Each repeated initial condition for a field is compared with the first at every node, using
+absolute and relative tolerances of `1e-8`. A disagreement is an error. When all conditions
+agree, the last condition supplies the initial nodal values.
+
 ## Dirichlet conditions
 
 `u(t, Γ) ~ g` with `g` constant or a function of the coordinates, time and parameters:
