@@ -288,11 +288,11 @@ end
     children = SymbolicUtils.arguments(Symbolics.unwrap(β))
     @test children[1] === children[2]
 
-    eq = Dt(U) ~ EPS * Dx(Dx(U)) - β * Dx(U)
+    eq = Dt(U) ~ EPS * Dx(Dx(U))
     bcs = [u(t, lo) ~ 0, u(t, hi) ~ 1, u(0, x) ~ x]
     @named pdesys = PDESystem([eq], bcs, [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [U], [c => 0.0])
     expected = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = Galerkin()))
-    actual = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG((h, b) -> h / (2abs(b[1])))))
+    actual = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG((h, b) -> h / (2abs(b[1])); b = [β])))
     @test actual.M == expected.M
     @test actual.K == expected.K
 
