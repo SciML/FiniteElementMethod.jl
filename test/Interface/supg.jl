@@ -50,7 +50,7 @@ end
 
 # PDE, Domain, BCs, Exact: as in the first case, with the advection velocity and τ given as PDESystem parameters
 # Shows:  SUPG(τ) and the velocity read from the equation may use parameters, whose values are known at discretization;
-#         with τ = 0.05 and velocity 1 the steady state matches the same SUPG written with those numbers.
+#         with τ = 1 / 40 and velocity 1 the steady state matches the same SUPG written with those numbers.
 @testset "SUPG τ and the advection velocity may be PDESystem parameters" begin
     @parameters c τ
     Ω = MeshDomain(generate_grid(Line, (20,), Vec(0.0), Vec(1.0)))

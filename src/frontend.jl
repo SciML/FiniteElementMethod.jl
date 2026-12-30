@@ -263,7 +263,8 @@ function _is_zero_supg_velocity(b, values)
     iszero(Num(b)) && return true
     ex = unwrap(Num(b))
     any(in(keys(values)), Symbolics.get_variables(ex)) || return false
-    if has_ifelse(ex)
+    is_conditional(node) = SU.iscall(node) && SU.operation(node) === ifelse
+    if SU.query(is_conditional, ex)
         substituted = substitute(ex, values)
         return iszero(Num(_fold_supg_velocity(substituted, IdDict{typeof(substituted), typeof(substituted)}())))
     end
@@ -303,9 +304,7 @@ function _lower_supg(space, an, ctx, sys)
         τ = space.τ isa Function ? _user_τ(space, h, b, from_slots) : space.τ
         (invalid_slots || has_parameter_slot(τ)) && throw(
             ArgumentError(
-                "SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and " *
-                    "b·∇v = $(sum(named_b[d] * test.W[d] for d in 1:(an.dim))), " *
-                    "which reference parameter slots; write the parameter of the PDESystem"
+                lazy"SUPG: equation $e has τ = $(substitute(τ, Dict(unwrap(h) => unwrap(test.hK)))) and b·∇v = $(sum(named_b[d] * test.W[d] for d in 1:(an.dim))), which reference parameter slots; write the parameter of the PDESystem"
             )
         )
     end

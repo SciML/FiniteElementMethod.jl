@@ -9,6 +9,7 @@ include(joinpath(@__DIR__, "..", "frontend.jl"))
 
 using ModelingToolkit: t_nounits as t
 using Symbolics: Symbolics, @register_symbolic, expand_derivatives
+using SymbolicUtils: SymbolicUtils
 
 @variables x y u(..) w(..)
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
@@ -273,6 +274,33 @@ end
     prob = discretize(constant, FEMDiscretization(Ω, t; test_space = SUPG(τ)))
     sol = solve(prob, DFBDF())
     @test SciMLBase.successful_retcode(sol)
+end
+
+@testset "SUPG zero proof scans a shared velocity once" begin
+    Ω = MeshDomain(rectangle_grid(Line, (4,)))
+    lo, hi = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+    U = u(t, x)
+    @parameters c
+    β = c
+    for _ in 1:20
+        β = Symbolics.term(hypot, β, β)
+    end
+    children = SymbolicUtils.arguments(Symbolics.unwrap(β))
+    @test children[1] === children[2]
+
+    eq = Dt(U) ~ EPS * Dx(Dx(U)) - β * Dx(U)
+    bcs = [u(t, lo) ~ 0, u(t, hi) ~ 1, u(0, x) ~ x]
+    @named pdesys = PDESystem([eq], bcs, [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [U], [c => 0.0])
+    expected = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = Galerkin()))
+    actual = FiniteElementMethod.operators(pdesys, FEMDiscretization(Ω, t; test_space = SUPG((h, b) -> h / (2abs(b[1])))))
+    @test actual.M == expected.M
+    @test actual.K == expected.K
+
+    variable = only(Symbolics.get_variables(Symbolics.unwrap(β)))
+    values = Dict{Any, Float64}(variable => 0.0)
+    @test FiniteElementMethod._is_zero_supg_velocity(β, values)
+    bytes = @allocated FiniteElementMethod._is_zero_supg_velocity(β, values)
+    @test bytes < 1_000_000
 end
 
 supg_velocity_lookup(z) = sqrt(z)
