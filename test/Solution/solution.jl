@@ -88,6 +88,10 @@ inside(grid, px, py) = PointEvalHandler(grid, [Vec(px, py)]; warn = false).cells
     @test grid_vals[2, 3] == sol(0.5, xs[2], ys[3]; dv = U)
     @test size(sol(sol.t, xs, 0.3; dv = U)) == (nt, 5)
     @test sol(sol.t, xs, 0.3; dv = U)[k, 2] == sol(sol.t[k], xs[2], 0.3; dv = U)
+    @test sol(Float64[], 0.2, 0.3; dv = U) == Float64[]
+    @test size(sol(Float64[], xs, 0.3; dv = U)) == (0, 5)
+    @test size(sol(Float64[], Γ; dv = U)) == (0, length(piece_nodes(sol, Γ)))
+    @test sol(Float64[], 0.2, 0.3; dv = 2U) == Float64[]
     @test sol(0.5, 0.2, 0.3) == [sol(0.5, 0.2, 0.3; dv = U)]
     pts = [Vec(0.2, 0.3), Vec(0.7, 0.1), Vec(2.0, 0.0)]
     vals = sol(0.5, pts; dv = U)
