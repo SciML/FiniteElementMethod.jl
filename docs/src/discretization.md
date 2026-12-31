@@ -48,8 +48,11 @@ Markdown.parse(repr(MIME"text/markdown"(), PDEBase.supported_conditions(disc)))
 ## Multi-field systems, unequal orders and regions
 
 Each dependent variable is one field with its own interpolation, given in `spaces`; fields
-without an entry get `Lagrange{RefShape, 1}()`. All fields share one quadrature rule, of order
-`2p` for the highest order `p` unless `quadrature` is given. A Taylor–Hood Stokes system pairs
+without an entry get `Lagrange{RefShape, 1}()`. Interpolations must be scalar-valued: vector-valued
+interpolations such as `Nedelec`, `RaviartThomas` and vectorized `Lagrange` are rejected; write
+vector unknowns as scalar components where nodal elements are appropriate. All fields share one
+quadrature rule, of order `2p` for the highest order `p` unless `quadrature` is given. A Taylor–Hood
+Stokes system pairs
 a quadratic velocity with a linear pressure:
 
 ```julia

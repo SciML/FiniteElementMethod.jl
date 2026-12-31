@@ -280,6 +280,12 @@ function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
     for (name, ip) in zip(names, ips)
         Ferrite.getrefshape(ip) == shape ||
             throw(ArgumentError("the interpolation $ip is not on the reference shape $shape of the mesh cells"))
+        ip isa Ferrite.VectorInterpolation && throw(
+            ArgumentError(
+                lazy"the interpolation $ip for field $name is vector-valued; the PDESystem front end supports scalar interpolations only, " *
+                    "so write vector unknowns as scalar components where nodal elements are appropriate"
+            )
+        )
         applicable(Ferrite.getnbasefunctions, ip) ||
             throw(ArgumentError("Ferrite does not implement the interpolation $ip for field $name"))
     end

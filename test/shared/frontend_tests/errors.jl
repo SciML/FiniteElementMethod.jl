@@ -217,6 +217,20 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         ) lower([heat], [dirichlet(Ω); ic], Ω; spaces = Dict(v => Lagrange{RefTriangle, 2}()))
     end
 
+    @testset "vector-valued interpolations" begin
+        Ω = box()
+        for ip in (
+                Ferrite.Nedelec{Ferrite.RefTriangle, 1}(),
+                Ferrite.RaviartThomas{Ferrite.RefTriangle, 1}(),
+                Ferrite.Lagrange{Ferrite.RefTriangle, 1}()^2,
+            )
+            @test_throws ArgumentError(
+                "the interpolation $ip for field u is vector-valued; the PDESystem front end supports scalar interpolations only, " *
+                    "so write vector unknowns as scalar components where nodal elements are appropriate"
+            ) lower([heat], [dirichlet(Ω); ic], Ω; spaces = Dict(u => ip))
+        end
+    end
+
     @testset "unsupported line interpolation" begin
         Ω = MeshDomain(rectangle_grid(Ferrite.Line, (2,)))
         left, right = boundarypiece.(Ω, (:x1_lo, :x1_hi))

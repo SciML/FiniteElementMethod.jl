@@ -17,8 +17,11 @@ Without `t` the discretization is steady: the `PDESystem` must have no time vari
 gives a `PDENoTimeSolution`.
 
   - `spaces`: dependent variable (`u` or `u(t, x, y)`) `=>` `Ferrite.Interpolation`; the
-    default is `Lagrange{RefShape, 1}()` on the mesh's reference shape. Fields may have
-    different orders, such as the Taylor–Hood pair `Lagrange{RefTriangle, 2}()` for the
+    default is `Lagrange{RefShape, 1}()` on the mesh's reference shape. Interpolations must be
+    scalar-valued: vector-valued interpolations such as `Nedelec`, `RaviartThomas` and vectorized
+    `Lagrange` are rejected; write vector unknowns as scalar components where nodal elements are
+    appropriate. Fields may have different orders, such as the Taylor–Hood pair
+    `Lagrange{RefTriangle, 2}()` for the
     velocity and `Lagrange{RefTriangle, 1}()` for the pressure. The geometry is not a choice here:
     cells are mapped with the geometric interpolation of the mesh's cell type, so a mesh of
     quadratic cells (`QuadraticTriangle`, say, from a second-order Gmsh mesh) is mapped
@@ -207,6 +210,7 @@ PDEBase.supported_conditions(::FEMDiscretization) = PDEBase.SupportedConditions(
 
       - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
       - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
+      - Interpolations in `spaces` must be scalar-valued. Vector-valued interpolations (`Nedelec`, `RaviartThomas` and vectorized `Lagrange`) are rejected; write vector unknowns as scalar components where nodal elements are appropriate.
       - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
       - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`. For `operators`, their identification is the matrix `P`. Pass `periodic_identification = true` to obtain `P`. The default call accepts periodic cases in which every dof of each pair is prescribed. Interface conditions between regions have no syntax; every field lives on the whole mesh.
       - Boundary pieces must be disjoint and lie on the boundary. Boundary facets with no condition for a field get the natural zero-flux condition, with a warning when that field's equation has a flux; `natural` declares them and `boundary_check` makes the warning an error or turns it off.
