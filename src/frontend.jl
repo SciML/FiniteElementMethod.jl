@@ -12,10 +12,14 @@ const _PERIODIC_FORM = "a condition relating traces on two boundary pieces must 
 
 _unwrap_arg(a) = SymbolicUtils.unwrap_const(unwrap(a))
 
-function _walk(f, ex)
+# Calls `f` once on each distinct subexpression of `ex`: one that occurs many times is stored once, and following every
+# occurrence takes time exponential in the depth of `c = sin(c) + cos(c)`.
+function _walk(f, ex, seen = Base.IdSet{Any}())
     ex = _unwrap_arg(ex)
+    ex in seen && return nothing
+    push!(seen, ex)
     f(ex)
-    SymbolicUtils.iscall(ex) && foreach(a -> _walk(f, a), SymbolicUtils.arguments(ex))
+    SymbolicUtils.iscall(ex) && foreach(a -> _walk(f, a, seen), SymbolicUtils.arguments(ex))
     return nothing
 end
 
@@ -169,12 +173,13 @@ function _paired(an, eqs, ctx, disc)
     an.nfields == length(eqs) ||
         throw(ArgumentError("the system has $(length(eqs)) equations for $(an.nfields) dependent variables"))
     explicit = Dict{Int, Int}()
-    for (eq, dv) in disc.pairing
+    for (eq, dv) in _lowered_options(disc.pairing)
         e = findfirst(x -> isequal(x, eq), eqs)
         e === nothing && throw(ArgumentError("pairing key $eq is not an equation of the system"))
         f = findfirst(op -> isequal(op, _field_op(dv)), ctx.ops)
         f === nothing && throw(ArgumentError("pairing value $dv is not a dependent variable of the system"))
-        explicit[e] = f
+        get!(explicit, e, f) == f ||
+            throw(ArgumentError("the pairing keys name the equation $eq more than once, with different dependent variables"))
     end
     # A steady system has no time derivatives to pair by, so the unnamed equations take the
     # unnamed fields in declared order.
@@ -272,9 +277,11 @@ function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
     shape = Ferrite.getrefshape(Ferrite.getcelltype(grid))
     names = Symbol[nameof(op) for op in ctx.ops]
     ips = [get(disc.spaces, op, Ferrite.Lagrange{shape, 1}()) for op in ctx.ops]
-    for ip in ips
+    for (name, ip) in zip(names, ips)
         Ferrite.getrefshape(ip) == shape ||
             throw(ArgumentError("the interpolation $ip is not on the reference shape $shape of the mesh cells"))
+        applicable(Ferrite.getnbasefunctions, ip) ||
+            throw(ArgumentError("Ferrite does not implement the interpolation $ip for field $name"))
     end
     bcs = [
         (names[bc.field], String(bc.piece.name), (x, t) -> g(x, t, pvals))
@@ -397,9 +404,10 @@ end
 
 function _initial_values(ics, ctx, space, coords, an, names, pvals)
     u0 = zeros(Ferrite.ndofs(space.dh))
-    given = falses(length(names))
+    first_condition = zeros(Int, length(names))
+    first_values = Dict{Int, Vector{Float64}}()
     params = Dict{Any, Any}(p => v for (p, v) in zip(ctx.params, pvals))
-    for ic in ics
+    for (i, ic) in enumerate(ics)
         ex = unwrap(ic.lhs - ic.rhs)
         calls = Any[]
         _walk(e -> _field_index(ctx, e) === nothing || push!(calls, e), ex)
@@ -413,15 +421,29 @@ function _initial_values(ics, ctx, space, coords, an, names, pvals)
         (_depends(a, [z]) || isequal(a, 0)) && throw(ArgumentError("initial condition $ic must be linear in $(Num(call))"))
         value = substitute(-substitute(r, Dict(z => 0)) / a, params)
         fun = Symbolics.build_function(value, ctx.sivs...; expression = Val(false))
-        for d in field_range(space, names[f])
-            u0[d] = fun(coords[d]...)
-            isfinite(u0[d]) ||
-                throw(ArgumentError("initial condition $ic is not finite at the node coordinate $(Tuple(coords[d])): $(u0[d])"))
+        name = names[f]
+        dofs = field_range(space, name)
+        previous = first_condition[f]
+        reference = nothing
+        if iszero(previous)
+            first_condition[f] = i
+        else
+            reference = get!(first_values, f) do
+                u0[dofs]
+            end
         end
-        given[f] = true
+        for (j, d) in enumerate(dofs)
+            nodal_value = convert(eltype(u0), fun(coords[d]...))
+            isfinite(nodal_value) ||
+                throw(ArgumentError("initial condition $ic is not finite at the node coordinate $(Tuple(coords[d])): $nodal_value"))
+            if reference !== nothing && !isapprox(nodal_value, reference[j]; atol = 1.0e-8, rtol = 1.0e-8)
+                throw(ArgumentError("initial conditions $(ics[previous]) and $ic give different values for $name at the node coordinate $(Tuple(coords[d]))"))
+            end
+            u0[d] = nodal_value
+        end
     end
     for (f, op) in enumerate(ctx.ops)
-        given[f] || !any(m -> _depends(m, [an.slots.Ud[f]]), an.mass) ||
+        !iszero(first_condition[f]) || !any(m -> _depends(m, [an.slots.Ud[f]]), an.mass) ||
             throw(ArgumentError("$op has a time derivative but no initial condition"))
     end
     return u0
@@ -461,14 +483,16 @@ end
 
 function _lower(pdesys, disc::FEMDiscretization)
     _check_domains(pdesys, disc)
-    sys, replaced = PDEBase.make_pdesys_compatible(pdesys)
+    lowered, spans = _lowered_system(pdesys)
+    sys, replaced = PDEBase.make_pdesys_compatible(lowered)
     v = PDEBase.VariableMap(sys, disc; replaced_vars = replaced)
     PDEBase.interface_errors(sys, v, disc)
     ctx = StrongForm.SlotContext(sys, v)
     periodic, bcs = _split_periodic(sys.bcs, ctx, disc.time)
     boundarymap = _boundary_map(bcs, v, disc)
     ics, _ = PDEBase.split_ics_bcs(boundarymap, v, disc)
-    an = _paired(StrongForm.analyse(sys, v, boundarymap; ibp = disc.ibp), pdesys.eqs, ctx, disc)
+    strong = StrongForm.analyse(sys, v, boundarymap; ibp = _lowered_options(disc.ibp, spans))
+    an = _paired(strong, lowered.eqs, ctx, disc)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
     _check_periodic_conflicts(periodic, an, ctx)
     test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
