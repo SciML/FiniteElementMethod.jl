@@ -26,6 +26,7 @@ FiniteElementMethod.FEMOperators
 FiniteElementMethod.FEMOp
 FiniteElementMethod.FEMLoad
 FiniteElementMethod.FEMNonlinear
+FiniteElementMethod.FEMDynamicLinear
 FiniteElementMethod.load!
 FiniteElementMethod.dirichlet_rates
 FiniteElementMethod.fem_system
@@ -82,6 +83,7 @@ FiniteElementMethod.LinearBlock
 
 ```@docs
 FiniteElementMethod.NonlinearOperator
+FiniteElementMethod.DynamicLinearOperator
 FiniteElementMethod.residual!
 FiniteElementMethod.jacobian!
 FiniteElementMethod.residual_jacobian!
