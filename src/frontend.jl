@@ -376,22 +376,132 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
     return F
 end
 
+# A row of the stored vectors that sums to less than this part of its terms is assembled in full instead.
+const MIN_MODE_SUM = 1.0e-5
+
+# Time factors, and the values a stored vector is summed from, are used only between these sizes: their products then
+# neither overflow nor underflow. A zero is outside them, since it may be an underflow.
+const STORABLE_SIZES = (1.0e-100, 1.0e100)
+_storable(x) = STORABLE_SIZES[1] <= abs(x) <= STORABLE_SIZES[2]
+
+# A source-only `LinearOp` that also clears `storable` when a source coefficient at some quadrature point, alone or times
+# the measure, is not `_storable`. The entries of the assembled vector cannot tell: a value that underflowed leaves a
+# zero, or a row of another size.
+struct StorableOp{O <: LinearOp, R <: Ref{Bool}}
+    op::O
+    storable::R
+end
+_sized(s::StorableOp, n) = StorableOp(_sized(s.op, n), s.storable)
+_start_cell!(s::StorableOp, dofs) = _start_cell!(s.op, dofs)
+_finish_cell!(s::StorableOp, dofs) = _finish_cell!(s.op, dofs)
+function _kernel!(s::StorableOp, k, e::Val, vals, xs, ranges, p, t)
+    s.storable[] &= _storable_coeffs(k, e, vals, xs, ranges, p, t)
+    return _kernel!(s.op, k, e, vals, xs, ranges, p, t)
+end
+
+# A kernel without `coeffs` has no values to check.
+_storable_coeffs(::KernelSpec, e, vals, xs, ranges, p, t) = false
+function _storable_coeffs(blk::LinearBlock, ::Val{E}, vals, xs, ranges, p, t) where {E}
+    isempty(ranges[E]) && return true
+    ve = vals[E]
+    hK = _cell_size(blk, xs)
+    storable = true
+    for q in 1:Ferrite.getnquadpoints(ve)
+        X = Ferrite.spatial_coordinate(ve, q, xs)
+        cF = _coeffs(blk.source, X, t, _normal(ve, q, X), p, hK)
+        storable &= _all_storable(cF, Ferrite.getdetJdV(ve, q))
+    end
+    return storable
+end
+
+_all_storable(::Tuple{}, dΩ) = true
+function _all_storable(c::Tuple, dΩ)
+    x = first(c)
+    return (x isa StructuralZero || (_storable(x) && _storable(x * dΩ))) && _all_storable(Base.tail(c), dΩ)
+end
+
+# `assemble_sources!` into a new vector, and whether that vector may be stored.
+function _assemble_mode(ctx::AssemblyContext, kernels, p, t)
+    F = zeros(Ferrite.ndofs(ctx.dh))
+    ne = _max_ndofs(ctx.dh)
+    op = StorableOp(LinearOp(nothing, nothing, F, zeros(ne, ne), zeros(ne, ne), zeros(ne)), Ref(true))
+    _assemble!(op, ctx, _split(ctx, kernels, (:source,))..., p, t)
+    return F, op.storable[]
+end
+
+_mode_row(::Tuple{}, ::Tuple{}, i) = (0.0, 0.0)
+function _mode_row(factors::Tuple, Fs::Tuple, i)
+    term = first(factors) * first(Fs)[i]
+    total, magnitude = _mode_row(Base.tail(factors), Base.tail(Fs), i)
+    return term + total, abs(term) + magnitude
+end
+
+# `out .+= Σ g Fg`. Returns `false` when the terms of some row cancel, since their rounding errors, made in separate
+# assemblies, do not cancel with them. Each row is judged by its own terms, so that no other row can hide it.
+_add_modes!(out, ::Tuple{}, ::Tuple{}) = true
+function _add_modes!(out, factors, Fs)
+    accurate = true
+    for i in eachindex(out)
+        total, magnitude = _mode_row(factors, Fs, i)
+        row = out[i] + total
+        accurate &= iszero(magnitude) || abs(row) >= MIN_MODE_SUM * (abs(out[i]) + magnitude)
+        out[i] = row
+    end
+    return accurate
+end
+
 function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
-    kernels = emit_kernels(wf)
-    # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
+    # `fused_terms` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
     dynamic_keys = Set((t.eq, t.kind, piece) for (t, piece) in terms if t.kind === :source && t.timedep)
-    timedep = [(eq, kind, piece) in dynamic_keys for (eq, kind, piece, _) in fused_terms(wf)]
-    static = Tuple(k for (k, td) in zip(kernels, timedep) if !td)
-    dynamic = Tuple(k for (k, td) in zip(kernels, timedep) if td)
+    # A dynamic kernel `Σ g(t) h(x)` is replaced by the kernels of its `h`, kept by `g` in `modes`; the others stay in `rest`.
+    static, dynamic, rest, modes = Any[], Any[], Any[], Pair{Num, Vector{Any}}[]
+    for (eq, kind, piece, integrand) in fused_terms(wf)
+        k = kernel(eq, kind, piece, integrand, wf)
+        (eq, kind, piece) in dynamic_keys || (push!(static, k); continue)
+        push!(dynamic, k)
+        parts = separate_time(integrand, wf)
+        if parts === nothing || length(union(first.(modes), first.(parts))) > MAX_TIME_MODES
+            push!(rest, k)
+            continue
+        end
+        for (g, h) in parts
+            i = findfirst(((g2, _),) -> isequal(g, g2), modes)
+            i === nothing && (push!(modes, g => Any[]); i = length(modes))
+            push!(last(modes[i]), kernel(eq, kind, piece, h, wf))
+        end
+    end
     pieces = Dict(bc.piece => space.pieces[bc.piece.name] for bc in wf.analysis.natural)
     ctx = AssemblyContext(space.dh, space.fields, space.cellvalues, space.facetvalues, pieces)
     n = Ferrite.ndofs(space.dh)
     M, K, F = copy(space.pattern), copy(space.pattern), zeros(n)
-    assemble_linear!(M, K, F, ctx, static, pvals; t = t0)
-    load = isempty(dynamic) ? F : (out, t) -> (assemble_sources!(out, _fresh_values(ctx), dynamic, pvals, t); out .+= F)
-    nonlinear = any(k -> k.kind === :nonlinear, kernels) ?
-        FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern), pvals) : nothing
+    assemble_linear!(M, K, F, ctx, Tuple(static), pvals; t = t0)
+    load = if isempty(dynamic)
+        F
+    else
+        full, unseparated = Tuple(dynamic), Tuple(rest)
+        assembled = Tuple(_assemble_mode(ctx, Tuple(ks), pvals, t0) for (_, ks) in modes)
+        Fs = map(first, assembled)
+        # Vectors summed from values that overflow or underflow (an exact zero included) are never used.
+        storable = all(last, assembled)
+        gs = compile_tuple(first.(modes), (wf.analysis.slots.T, wf.analysis.slots.P))
+        function (out, t)
+            factors = gs(t, pvals)
+            # With a factor out of the storable range (zero, NaN and Inf included), or cancelling terms, the stored
+            # vectors are less accurate than full assembly, so such a time is assembled in full.
+            separated = storable && all(_storable, factors)
+            if separated
+                isempty(unseparated) ? fill!(out, 0) :
+                    assemble_sources!(out, _fresh_values(ctx), unseparated, pvals, t)
+                separated = _add_modes!(out, factors, Fs)
+            end
+            separated || assemble_sources!(out, _fresh_values(ctx), full, pvals, t)
+            out .+= F
+            return out
+        end
+    end
+    nonlinear = any(k -> k.kind === :nonlinear, static) ?
+        FEMNonlinear(NonlinearOperator(_fresh_values(ctx), static; pattern = space.pattern), pvals) : nothing
     coords = _dof_coordinates(space)
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
     ops = FEMOperators(
