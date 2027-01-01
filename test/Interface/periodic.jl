@@ -143,7 +143,43 @@ end
         [u(t, left) ~ u(t, right), NormalDerivative(right)(u(t, right)) ~ 0, dirichlet..., ic]
     )
     @test_throws "must be a periodic pair of the form u(t, Γa) ~ u(t, Γb)" lower([u(t, left) ~ u(t, right) + 1, dirichlet..., ic])
-    @test_throws "dirichlet = :eliminate does not support periodic conditions" lower([u(t, left) ~ u(t, right); dirichlet; ic]; dirichlet = :eliminate)
+end
+
+# PDE:    u_t = u_xx + u_yy
+# Domain: the unit square, t in (0, 0.05), 8 x 8 cells, P1 triangles and P2 quadrilaterals
+# BCs:    u(t, left) ~ u(t, right); u = 0 on bottom and top (Dirichlet); IC sin(2 pi x) sin(pi y)
+# Exact:  u = exp(-5 pi^2 t) sin(2 pi x) sin(pi y)
+# Shows:  dirichlet = :eliminate with a periodic pair removes the Dirichlet dofs only, keeps the tie rows of the pair and
+#         gives the same solution and the same error against the exact one as the default dirichlet = :algebraic.
+@testset "dirichlet = :eliminate with a periodic pair agrees with dirichlet = :algebraic for $name" for (name, celltype, ref, order) in (
+        ("P1 triangles", Triangle, RefTriangle, 1), ("P2 quadrilaterals", Quadrilateral, RefQuadrilateral, 2),
+    )
+    Ω = unit_square(celltype, 8)
+    left, right, bottom, top = sides(Ω)
+    bcs = [u(t, left) ~ u(t, right), u(t, bottom) ~ 0, u(t, top) ~ 0, u(0, x, y) ~ sin(2pi * x) * sin(pi * y)]
+    @named pdesys = PDESystem([heat], bcs, [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.05)], [t, x, y], [u(t, x, y)], [])
+    solve_with(dirichlet) = begin
+        prob = discretize(pdesys, FEMDiscretization(Ω, t; spaces = Dict(u => Lagrange{ref, order}()), dirichlet, saveat = 0.0125))
+        prob, solve(prob, DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+    end
+    (algebraic_problem, algebraic), (eliminated_problem, eliminated) = solve_with(:algebraic), solve_with(:eliminate)
+    @test length(eliminated_problem.u0) == length(algebraic_problem.u0) - (order * 8 + 1) * 2
+    @test eliminated[u(t, x, y)] ≈ algebraic[u(t, x, y)] atol = 1.0e-8
+    edge = collect(range(0.0, 1.0; length = 7))
+    @test eliminated(0.05, [0.0], edge; dv = u(t, x, y)) ≈ eliminated(0.05, [1.0], edge; dv = u(t, x, y)) atol = 1.0e-12
+    exact(x_, y_) = exp(-5pi^2 * 0.05) * sin(2pi * x_) * sin(pi * y_)
+    samples = sample_points(40)
+    @test l2_error(eliminated, u(t, x, y), exact, 0.05, samples, samples) ≈ l2_error(algebraic, u(t, x, y), exact, 0.05, samples, samples) rtol = 1.0e-6
+end
+
+# A periodic pair with a nonlinear term and `dirichlet = :eliminate` is refused: the nonlinear residual and Jacobian of
+# the tied rows are not restricted to the free dofs.
+@testset "dirichlet = :eliminate with a periodic pair and a nonlinear term is rejected" begin
+    Ω = unit_square(Triangle, 4)
+    left, right, bottom, top = sides(Ω)
+    bcs = [u(t, left) ~ u(t, right), u(t, bottom) ~ 0, u(t, top) ~ 0, u(0, x, y) ~ 0]
+    @named pdesys = PDESystem([Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) - u(t, x, y)^2], bcs, [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [])
+    @test_throws "does not support periodic ties together with a nonlinear part" discretize(pdesys, FEMDiscretization(Ω, t; dirichlet = :eliminate))
 end
 
 # BCs:    a periodic pair for a field whose space is not a scalar Lagrange space (an edge element)

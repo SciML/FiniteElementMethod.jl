@@ -329,3 +329,23 @@ end
     # The steady residual evaluates the same load.
     @test FiniteElementMethod.load!(zeros(3), ops.load, 1.0) == [2.0, 0.0, 1.0]
 end
+
+@testset "eliminate_dirichlet keeps the ties between free dofs and eliminates a mirror of a prescribed master" begin
+    dense(A) = (S = sparse(ones(3, 3)); S.nzval .= vec(A); S)
+    M = dense(Matrix(1.0I, 3, 3))
+    K = dense([2.0 -1 0; -1 2 -1; 0 -1 2])
+    # dof 1 is prescribed (value 2) and dof 2 is tied to it, so dof 2 is eliminated with value 2; dof 3 stays free:
+    # its equation `-u2 + 2 u3 = 1` becomes `2 u3 = 1 + 2`.
+    ops = FEMOperators(M, K, ones(3), [:u => 1:3]; prescribed = [1], dirichlet_values = 2.0, ties = [2 => 1])
+    reduced, elimination = FiniteElementMethod.eliminate_dirichlet(ops)
+    @test reduced.fields == [:u => 1:1]
+    @test Matrix(reduced.K) == fill(2.0, 1, 1)
+    @test reduced.load.load == [3.0]
+    @test isempty(reduced.ties)
+    @test FiniteElementMethod.full_state(elimination, [5.0]) == [2.0, 2.0, 5.0]
+    # dof 3 is tied to the free dof 2: the tie survives in the numbering of the free dofs (2 => 1, 3 => 2).
+    ops = FEMOperators(M, K, ones(3), [:u => 1:3]; prescribed = [1], dirichlet_values = 2.0, ties = [3 => 2])
+    reduced, elimination = FiniteElementMethod.eliminate_dirichlet(ops)
+    @test reduced.ties == [2 => 1]
+    @test elimination.free == [2, 3]
+end
