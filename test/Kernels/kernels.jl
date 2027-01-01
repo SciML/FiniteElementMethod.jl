@@ -403,3 +403,16 @@ end
     f = build(ex, (ξ,), Val(false); cse = true)
     @test f(3.0) == Custom.pow(3.0, 2) + 3.0^2 * Custom.pow(3.0, 3)
 end
+
+@testset "literals are inlined into `local` temporaries" begin
+    code = :(
+        function (x)
+            local c = 2
+            local d = x^c
+            d + c
+        end
+    )
+    @test Base.invokelatest(eval(FiniteElementMethod.inline_literals(code)), 3.0) == 11
+    # the temporary can be the block's value
+    @test Base.invokelatest(eval(FiniteElementMethod.inline_literals(:(x -> (local c = 2)))), 3.0) == 2
+end
