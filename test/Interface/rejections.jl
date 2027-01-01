@@ -3,6 +3,7 @@
 # Every case asserts the part of the documented message that names the problem (`@test_throws "text" expr`).
 # The last cases, on solution queries, solve a four-cell problem first.
 using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF, Test
+using Symbolics: Integral
 using Ferrite: Ferrite
 using Ferrite: generate_grid, Line, Triangle, Vec
 using Meshes: Meshes
@@ -118,6 +119,37 @@ end
 @testset "operators rejects a nonlinear term" begin
     nonlinear = Dt(u(t, x)) ~ Dx(Dx(u(t, x))) - u(t, x)^3
     @test_throws "operators returns linear operators only" FiniteElementMethod.operators(line_system(nonlinear), FEMDiscretization(Ω1, t))
+end
+
+# PDE:    Poisson equations that contain a Symbolics.Integral this release does not assemble
+# Shows:  running integrals, partial integrals, non-affine use, boundary integrals, bad limits, SUPG,
+#         a second-derivative coefficient, dirichlet = :eliminate, a non-spatial variable and an integral
+#         inside a derivative are named in the error.
+@testset "integral terms outside the scalar mesh integral are rejected naming the limit" begin
+    Ωline = MeshDomain(generate_grid(Line, (4,), Vec(0.0), Vec(1.0)))
+    ends1 = boundarypiece.(Ωline, (:left, :right))
+    function steady_line(eq, bcs = [u(Γ) ~ 0 for Γ in ends1]; kw...)
+        @named pdesys = PDESystem([eq], bcs, [(x,) ∈ Ωline], [x], [u(x)], [])
+        return discretize(pdesys, FEMDiscretization(Ωline; kw...))
+    end
+    whole = Integral(x in ClosedInterval(0.0, 1.0))
+    @test_throws "a running Integral in x is not supported" steady_line(Dx(Dx(u(x))) ~ Integral(x in ClosedInterval(0.0, x))(u(x)))
+    @test_throws "does not cover" lower([Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) ~ whole(u(t, x, y))], [dirichlet; ic])
+    @test_throws "an Integral is inside a nonlinear function of itself" steady_line(Dx(Dx(u(x))) ~ sin(whole(u(x))))
+    @test_throws "an Integral in a boundary or initial condition is not supported" steady_line(
+        Dx(Dx(u(x))) ~ 0, [u(ends1[1]) ~ whole(u(x)), u(ends1[2]) ~ 0]
+    )
+    # A literal constant integrand is evaluated by Symbolics before discretize, so these integrands stay symbolic.
+    @test_throws "this release integrates over the whole mesh" steady_line(
+        Dx(Dx(u(x))) ~ Integral(x in ClosedInterval(0.0, 0.5))(x^2)
+    )
+    @test_throws "SUPG does not support Integral terms" steady_line(Dx(Dx(u(x))) ~ whole(x^2); test_space = SUPG(0.05))
+    @test_throws "an Integral multiplies a second-order term or a time derivative" steady_line(whole(u(x)) * Dx(Dx(u(x))) ~ 1)
+    @test_throws "dirichlet = :eliminate does not support Integral terms" steady_line(Dx(Dx(u(x))) ~ whole(x^2); dirichlet = :eliminate)
+    @test_throws "is not a spatial independent variable" steady_line(Dx(Dx(u(x))) ~ Integral(t in ClosedInterval(0.0, 1.0))(t))
+    @test_throws "an Integral inside a derivative is not supported" discretize(
+        line_system(Dt(whole(u(t, x))) ~ Dx(Dx(u(t, x)))), FEMDiscretization(Ω1, t)
+    )
 end
 
 # Domain: Meshes.jl meshes that `ferrite_grid` cannot convert, and an input that is not a mesh of a supported package

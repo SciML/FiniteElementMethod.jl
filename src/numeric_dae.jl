@@ -252,7 +252,8 @@ that contains the diagonal entry of every prescribed dof.
   - `dirichlet_values`: a number, a vector over `prescribed`, or `(out, t) -> out`.
   - `nonlinear`: `nothing`, or a [`FEMNonlinear`](@ref) whose Jacobian has the sparsity
     pattern of `M` and `K`. Its rows at prescribed dofs are dropped, so the Dirichlet rows
-    stay `u_d = g_d(t)`.
+    stay `u_d = g_d(t)`. A state-dependent mesh integral is not stored here; it widens
+    `jac_prototype` so the free rows are dense.
 
 The fields `M`, `K`, `load`, `fields`, `prescribed`, `differential_vars` and `jac_prototype`
 are read by [`numeric_dae_problem`](@ref). `differential_vars` is `false` on prescribed dofs
@@ -268,13 +269,16 @@ struct FEMOperators
     jac_prototype::SparseMatrixCSC{Float64, Int}
     nonlinear::Union{Nothing, FEMNonlinear}
     ties::Vector{Pair{Int, Int}}
+    integrals::Any
 end
 FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear) =
     FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, Pair{Int, Int}[])
+FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, ties) =
+    FEMOperators(M, K, load, fields, prescribed, differential_vars, jac_prototype, nonlinear, ties, nothing)
 
 function FEMOperators(
         M::SparseMatrixCSC, K::SparseMatrixCSC, load, fields;
-        prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing, ties = Pair{Int, Int}[]
+        prescribed = Int[], dirichlet_values = 0.0, nonlinear = nothing, ties = Pair{Int, Int}[], integrals = nothing
     )
     n = size(K, 1)
     size(M) == size(K) == (n, n) || throw(DimensionMismatch("M and K must be square of the same size; got $(size(M)) and $(size(K))"))
@@ -314,7 +318,8 @@ function FEMOperators(
             throw(ArgumentError("the nonlinear operator's Jacobian must have the sparsity pattern of M and K, e.g. NonlinearOperator(ctx, kernels; ch) with the ConstraintHandler of allocate_matrix(dh, ch)"))
         nonlinear = FEMNonlinear(nonlinear.op, nonlinear.p, isprescribed_mask(n, [prescribed; first.(ties)]), _tie_positions(J, ties, prescribed))
     end
-    return FEMOperators(M, K, F, fields, prescribed, differential_vars, copy(K), nonlinear, ties)
+    mi, jac_prototype = _materialize_integrals(integrals, K, prescribed, ties)
+    return FEMOperators(M, K, F, fields, prescribed, differential_vars, jac_prototype, nonlinear, ties, mi)
 end
 
 function isprescribed_mask(n, prescribed)
@@ -367,6 +372,11 @@ the full dof vector with `u[cd] = g`. A nonlinear part `N` is kept: it is evalua
 full vector, with its rows `fr` and its Jacobian block `[fr, fr]`.
 """
 function eliminate_dirichlet(ops::FEMOperators)
+    ops.integrals === nothing || throw(
+        ArgumentError(
+            "dirichlet = :eliminate does not support Integral terms; use the default dirichlet = :algebraic"
+        )
+    )
     F = ops.load
     F.values isa Union{Number, AbstractVector} ||
         throw(ArgumentError("eliminate_dirichlet needs Dirichlet data that are constant in time"))
@@ -486,6 +496,11 @@ function consistent_du0(ops::FEMOperators, u0, t0)
     any(dd) || return fold * du0
     rhs = load!(zeros(n), ops.load, t0) - ops.K * u0 - M * du0
     ops.nonlinear === nothing || (rhs .-= nonlinear_residual!(zeros(n), ops.nonlinear, u0, t0))
+    if ops.integrals !== nothing
+        ir = zeros(n)
+        add_integral_residual!(ir, ops.integrals, du0, u0, t0)
+        rhs .-= ir
+    end
     du0[dd] = M[dd, dd] \ rhs[dd]
     return fold * du0
 end
@@ -561,18 +576,25 @@ function numeric_dae_problem(
         mul!(res, getK(p).A, u, true, true)
         N = getN(p)
         N === nothing || add_nonlinear!(res, N, u, t)
+        ops.integrals === nothing || add_integral_residual!(res, ops.integrals, du, u, t)
         return nothing
     end
     # The Dirichlet rows of K + γM are already e_d and N's Jacobian skips them, so the
-    # stored values are added as they are.
+    # stored values are added as they are. A state-dependent integral uses the widened
+    # `jac_prototype` instead of the pattern of `K`.
     function jac!(J, du, u, p, γ, t)
         check_assembled(p)
         Kp, Mp = getK(p).A, getM(p).A
-        check_pattern(J, Kp, "Kop")
-        check_pattern(J, Mp, "Mop")
-        nonzeros(J) .= nonzeros(Kp) .+ γ .* nonzeros(Mp)
-        N = getN(p)
-        N === nothing || add_nonlinear_jacobian!(J, N, u, t)
+        mi = ops.integrals
+        if mi === nothing
+            check_pattern(J, Kp, "Kop")
+            check_pattern(J, Mp, "Mop")
+            nonzeros(J) .= nonzeros(Kp) .+ γ .* nonzeros(Mp)
+            N = getN(p)
+            N === nothing || add_nonlinear_jacobian!(J, N, u, t)
+        else
+            place_operator_jacobian!(J, Kp, Mp, γ, getN(p), u, t, mi)
+        end
         return nothing
     end
     u0 = collect(u0)
