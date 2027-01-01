@@ -143,6 +143,9 @@ The same syntax writes a traction: each Cartesian derivative of a trace is admit
 condition that also contains `facet_normal` of that piece. `facet_normal(Γ)[d]` is mesh
 coordinate `d` of the `(x, y) ∈ Ω` pairing.
 
+A normal-dependent multiplier or divisor of the conormal must be provably nonzero for every
+unit normal, even when it is nonzero on the selected piece.
+
 Boundary facets with no condition get the natural zero-flux condition; see
 [Boundary completeness](@ref).
 
