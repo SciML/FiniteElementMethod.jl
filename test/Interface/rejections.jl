@@ -32,14 +32,18 @@ end
     @test_throws "which is not on Γ_left; write the trace on the operator's piece" lower(
         [heat], [NormalDerivative(left)(u(t, right)) ~ 0, ic]
     )
-    @test_throws "Dirichlet data depends on another field" lower(
-        [heat, Dt(v(t, x, y)) ~ Dx(Dx(v(t, x, y))) + Dy(Dy(v(t, x, y)))],
-        [u(t, left) + v(t, left) ~ 1, ic, v(0, x, y) ~ 0]; dvs = [u(t, x, y), v(t, x, y)]
+end
+
+@testset "general essential conditions preserve boundary validation" begin
+    @test_throws "fixes a non-spatial argument" lower([heat], [u(0, left)^2 ~ 1, ic])
+    @test_throws ArgumentError lower([heat], [u(t + 1, left)^2 ~ 1, ic])
+    @test_throws "impose both an essential and a natural condition" lower(
+        [heat], [u(t, left)^2 ~ 1, NormalDerivative(left)(u(t, left)) ~ 0, ic]
     )
 end
 
-# PDE:    heat equations with a time-dependent coefficient, a state-dependent mass, third order in space, second
-#         order in time, or a nonlinear Dirichlet condition, with zero Dirichlet data
+# PDE:    heat equations with a time-dependent coefficient, a state-dependent mass, third order in space or second
+#         order in time, with zero Dirichlet data
 # Shows:  an operator the Galerkin weak form cannot assemble is named in the error.
 @testset "equations outside the supported classes are rejected naming the term" begin
     varying = Dt(u(t, x, y)) ~ Dx((1 + t) * Dx(u(t, x, y))) + Dy((1 + t) * Dy(u(t, x, y)))
@@ -49,7 +53,6 @@ end
     @test_throws "second order in time; write as a first-order system" lower(
         [Differential(t, 2)(u(t, x, y)) ~ Dx(Dx(u(t, x, y)))], [dirichlet; ic]
     )
-    @test_throws "Dirichlet data must be linear in one field" lower([heat], [u(t, left)^2 ~ 1, u(t, right) ~ 0, u(t, bottom) ~ 0, u(t, top) ~ 0, ic])
 end
 
 # PDE:    the 2D heat equation, or a steady Laplace equation
@@ -60,6 +63,9 @@ end
     @test_throws "dirichlet must be :algebraic or :eliminate, got :condense" FEMDiscretization(Ω, t; dirichlet = :condense)
     timed = [u(t, Γ) ~ sin(t) for Γ in (left, right, bottom, top)]
     @test_throws "dirichlet = :eliminate needs Dirichlet data that are constant in time" lower([heat], [timed; ic]; dirichlet = :eliminate)
+    @test_throws "dirichlet = :eliminate does not support essential conditions that couple fields, are nonlinear, or use the facet normal" lower(
+        [heat], [u(t, left)^2 ~ 1, u(t, right) ~ 1, u(t, bottom) ~ 1, u(t, top) ~ 1, u(0, x, y) ~ 1]; dirichlet = :eliminate
+    )
     @named steady = PDESystem([Dx(Dx(u(x, y))) + Dy(Dy(u(x, y))) ~ 0], [u(Γ) ~ 0 for Γ in (left, right, bottom, top)], [(x, y) ∈ Ω], [x, y], [u(x, y)], [])
     @named transient = PDESystem([heat], [dirichlet; ic], [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [])
     @test_throws "for a time-dependent problem write FEMDiscretization(Ω, t)" discretize(transient, FEMDiscretization(Ω))
@@ -118,6 +124,13 @@ end
 @testset "operators rejects a nonlinear term" begin
     nonlinear = Dt(u(t, x)) ~ Dx(Dx(u(t, x))) - u(t, x)^3
     @test_throws "operators returns linear operators only" FiniteElementMethod.operators(line_system(nonlinear), FEMDiscretization(Ω1, t))
+    @named nonlinear_dirichlet = PDESystem(
+        [heat], [u(t, left)^2 ~ 1, u(t, right) ~ 0, u(t, bottom) ~ 0, u(t, top) ~ 0, ic],
+        [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], []
+    )
+    @test_throws "operators does not support essential conditions that couple fields, are nonlinear, or use the facet normal" FiniteElementMethod.operators(
+        nonlinear_dirichlet, FEMDiscretization(Ω, t)
+    )
 end
 
 # Domain: Meshes.jl meshes that `ferrite_grid` cannot convert, and an input that is not a mesh of a supported package

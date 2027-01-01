@@ -140,11 +140,13 @@ function _split_periodic(bcs, ctx, time)
 end
 
 # A piece of a periodic pair carries no other condition on that field: the pair takes its place.
-function _check_periodic_conflicts(periodic, an, ctx)
+function _check_periodic_conflicts(periodic, an, ctx, general = ())
+    extra = _general_piece_fields(general)
     for (f, Γa, Γb) in periodic, Γ in (Γa, Γb)
         for (kind, pieces) in (
                 "Dirichlet" => [bc.piece for bc in an.essential if bc.field == f],
                 "Neumann or Robin" => [bc.piece for bc in an.natural if bc.eq == f],
+                "essential" => [piece for (g, piece) in extra if g == f],
             )
             any(isequal(Γ), pieces) && throw(
                 ArgumentError(
@@ -272,7 +274,7 @@ function _parameter_values(pdesys, ctx)
     end
 end
 
-function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
+function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend, general = ())
     grid = disc.domain.mesh
     shape = Ferrite.getrefshape(Ferrite.getcelltype(grid))
     names = Symbol[nameof(op) for op in ctx.ops]
@@ -288,7 +290,7 @@ function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
             for (bc, (_, _, g)) in zip(analysis.essential, dirichlet)
     ]
     regions = Dict(names[f] => String(disc.regions[op].name) for (f, op) in enumerate(ctx.ops) if haskey(disc.regions, op))
-    _check_region_pieces(grid, regions, names, analysis, periodic)
+    _check_region_pieces(grid, regions, names, analysis, periodic, general)
     for (f, Γa, Γb) in periodic
         ips[f] isa Ferrite.Lagrange || throw(
             ArgumentError(
@@ -308,10 +310,10 @@ end
 
 # A condition on a field restricted to a region must lie on the region: Ferrite would otherwise drop the facets
 # outside it without a word.
-function _check_region_pieces(grid, regions, names, analysis, periodic)
+function _check_region_pieces(grid, regions, names, analysis, periodic, general = ())
     conditions = [
         [(bc.field, bc.piece) for bc in analysis.essential]; [(bc.eq, bc.piece) for bc in analysis.natural];
-        [(f, Γ) for (f, Γa, Γb) in periodic for Γ in (Γa, Γb)]
+        [(f, Γ) for (f, Γa, Γb) in periodic for Γ in (Γa, Γb)]; collect(_general_piece_fields(general))
     ]
     for (f, Γ) in conditions
         haskey(regions, names[f]) || continue
@@ -376,7 +378,7 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
     return F
 end
 
-function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
+function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet, constraints = nothing)
     kernels = emit_kernels(wf)
     # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
@@ -387,18 +389,23 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
     pieces = Dict(bc.piece => space.pieces[bc.piece.name] for bc in wf.analysis.natural)
     ctx = AssemblyContext(space.dh, space.fields, space.cellvalues, space.facetvalues, pieces)
     n = Ferrite.ndofs(space.dh)
-    M, K, F = copy(space.pattern), copy(space.pattern), zeros(n)
+    pattern = extend_essential_pattern(space.pattern, constraints)
+    M, K, F = copy(pattern), copy(pattern), zeros(n)
     assemble_linear!(M, K, F, ctx, static, pvals; t = t0)
     load = isempty(dynamic) ? F : (out, t) -> (assemble_sources!(out, _fresh_values(ctx), dynamic, pvals, t); out .+= F)
     nonlinear = any(k -> k.kind === :nonlinear, kernels) ?
-        FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern), pvals) : nothing
+        FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern), pvals) : nothing
     coords = _dof_coordinates(space)
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
     ops = FEMOperators(
         M, K, load, [name => field_range(space, name) for name in names];
-        prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
+        prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear,
+        ties = space.ties, constraints
     )
-    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet)
+    raw = (;
+        M, K, load, nonlinear = nonlinear !== nothing, prescribed = prescribed_dofs(space), dirichlet_values = values0,
+        timedep_dirichlet, constraints,
+    )
     return ops, coords, raw
 end
 
@@ -452,16 +459,23 @@ end
 # Boundary facets that carry no condition for a field whose equation has a flux get the natural zero-flux condition
 # silently, which hides a forgotten piece. A piece is covered for a field by a Dirichlet condition on that field, a
 # Neumann or Robin condition in its equation, a periodic pair, or an entry in `disc.natural`.
-function _check_boundary_conditions(disc::FEMDiscretization, an, ctx, periodic)
+function _check_boundary_conditions(disc::FEMDiscretization, an, ctx, periodic, general = ())
     disc.boundary_check === :off && return nothing
     grid = disc.domain.mesh
     boundary = _boundary_facets(grid)
     facetsets = Dict(name => Set(Ferrite.getfacetset(grid, String(name))) for name in _facetset_names(grid))
+    extra = _general_piece_fields(general)
     lines = String[]
     for (f, op) in enumerate(ctx.ops)
         all(c -> isequal(c, 0), an.conormal[f]) && continue
         covered = Set{Ferrite.FacetIndex}()
-        for name in [disc.natural; [bc.piece.name for bc in an.essential if bc.field == f]; [bc.piece.name for bc in an.natural if bc.eq == f]; [Γ.name for (g, Γa, Γb) in periodic if g == f for Γ in (Γa, Γb)]]
+        names_f = [
+            disc.natural; [bc.piece.name for bc in an.essential if bc.field == f];
+            [bc.piece.name for bc in an.natural if bc.eq == f];
+            [Γ.name for (g, Γa, Γb) in periodic if g == f for Γ in (Γa, Γb)];
+            [piece.name for (g, piece) in extra if g == f]
+        ]
+        for name in names_f
             union!(covered, facetsets[name])
         end
         cells = haskey(disc.regions, op) ? Set(Ferrite.getcellset(grid, String(disc.regions[op].name))) : nothing
@@ -489,12 +503,15 @@ function _lower(pdesys, disc::FEMDiscretization)
     PDEBase.interface_errors(sys, v, disc)
     ctx = StrongForm.SlotContext(sys, v)
     periodic, bcs = _split_periodic(sys.bcs, ctx, disc.time)
+    general_eqs, bcs = _split_general_essential(bcs, ctx, v)
     boundarymap = _boundary_map(bcs, v, disc)
     ics, _ = PDEBase.split_ics_bcs(boundarymap, v, disc)
     strong = StrongForm.analyse(sys, v, boundarymap; ibp = _lowered_options(disc.ibp, spans))
     an = _paired(strong, lowered.eqs, ctx, disc)
     isempty(an.periodic) || throw(ArgumentError(_PERIODIC_FORM))
-    _check_periodic_conflicts(periodic, an, ctx)
+    _check_general_essential_conflicts(general_eqs, an, ctx)
+    general = _compile_general_essential(general_eqs, ctx, an.slots)
+    _check_periodic_conflicts(periodic, an, ctx, general)
     test_space = disc.test_space isa SUPG ? _slotted(disc.test_space, ctx, an.slots) : disc.test_space
     disc.test_space isa SUPG && _check_supg(disc.test_space, an, ctx)
     wf = weak_form(an; test_space)
@@ -506,8 +523,8 @@ function _lower(pdesys, disc::FEMDiscretization)
     pvals = _parameter_values(sys, ctx)
     dirichlet = emit_dirichlet(an)
     t0, t1 = steady ? (0.0, 0.0) : v.intervals[v.time]
-    space, names, ips = _space(disc, ctx, an, dirichlet, periodic, pvals, t0, t1)
-    _check_boundary_conditions(disc, an, ctx, periodic)
+    space, names, ips = _space(disc, ctx, an, dirichlet, periodic, pvals, t0, t1, general)
+    _check_boundary_conditions(disc, an, ctx, periodic, general)
     timedep = findfirst(bc -> _depends(bc.g, [an.slots.T]), an.essential)
     disc.dirichlet === :eliminate && timedep !== nothing && throw(
         ArgumentError(
@@ -518,12 +535,28 @@ function _lower(pdesys, disc::FEMDiscretization)
     disc.dirichlet === :eliminate && !isempty(periodic) && throw(
         ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
     )
-    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing)
+    disc.dirichlet === :eliminate && !isempty(general) && throw(
+        ArgumentError(
+            "dirichlet = :eliminate does not support essential conditions that couple fields, are nonlinear, or use the facet normal; " *
+                "use the default dirichlet = :algebraic"
+        )
+    )
+    coords = _dof_coordinates(space)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
+    values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
+    u0[prescribed_dofs(space)] .= values0
+    for (m, s) in space.ties
+        u0[m] = u0[s]
+    end
+    constraints = build_essential_constraints(
+        general, space, coords, u0, pvals, t0, prescribed_dofs(space), space.ties, names, ips
+    )
+    ops, _, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing, constraints)
     dirichlet_values!(view(u0, ops.prescribed), ops.load, t0)
     for (m, s) in ops.ties
         u0[m] = u0[s]
     end
+    project_essential!(u0, constraints, t0, !steady)
     elimination = nothing
     unknown_u0 = u0
     if disc.dirichlet === :eliminate
@@ -578,6 +611,7 @@ function _steady_problem(parts; kwargs...)
         mul!(res, ops.K, u)
         res .-= F
         N === nothing || add_nonlinear!(res, N, u, t0)
+        apply_essential_residual!(res, ops.constraints, u, t0)
         return nothing
     end
     function jac!(J, u, p)
@@ -585,6 +619,7 @@ function _steady_problem(parts; kwargs...)
         check_pattern(J, ops.K, "the Jacobian")
         copyto!(nonzeros(J), nonzeros(ops.K))
         N === nothing || add_nonlinear_jacobian!(J, N, u, t0)
+        apply_essential_jacobian!(J, ops.constraints, u, t0)
         return nothing
     end
     f = SciMLBase.NonlinearFunction{true}(f!; jac = jac!, jac_prototype = copy(ops.K), sys = isempty(syms) ? nothing : SteadyParameters(syms))
@@ -639,6 +674,7 @@ function _index2(ops::FEMOperators, selfnonlinear)
     free = trues(size(ops.K, 1))
     free[ops.prescribed] .= false
     free[first.(ops.ties)] .= false   # the identification rows of a periodic pair are not part of the saddle structure
+    free[essential_slaves(ops.constraints)] .= false
     return any(ops.fields) do (name, r)
         rows = filter(i -> free[i], r)
         !isempty(rows) && !(name in selfnonlinear) && !any(ops.differential_vars[rows]) && iszero(ops.K[rows, r])
@@ -807,6 +843,11 @@ function operators(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; p
     nonlinear && throw(ArgumentError("operators returns linear operators only, but the PDESystem has nonlinear terms"))
     load isa AbstractVector || throw(ArgumentError("operators needs time-independent sources, but a source depends on time"))
     timedep_dirichlet && throw(ArgumentError("operators needs Dirichlet data that are constant in time"))
+    parts.ops.constraints === nothing || throw(
+        ArgumentError(
+            "operators does not support essential conditions that couple fields, are nonlinear, or use the facet normal; use discretize"
+        )
+    )
     periodic_identification || isempty(parts.md.space.ties) ||
         throw(ArgumentError("operators does not support periodic conditions; use discretize, or pass periodic_identification = true"))
     differential_vars = falses(size(M, 1))

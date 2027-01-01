@@ -141,7 +141,7 @@ becomes a [`FacetTerm`](@ref) and a facet kernel on that piece; `_operators` pas
 sets of the pieces to the [`AssemblyContext`](@ref).
 
 A condition that PDEBase does not parse is taken out of the boundary conditions before PDEBase
-parses them. Periodic conditions are the example: after PDEBase's compatibility, variable-mapping
+parses them. Periodic conditions are one example: after PDEBase's compatibility, variable-mapping
 and interface checks, `_split_periodic` removes the pairs, before `_boundary_map` and
 `StrongForm.analyse`. They touch every layer:
 
@@ -158,6 +158,11 @@ and interface checks, `_split_periodic` removes the pairs, before `_boundary_map
 | Count the pieces as covered; skip the tie rows in the index-2 test | `_check_boundary_conditions`, `_index2`, `src/frontend.jl` |
 | Read the mirrors from their masters in the solution | `_full`, `src/solution.jl` |
 | Return the projection `P` from `operators(...; periodic_identification = true)` | `periodic_projection`, [`operators`](@ref) |
+
+Coupled, nonlinear and normal-dependent essential conditions take the same route:
+`_split_general_essential` in `src/essential.jl` removes them, that file compiles `B`
+and imposes `B = 0` on a slave dof at each free node of the piece, and the residual and
+Jacobian closures of [`numeric_dae_problem`](@ref) write those rows.
 
 A new condition also needs its entry in `PDEBase.supported_conditions` (in
 `src/discretization.jl`), whose rendering the [Discretization](@ref) page shows and

@@ -37,6 +37,7 @@ include("space.jl")
 include("solution.jl")
 include("weakform.jl")
 include("kernels.jl")
+include("essential.jl")
 include("assembly.jl")
 include("operators.jl")
 export FieldInfo, FEMMetadata, piece_nodes, normal_flux, write_vtk, facet_dofs, dof_coordinates, cell_dofs

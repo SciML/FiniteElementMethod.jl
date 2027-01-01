@@ -27,7 +27,7 @@ Restrictions of this release:
 
   - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
   - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
-  - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
+  - Dirichlet data may depend on space, time, parameters and the other fields, and may be nonlinear in the field. A condition that couples fields, is nonlinear, or uses the facet normal (`PDEBase.normal(Γ)`, as in `u·n = 0`) is imposed as an algebraic constraint at the nodes of the piece and needs `dirichlet = :algebraic`. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
   - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`. For `operators`, their identification is the matrix `P`. Pass `periodic_identification = true` to obtain `P`. The default call accepts periodic cases in which every dof of each pair is prescribed. Interface conditions between regions have no syntax; every field lives on the whole mesh.
   - Boundary pieces must be disjoint and lie on the boundary. Boundary facets with no condition for a field get the natural zero-flux condition, with a warning when that field's equation has a flux; `natural` declares them and `boundary_check` makes the warning an error or turns it off.
   - Where two Dirichlet pieces of one field meet, the condition listed last in the `PDESystem` wins.
@@ -107,13 +107,37 @@ u(t, Γ_in) ~ (1 + x + 2y) * (1 + t)
 
 Each Dirichlet node becomes an algebraic row `u_d = g_d(t)` of the `DAEProblem`, so the
 condition is imposed exactly at the nodes, not weakly. Time-dependent data is evaluated at
-the current time of every residual evaluation. The data may not depend on another field: `u(t, Γ) + v(t, Γ) ~ 1` is an
-error.
+the current time of every residual evaluation.
+
+A condition that couples fields, is nonlinear in the field, or uses the facet normal is also
+an essential condition. PDEBase's analysis rejects those forms, so this package takes them
+out before that analysis and imposes the residual `B = 0` as an algebraic row at each node of
+the piece that still has a free involved dof:
+
+```julia
+u(t, Γ) + v(t, Γ) ~ 1
+u(t, Γ)^2 ~ 1
+n = PDEBase.normal(Γ)
+n[1] * u(t, Γ) + n[2] * v(t, Γ) ~ 0
+```
+
+`PDEBase.normal(Γ)` is the outward unit normal of the piece. These conditions need the default
+`dirichlet = :algebraic`. At a node whose involved dofs are already prescribed by another
+piece's Dirichlet data, the prescribed values stay. A coupled condition may use Dirichlet
+data for some of its fields on the same piece. It needs at least one field without Dirichlet
+data there. Two general essential conditions on one piece cannot share a field, and an
+involved field cannot have an explicit Neumann or Robin condition on that piece.
+At a shared node, identical general residuals use one row. Distinct general residuals need
+separate free dofs. In a transient system, every general essential residual must have a nonzero
+derivative with respect to the selected dof at the projected initial value, including when time
+enters through another field's trace. For example, `u(t, Γ)^2 ~ t^2` is rejected when initialized
+with `t = 0` and `u = 0`.
+`test/Interface/essential.jl` runs the three forms above.
 
 With default solver settings these rows hold to about the solver tolerance; see "Exact
 Dirichlet rows" in [Getting started](@ref) for the setting that holds them to round-off.
 
-**Corners.** Where two pieces with Dirichlet conditions on the same field meet, the shared
+**Corners.** Where two pieces with standard Dirichlet conditions on the same field meet, the shared
 nodes take the condition listed last in the `PDESystem`'s boundary conditions, as in Ferrite's
 `ConstraintHandler`. Listing a Dirichlet condition on the same piece and field twice is an
 error.
@@ -237,7 +261,8 @@ interface are not evidenced (see [Supported equation classes](@ref)).
 ## Boundary completeness
 
 A boundary facet is covered for a field when it lies in a piece with a Dirichlet condition on
-that field, or a Neumann or Robin condition in that field's equation. Where part of the boundary
+that field, a coupled, nonlinear or normal-dependent essential condition that involves that
+field, or a Neumann or Robin condition in that field's equation. Where part of the boundary
 is not covered for a field whose equation has a flux, the discretization treats it as the natural
 zero-flux condition. That is often intended (an insulated wall, a symmetry plane, the outflow
 `ν ∂ₙu = 0` of a channel flow), so it is not an error by default, but it is also what a forgotten

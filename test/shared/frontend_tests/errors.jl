@@ -181,8 +181,15 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         eqs = [heat, Dt(v(t, x, y)) ~ Dx(Dx(v(t, x, y))) + Dy(Dy(v(t, x, y)))]
         Γl = first(sides(Ω))
         bcs = [u(t, Γl) + v(t, Γl) ~ 1, ic, v(0, x, y) ~ 0]
-        msg = errmsg(() -> lower(eqs, bcs, Ω; dvs = [u(t, x, y), v(t, x, y)]))
-        @test occursin("Dirichlet data depends on another field", msg)
+        prob = lower(eqs, bcs, Ω; dvs = [u(t, x, y), v(t, x, y)], boundary_check = :off)
+        md = prob.problem_type
+        X = dof_coordinates(md)
+        left_u, left_v = facet_dofs(md, Γl, :u), facet_dofs(md, Γl, :v)
+        @test !isempty(left_u)
+        for d in left_u
+            e = only(filter(k -> X[:, k] == X[:, d], left_v))
+            @test prob.u0[d] + prob.u0[e] ≈ 1
+        end
     end
 
     @testset "no MeshDomain" begin
