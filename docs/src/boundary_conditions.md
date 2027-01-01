@@ -91,6 +91,10 @@ with a time derivative needs one. A field without a time derivative, such as `v`
 must be paired with it through `FEMDiscretization(…; pairing = Dict(eq => v))` when the pairing
 cannot be inferred.
 
+Each repeated initial condition for a field is compared with the first at every node, using
+absolute and relative tolerances of `1e-8`. A disagreement is an error. When all conditions
+agree, the last condition supplies the initial nodal values.
+
 ## Dirichlet conditions
 
 `u(t, Γ) ~ g` with `g` constant or a function of the coordinates, time and parameters:
@@ -120,7 +124,7 @@ error.
 normal of `Γ`. The data `h` may depend on the coordinates, time and parameters. The condition
 enters the weak form as a facet integral, so it holds weakly, not node by node.
 
-When the equation's flux has a coefficient, write it: for `Dt(u) ~ Dx(k * Dx(u)) + …` the
+When the equation's flux has a coefficient, write it: for `Dt(u) ~ grad ⋅ (k * grad(u)) + …` (`Dx(k * Dx(u)) + …` in `Differential`s) the
 natural condition is on `k * Dn(u(t, Γ))`. A condition written against the wrong coefficient is
 rescaled when it is proportional to the conormal derivative; a condition that is not, such as
 `Dx(u(t, Γ)) ~ h` on a piece that is not perpendicular to the `x` axis, is an error asking for
@@ -264,8 +268,10 @@ is an error that names the problem; nothing falls back to `mtkcompile`.
 
 | Input | Result in this release |
 |:--- |:--- |
-| A time-dependent coefficient in the mass or stiffness operator, such as `Dx((1 + t) * Dx(u))` | error |
+| A time-dependent coefficient in the mass or stiffness operator, such as `grad ⋅ ((1 + t) * grad(u))` | error |
 | A time-dependent Robin coefficient, such as `Dn(u(t, Γ)) + (1 + t) * u(t, Γ) ~ 0` | error |
+| In an equation with `Grad`, `Divergence`, `Curl` or `Laplacian`, an array without declared axes (`@parameters q::Vector{Float64}`) used as a whole, such as `grad ⋅ (u * q)` | error; declare the axes, as in `q[1:2]`. An element `q[1]` is a scalar to the operators |
+| A symbolic index into a computed vector, such as `grad(u)[i]` | error; use an integer or a range |
 | `FEMDiscretization(…; codegen = :mtk)` | error |
 | A mesh with mixed cell types | error |
 | A periodic condition `u(t, Γa) ~ u(t, Γb)` between pieces that are not translates of each other | error naming both pieces |

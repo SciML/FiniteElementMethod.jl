@@ -13,8 +13,7 @@ const NS_ASSETS = joinpath(@__DIR__, "..", "docs", "src", "assets")
 
 function render_ns_showcase(directory = NS_ASSETS)
     mkpath(directory)
-    mod = Module(:ReadmeNavierStokes)
-    Core.eval(mod, :(include(path) = Base.include($mod, path)))
+    mod = readme_module(:ReadmeNavierStokes)
     cd(directory) do
         for block in (2, 3)   # the plotting block uses the simulation block's `sol`, `u`, `v`, `t`, `x`, `y` and `tend`
             Base.include_string(mod, readme_code(; block), "README.md, block $block")

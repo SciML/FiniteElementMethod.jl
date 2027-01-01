@@ -143,7 +143,7 @@ _time_last(md::FEMMetadata, f::FieldInfo) =
 
 function _wrap_parts(sol, md::FEMMetadata, states)
     nt = length(states)
-    T = eltype(first(states))
+    T = eltype(eltype(states))
     umap = Dict{Any, Matrix{T}}()
     for f in md.fields
         out = Matrix{T}(undef, nt, Ferrite.getnnodes(_grid(md)))
@@ -620,11 +620,14 @@ function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
         g === nothing || throw(ArgumentError("traces of derivatives of $(f.dv) are not supported; use normal_flux(sol, dv, Γ)"))
         nodes = piece_nodes(md, only(xs))
         rows = [Ferrite.evaluate_at_grid_nodes(_dh(md), U, f.name)[nodes] for U in states]
+        isempty(rows) && return _time_last(md, f) ?
+            Matrix{eltype(eltype(states))}(undef, length(nodes), 0) :
+            Matrix{eltype(eltype(states))}(undef, 0, length(nodes))
         return isempty(tshape) ? only(rows) : _stack(A, f, rows)
     end
     pts, pshape = _points(md, xs)
     ph = _located(A, pts, outside)
-    out = Matrix{eltype(first(states))}(undef, length(states), length(pts))
+    out = Matrix{eltype(eltype(states))}(undef, length(states), length(pts))
     for (k, U) in enumerate(states)
         out[k, :] .= g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
             _point_gradient(ph, md, f, g[2], U)
@@ -773,7 +776,10 @@ function _evaluate_observed(A::FEMSolution, ts, states, tshape, xs, (fn, terms, 
         kind === :coord && return permutedims(coords[findfirst(x -> isequal(term, Symbolics.unwrap(x)), md.x̄)][inside])
         f = _leaf_field(md, term)
         v = _evaluate(A, states, (nt,), xs, f, _gradkey(md, term), outside)
-        return (_time_last(md, f) ? permutedims(reshape(v, :, nt)) : reshape(v, nt, :))[:, inside]
+        return (
+            _time_last(md, f) ? permutedims(reshape(v, length(lost), nt)) :
+                reshape(v, nt, length(lost))
+        )[:, inside]
     end
     vals = _broadcast_observed(fn, (nt, length(inside)), map(value, terms, kinds))
     out = fill(eltype(vals) <: Number ? float(eltype(vals))(NaN) : NaN, nt, length(lost))
