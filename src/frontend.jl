@@ -417,27 +417,78 @@ function _kernel!(op::BalanceOp, k, ::Val{E}, vals, xs, ranges::NTuple{NF}, p, t
     return nothing
 end
 
+function _balance_coefficients(balance, slots)
+    state = [slots.U; slots.G]
+    coeffs = [checked_derivative(Num(balance), s) for s in state]
+    reconstructed = sum(coeffs .* state)
+    isequal(_unwrap_arg(Symbolics.expand(balance - reconstructed)), 0) || return nothing
+    return coeffs
+end
+
+function _total_derivative(coeffs, slots)
+    n, dim = length(slots.U), length(slots.X)
+    for b in 1:n
+        divergence = sum(Symbolics.derivative(coeffs[n + (b - 1) * dim + d], slots.X[d]) for d in 1:dim)
+        isequal(_unwrap_arg(Symbolics.simplify(Symbolics.expand(coeffs[b] - divergence))), 0) || return false
+    end
+    return true
+end
+
+function _flux_coefficients(coeffs, slots)
+    n, dim = length(slots.U), length(slots.X)
+    flux = [Num(0) for _ in 1:(n * (1 + dim))]
+    for b in 1:n
+        flux[b] = sum(coeffs[n + (b - 1) * dim + d] * slots.N[d] for d in 1:dim)
+    end
+    return flux
+end
+
+function _assemble_balance(groups, ctx, pvals, ties)
+    n, ne = Ferrite.ndofs(ctx.dh), _max_ndofs(ctx.dh)
+    op = BalanceOp(zeros(n), zeros(n), zeros(ne), zeros(ne))
+    _assemble!(op, ctx, (), Tuple(groups), pvals, 0.0)
+    for (m, s) in ties
+        op.signed[s] += op.signed[m]
+        op.magnitude[s] += op.magnitude[m]
+    end
+    return op
+end
+
 # Whether the rows of equation `f` sum to zero for every free dof, with tied dofs summed into their master.
 function _redundant_rows(f, terms, test_rules, slots, ctx, free, ties, pvals)
-    volume, groups = [], []
+    facet_groups, flux_groups = [], []
+    pieces = Dict{Any, Any}(ctx.facetsets)
+    boundary = _boundary_facets(ctx.dh.grid)
+    pieces[:steady_boundary] = boundary
+    rctx = AssemblyContext(ctx.dh, ctx.fields, ctx.cellvalues, ctx.facetvalues, pieces)
     for (term, ex) in terms
         term.eq == f || continue
         balance = Symbolics.expand(substitute(ex, test_rules))
         isequal(_unwrap_arg(balance), 0) && continue
         term.kind === :nonlinear && return false
-        coeffs = compile_tuple([checked_derivative(Num(balance), s) for s in [slots.U; slots.G]], (slots.X, slots.T, slots.N, slots.P))
-        k = (; eq = f, coeffs)
-        term isa FacetTerm ? push!(groups, (ctx.facetsets[term.piece], (k,), term.piece)) : push!(volume, k)
+        coeffs = _balance_coefficients(balance, slots)
+        coeffs === nothing && return false
+        if term isa FacetTerm
+            compiled = compile_tuple(coeffs, (slots.X, slots.T, slots.N, slots.P))
+            k = (; eq = f, coeffs = compiled)
+            push!(facet_groups, (rctx.facetsets[term.piece], (k,), term.piece))
+        else
+            _total_derivative(coeffs, slots) || return false
+            compiled = compile_tuple(_flux_coefficients(coeffs, slots), (slots.X, slots.T, slots.N, slots.P))
+            k = (; eq = f, coeffs = compiled)
+            push!(flux_groups, (boundary, (k,), :steady_boundary))
+        end
     end
-    isempty(volume) && isempty(groups) && return true
-    n, ne = Ferrite.ndofs(ctx.dh), _max_ndofs(ctx.dh)
-    op = BalanceOp(zeros(n), zeros(n), zeros(ne), zeros(ne))
-    _assemble!(op, ctx, Tuple(volume), Tuple(groups), pvals, 0.0)
-    for (m, s) in ties
-        op.signed[s] += op.signed[m]
-        op.magnitude[s] += op.magnitude[m]
+    n = Ferrite.ndofs(ctx.dh)
+    free_mask = falses(n)
+    free_mask[free] .= true
+    if !isempty(facet_groups)
+        op = _assemble_balance(facet_groups, rctx, pvals, ties)
+        any(d -> free_mask[d] && !iszero(op.signed[d]), 1:n) && return false
     end
-    return all(d -> abs(op.signed[d]) <= 1.0e-10 * op.magnitude[d], free)
+    isempty(flux_groups) && return true
+    op = _assemble_balance(flux_groups, rctx, pvals, ties)
+    return all(d -> !free_mask[d] || abs(op.signed[d]) <= 128 * eps(Float64) * op.magnitude[d], 1:n)
 end
 
 function _steady_pins!(prescribed, wf, fields, ctx, ties, coords, pvals, pins)
