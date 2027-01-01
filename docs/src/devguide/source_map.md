@@ -29,11 +29,11 @@ responsibility and its main functions and types; the docstrings are on the [API]
 
 The module. It calls `RuntimeGeneratedFunctions.init(@__MODULE__)`, so that the generated
 kernels belong to this module, and includes the files below. It exports the user API
-(`FEMDiscretization`, `Galerkin`, `SUPG`, `add_boundary_pieces!`, `ferrite_grid`, the solution
-helpers such as `normal_flux` and `write_vtk`) and re-exports the PDEBase and Ferrite names a
-model needs (`MeshDomain`, `Region`, `boundarypiece`, `boundarypieces`, `NormalDerivative`,
-`Weighted`, `Lagrange` and the reference shapes), so a model script needs no
-`using PDEBase, Ferrite`.
+(`FEMDiscretization`, `Galerkin`, `SUPG`, `add_boundary_pieces!`, `ferrite_grid`,
+`facet_normal`, the solution helpers such as `normal_flux` and `write_vtk`) and re-exports
+the PDEBase and Ferrite names a model needs (`MeshDomain`, `Region`, `boundarypiece`,
+`boundarypieces`, `NormalDerivative`, `Weighted`, `Lagrange` and the reference shapes), so a
+model script needs no `using PDEBase, Ferrite`.
 
 ## `src/numeric_dae.jl`
 
