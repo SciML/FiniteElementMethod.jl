@@ -122,7 +122,7 @@ end
 
 The front end knows the two test spaces by name, so a third one also needs: the check
 `test_space isa Union{Galerkin, SUPG}` in the [`FEMDiscretization`](@ref) constructor; the
-SUPG-specific steps of `_lower` (`_slotted`, `_check_supg`, and the rejection of nonlinear
+SUPG-specific steps of `_lower` (`_lower_supg` and the rejection of nonlinear
 terms); and `hessians = disc.test_space isa SUPG` in `_space`, which builds the `CellValues`
 with shape-function Hessians.
 
