@@ -263,7 +263,8 @@ faster than the unknown count: 4.3 times for 3.8 times the unknowns, then 4.2 ti
 - **Direct solver and memory.** The solve is a sparse direct factorization. Its memory grows
   faster than the unknown count, 9.5 GiB peak at 490 thousand unknowns, and no iterative
   saddle-point solver is provided.
-- **CPU only.** There is no GPU path.
+- **CPU solve.** Device assembly of the linear operators is available through
+  `FEMDiscretization(...; backend)`; this example solves on the host.
 - **The driver is manufactured.** The accuracy statements are about the discretization of a
   prescribed field; they say nothing about the stability of free Navier–Stokes flow.
 

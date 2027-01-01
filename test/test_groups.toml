@@ -48,3 +48,8 @@ versions = ["lts", "1"]
 
 [NavierStokes]
 versions = ["lts", "1", "pre"]
+
+# Opt-in: KernelAbstractions device assembly. Own environment with KA, JLArrays and GenericSparseArrays.
+[GPU]
+in_all = false
+versions = ["lts", "1"]

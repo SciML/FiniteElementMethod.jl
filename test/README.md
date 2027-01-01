@@ -13,6 +13,8 @@ the group list and for the CI matrix: `.github/workflows/Tests.yml` fans out one
 
 `Interface` is the exemplary end-to-end group: narrated user-facing cases through the public interface only (see `test/Interface/README.md`).
 
+`GPU` is opt-in (`in_all = false`): KernelAbstractions device assembly on `KernelAbstractions.CPU()` and JLArrays, in `test/GPU/` with its own `Project.toml`. See `test/GPU/README.md`.
+
 An unset `GROUP` runs `Core` plus every declared group except `QA`; `GROUP=Everything` also
 runs `QA`.
 
