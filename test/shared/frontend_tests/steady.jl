@@ -242,7 +242,10 @@ end
             @test coupled(c * Dx((1 + x) * V), held) isa SciMLBase.NonlinearProblem
         end
         c = 2.0^-44
-        @test coupled(c * Dx(V), [u(Γl) ~ u(Γr), v(Γl) ~ v(Γr)]) isa SciMLBase.NonlinearProblem
+        periodic_bcs = [u(Γl) ~ u(Γr), v(Γl) ~ v(Γr)]
+        @test coupled(c * Dx(V), periodic_bcs) isa SciMLBase.NonlinearProblem
+        @test coupled(Dx(V), periodic_bcs) isa SciMLBase.NonlinearProblem
+        @test_throws rejection coupled(Dx(V) + 2.0^-31 * V, periodic_bcs)
         traced = [NormalDerivative(Γl)(u(Γl)) ~ c * v(Γl), insulated[2], v(Γr) ~ 0]
         @test coupled(0, [traced; v(Γl) ~ 0]) isa SciMLBase.NonlinearProblem
         @test_throws rejection coupled(0, [traced; NormalDerivative(Γl)(v(Γl)) ~ 0])
