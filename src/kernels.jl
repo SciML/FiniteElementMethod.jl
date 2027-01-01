@@ -30,8 +30,9 @@ function is_nanmath_pow(f)
     return f isa Function && nameof(f) === :pow && nameof(parentmodule(f)) === :NaNMath
 end
 
-# The numeric temporaries `var"##cse#k" = 2` that are assigned once, substituted into their uses and dropped, and
-# `NaNMath.pow(x, 2)` with an integer literal exponent back as `x^2`, which lowers to `literal_pow`.
+# The numeric temporaries `var"##cse#k" = 2` that are assigned once, substituted into their uses, and
+# `NaNMath.pow(x, 2)` with an integer literal exponent back as `x^2`, which lowers to `literal_pow`. The assignments
+# stay: one can be the operand of a `local` or the value of its block.
 function inline_literals(code)
     literals = Dict{Symbol, Union{Number, Missing}}()
     collect_literals!(literals, code)
@@ -48,8 +49,8 @@ function collect_literals!(literals, ex::Expr)
 end
 substitute_literals(x, literals) = x isa Symbol ? get(literals, x, x) : x
 function substitute_literals(ex::Expr, literals)
-    isliteral(arg) = arg isa Expr && arg.head === :(=) && haskey(literals, arg.args[1])
-    args = Any[substitute_literals(arg, literals) for arg in ex.args if !isliteral(arg)]
+    args = Any[substitute_literals(arg, literals) for arg in ex.args]
+    ex.head === :(=) && ex.args[1] isa Symbol && (args[1] = ex.args[1])
     if ex.head === :call && length(args) == 3 && is_nanmath_pow(args[1]) && args[3] isa Integer
         return Expr(:call, :^, args[2], args[3])
     end

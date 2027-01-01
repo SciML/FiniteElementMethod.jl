@@ -28,7 +28,7 @@ Restrictions of this release:
   - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
   - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
   - Every unknown is a field on the mesh. An unknown depending only on time, such as `v(t)`, is unsupported.
-  - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
+  - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. When the flux mixes derivative directions, write the conormal with `facet_normal(Γ)`. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
   - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`. For `operators`, their identification is the matrix `P`. Pass `periodic_identification = true` to obtain `P`. The default call accepts periodic cases in which every dof of each pair is prescribed. Interface conditions between regions have no syntax; every field lives on the whole mesh.
   - Boundary pieces must be disjoint and lie on the boundary. Boundary facets with no condition for a field get the natural zero-flux condition, with a warning when that field's equation has a flux; `natural` declares them and `boundary_check` makes the warning an error or turns it off.
   - Where two Dirichlet pieces of one field meet, the condition listed last in the `PDESystem` wins.
@@ -92,6 +92,10 @@ with a time derivative needs one. A field without a time derivative, such as `v`
 must be paired with it through `FEMDiscretization(…; pairing = Dict(eq => v))` when the pairing
 cannot be inferred.
 
+Each repeated initial condition for a field is compared with the first at every node, using
+absolute and relative tolerances of `1e-8`. A disagreement is an error. When all conditions
+agree, the last condition supplies the initial nodal values.
+
 ## Dirichlet conditions
 
 `u(t, Γ) ~ g` with `g` constant or a function of the coordinates, time and parameters:
@@ -126,6 +130,22 @@ natural condition is on `k * Dn(u(t, Γ))`. A condition written against the wron
 rescaled when it is proportional to the conormal derivative; a condition that is not, such as
 `Dx(u(t, Γ)) ~ h` on a piece that is not perpendicular to the `x` axis, is an error asking for
 the normal derivative.
+
+When the flux mixes derivative directions, `Dn(u(t, Γ))` is not the natural condition. Write
+the contraction of the flux with the outward normal, using [`facet_normal`](@ref):
+
+```julia
+n = facet_normal(Γ)
+# K = [2 1; 1 2], so the conormal is n · (K ∇u)
+n[1] * (2 * Dx(u(t, Γ)) + Dy(u(t, Γ))) + n[2] * (Dx(u(t, Γ)) + 2 * Dy(u(t, Γ))) ~ h
+```
+
+The same syntax writes a traction: each Cartesian derivative of a trace is admitted in a
+condition that also contains `facet_normal` of that piece. `facet_normal(Γ)[d]` is mesh
+coordinate `d` of the `(x, y) ∈ Ω` pairing.
+
+A normal-dependent multiplier or divisor of the conormal must be provably nonzero for every
+unit normal, even when it is nonzero on the selected piece.
 
 Boundary facets with no condition get the natural zero-flux condition; see
 [Boundary completeness](@ref).
