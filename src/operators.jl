@@ -25,9 +25,11 @@ function NonlinearOperator(ctx::AssemblyContext, kernels; ch = nothing, pattern 
     return NonlinearOperator(ctx, volume, groups, r, copy(pattern), zeros(ne, ne), zeros(ne), zeros(ne))
 end
 
-function _nonlinear!(r, aJ, op::NonlinearOperator, u, p, t)
+function _nonlinear!(r, aJ, op::NonlinearOperator, u, p, t; J = nothing)
     fill!(r, 0)
-    _assemble!(NonlinearOp(aJ, r, op.Je, op.re, u, op.u_elem), op.ctx, op.volume, op.groups, p, t)
+    # `J` is the matrix this call assembles. It is not `op.J` when `jacobian!` is given another matrix.
+    mats = aJ === nothing ? () : (J,)
+    _assemble!(NonlinearOp(aJ, r, op.Je, op.re, u, op.u_elem), op.ctx, op.volume, op.groups, p, t; mats)
     return r
 end
 
@@ -44,7 +46,7 @@ residual!(r, op::NonlinearOperator, u, p, t) = _nonlinear!(r, nothing, op, u, p,
 Overwrite `J` (with the sparsity of `op.J`) with `∂r/∂u` at `u`; the residual goes to `op.r`.
 """
 function jacobian!(J, op::NonlinearOperator, u, p, t)
-    _nonlinear!(op.r, Ferrite.start_assemble(J), op, u, p, t)
+    _nonlinear!(op.r, Ferrite.start_assemble(J), op, u, p, t; J)
     return J
 end
 
@@ -54,7 +56,7 @@ end
 Overwrite `r` and `J` in one pass over the cells.
 """
 function residual_jacobian!(r, J, op::NonlinearOperator, u, p, t)
-    _nonlinear!(r, Ferrite.start_assemble(J), op, u, p, t)
+    _nonlinear!(r, Ferrite.start_assemble(J), op, u, p, t; J)
     return r, J
 end
 
@@ -67,7 +69,8 @@ const _values_copy = isdefined(Ferrite, :task_local_copy) ? Ferrite.task_local_c
 # concurrent solves of one problem's remakes share no mutable state.
 function _fresh_values(ctx::AssemblyContext{NF, DH, CV, FV}) where {NF, DH, CV, FV}
     return AssemblyContext{NF, DH, CV, FV}(
-        ctx.dh, ctx.fields, map(_values_copy, ctx.cellvalues), map(_values_copy, ctx.facetvalues), ctx.facetsets, ctx.facetcells
+        ctx.dh, ctx.fields, map(_values_copy, ctx.cellvalues), map(_values_copy, ctx.facetvalues),
+        ctx.facetsets, ctx.facetcells, ctx.threads, ctx.colors
     )
 end
 

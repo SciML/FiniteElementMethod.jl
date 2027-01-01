@@ -124,11 +124,13 @@ compiles the Dirichlet data and [`emit_strong`](@ref) the strong residual.
 
 The generic assembly driver. [`AssemblyContext`](@ref) holds the `DofHandler`, the field names,
 the per-field values and the facet sets of the boundary pieces. [`assemble_linear!`](@ref) and
-`assemble_nonlinear!` make one pass over the cells of each `SubDofHandler` (`_assemble!`,
+[`assemble_nonlinear!`](@ref) make one pass over the cells of each `SubDofHandler` (`_assemble!`,
 `_assemble_cells!`): the `CellValues` are reinitialised at most once per cell (not at all when
 there are no volume kernels), and every volume kernel and every facet kernel whose piece
 contains one of the cell's facets adds into one element scratch, which is assembled
-once. [`_split`](@ref) validates the kernels and groups them by piece; `_fuse` groups the linear
+once. With `threads = true` the same cell routine runs by Ferrite grid color
+(`_assemble_threaded!`): cells that share a node are different colors, each color is split
+across Julia threads, and subdomains still run one after another. [`_split`](@ref) validates the kernels and groups them by piece; `_fuse` groups the linear
 kernels of one equation into a [`LinearBlock`](@ref). The element routines are
 `_linear_element!` and `_nonlinear_element!`.
 

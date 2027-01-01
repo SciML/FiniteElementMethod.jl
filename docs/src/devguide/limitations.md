@@ -23,6 +23,10 @@ from design choices a contributor is likely to meet, and the questions the code 
     without that step, and pull request
     [#98](https://github.com/SciML/FiniteElementMethod.jl/pull/98) proposes a `gmsh_domain`
     function in the FerriteGmsh extension.
+  - **Assembly is shared-memory only.** [`FEMDiscretization`](@ref) can assemble on Julia
+    threads (`threads = true`, the default when more than one thread is running). The mesh is
+    not partitioned, nothing is exchanged between processes, and the solvers consume the whole
+    operators as one process's arrays.
 
 ## Open design questions
 

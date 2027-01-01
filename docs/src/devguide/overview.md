@@ -56,6 +56,8 @@ which runs these stages in order:
     [`NonlinearOperator`](@ref) inside a [`FEMNonlinear`](@ref), and builds
     [`FEMOperators`](@ref), which folds the periodic ties into their masters (`apply_ties!`) and
     replaces each Dirichlet row by the algebraic equation ``u_d = g_d(t)``.
+    `FEMDiscretization(...; threads = true)` (the default when Julia was started with more than
+    one thread) runs that assembly by grid color across Julia threads.
  5. Initial state and metadata. `_initial_values` evaluates the initial conditions at the dof
     coordinates; with `dirichlet = :eliminate`, [`eliminate_dirichlet`](@ref) restricts the
     operators to the free dofs. `_lower` returns the operators, `u0`, the time span, the

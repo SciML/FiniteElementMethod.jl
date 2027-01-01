@@ -69,6 +69,7 @@ FiniteElementMethod.assemble_linear
 FiniteElementMethod.assemble_nonlinear
 FiniteElementMethod._split
 FiniteElementMethod.assemble_linear!
+FiniteElementMethod.assemble_nonlinear!
 FiniteElementMethod.SUPG
 FiniteElementMethod.emit_strong
 FiniteElementMethod.compile_coeffs
