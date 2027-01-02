@@ -39,7 +39,9 @@ piece `Γ`, a facet set of the mesh obtained from `boundarypiece(Ω, :name)`.
   - **`Dn_Γ(u(t, Γ))` is the trace of the normal derivative**, where `Dn_Γ = NormalDerivative(Γ)`:
     differentiate along the outward unit normal of `Γ`, then evaluate on `Γ`. This is the
     reading of MethodOfLines' `Dx(u(t, 0, y))`. Write a conormal coefficient explicitly, as in
-    `k * Dn_Γ(u(t, Γ)) ~ h` for the flux `k ∇u`.
+    `k * Dn_Γ(u(t, Γ)) ~ h` for the flux `k ∇u`. When the flux mixes derivative directions,
+    write `n · (K ∇u)` with `n = facet_normal(Γ)` instead; see
+    [Neumann conditions](@ref).
   - **The operator's piece must match the trace's piece.** `NormalDerivative(Γa)(u(t, Γb))`
     with `Γa ≠ Γb` is an error when the system is discretized.
   - **The MethodOfLines endpoint form is not accepted on a mesh.** A mesh domain has no
