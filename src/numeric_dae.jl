@@ -422,36 +422,52 @@ end
 
 The completed array-residual `System`: one array unknown per field, the operators as opaque
 non-tunable parameters `Mop`, `Kop`, `Fop` (and `Nop` for `ops.nonlinear`), and one block
-equation per field, `F_i(p, t) ~ Σ_j M_ij D(u_j) + K_ij u_j (+ N_i(u, t))`. `parameters` are `symbol => value` pairs
-added as parameters with those values, which the operators were assembled with. `unknowns` defaults to `name(iv)[1:n]` per field.
+equation per field, `F_i(p, t) ~ Σ_j M_ij D(u_j) + K_ij u_j (+ N_i(u, t))`. With `iv === nothing`
+the system is time-independent, `Mop` and the mass term are omitted and the block equations are
+`F_i ~ Σ_j K_ij u_j (+ N_i(u))`. `parameters` are `symbol => value` pairs
+added as parameters with those values, which the operators were assembled with. `unknowns` defaults to `name(iv)[1:n]` per field,
+or `name[1:n]` without `iv`.
 Returns `(sys, unknowns, parameter_map)`.
 """
 function fem_system(ops::FEMOperators, iv; unknowns = nothing, metadata = nothing, name = :fem, parameters = ())
-    D = Differential(iv)
-    us = unknowns === nothing ?
-        [only(@variables $field(iv)[1:length(r)]) for (field, r) in ops.fields] : collect(unknowns)
+    us = if unknowns === nothing
+        iv === nothing ?
+            [only(@variables $field[1:length(r)]) for (field, r) in ops.fields] :
+            [only(@variables $field(iv)[1:length(r)]) for (field, r) in ops.fields]
+    else
+        collect(unknowns)
+    end
     # MTKParameters needs a concrete (DataType) symtype for a non-numeric parameter, not the UnionAll `FEMOp`.
     OpT = FEMOp{eltype(ops.K)}
     @parameters Mop::OpT [tunable = false] Kop::OpT [tunable = false] Fop::FEMLoad [tunable = false]
     ranges = last.(ops.fields)
-    linear(ri) = sum(fem_apply(Mop, ri, rj, D(uj)) + fem_apply(Kop, ri, rj, uj) for (rj, uj) in zip(ranges, us))
-    ps = Any[Mop, Kop, Fop]
+    D = iv === nothing ? nothing : Differential(iv)
+    function linear(ri)
+        iv === nothing && return sum(fem_apply(Kop, ri, rj, uj) for (rj, uj) in zip(ranges, us))
+        return sum(fem_apply(Mop, ri, rj, D(uj)) + fem_apply(Kop, ri, rj, uj) for (rj, uj) in zip(ranges, us))
+    end
+    ps = iv === nothing ? Any[Kop, Fop] : Any[Mop, Kop, Fop]
     append!(ps, first.(parameters))
     if ops.nonlinear === nothing
-        eqs = [fem_load(Fop, ri, iv) ~ linear(ri) for ri in ranges]
+        eqs = iv === nothing ?
+            [fem_load(Fop, ri, 0.0) ~ linear(ri) for ri in ranges] :
+            [fem_load(Fop, ri, iv) ~ linear(ri) for ri in ranges]
     else
         NonlinearT = typeof(ops.nonlinear)
         @parameters Nop::NonlinearT [tunable = false]
         push!(ps, Nop)
         state = foldl(fem_cat, us)
-        eqs = [fem_load(Fop, ri, iv) ~ linear(ri) + fem_nonlinear(Nop, ri, iv, state) for ri in ranges]
+        eqs = iv === nothing ?
+            [fem_load(Fop, ri, 0.0) ~ linear(ri) + fem_nonlinear(Nop, ri, 0.0, state) for ri in ranges] :
+            [fem_load(Fop, ri, iv) ~ linear(ri) + fem_nonlinear(Nop, ri, iv, state) for ri in ranges]
     end
     md = metadata === nothing ? [] : [ProblemTypeCtx => metadata]
-    sys = complete(System(eqs, iv, us, ps; name, metadata = md))
+    sys = complete(iv === nothing ? System(eqs, us, ps; name, metadata = md) : System(eqs, iv, us, ps; name, metadata = md))
     for (u, r) in zip(us, ranges)
         variable_index(sys, u) == r || error("System reordered the unknowns: $u is at $(variable_index(sys, u)), expected $r")
     end
-    pmap = Dict{Any, Any}(Mop => FEMOp(ops.M), Kop => FEMOp(ops.K), Fop => ops.load)
+    pmap = Dict{Any, Any}(Kop => FEMOp(ops.K), Fop => ops.load)
+    iv === nothing || (pmap[Mop] = FEMOp(ops.M))
     ops.nonlinear === nothing || (pmap[last(ps)] = ops.nonlinear)
     foreach(((q, v),) -> pmap[q] = v, parameters)
     return sys, us, pmap

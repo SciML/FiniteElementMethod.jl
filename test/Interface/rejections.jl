@@ -114,10 +114,16 @@ end
 end
 
 # PDE:    u_t = u_xx - u^3
-# Shows:  `operators` returns the linear time-independent operators only; a nonlinear term is named.
-@testset "operators rejects a nonlinear term" begin
+# Shows:  `operators` returns the nonlinear residual and its tangent as callbacks.
+@testset "operators returns a nonlinear residual and tangent" begin
     nonlinear = Dt(u(t, x)) ~ Dx(Dx(u(t, x))) - u(t, x)^3
-    @test_throws "operators returns linear operators only" FiniteElementMethod.operators(line_system(nonlinear), FEMDiscretization(Ω1, t))
+    ops = FiniteElementMethod.operators(line_system(nonlinear), FEMDiscretization(Ω1, t))
+    r = zeros(size(ops.K, 1))
+    ops.N(r, ops.u0, 0.0)
+    @test any(!iszero, r)
+    J = copy(ops.K)
+    ops.J_N(J, ops.u0, 0.0)
+    @test any(!iszero, J)
 end
 
 # Domain: Meshes.jl meshes that `ferrite_grid` cannot convert, and an input that is not a mesh of a supported package

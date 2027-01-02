@@ -92,10 +92,12 @@ called in the `PDESystem`'s variables, `sol[u(t, x, y)]` and `sol(t, x, y; dv)`;
 
 [`symbolic_discretize(pdesys, disc; kwargs...)`](@ref SciMLBase.symbolic_discretize(::ModelingToolkit.PDESystem, ::FEMDiscretization))
 returns the tuple `(sys, tspan)`, the shape PDEBase and MethodOfLines return; this return type
-is part of the public interface. It runs the code path of `discretize`, takes the same keywords
-with the same errors, and returns `prob.f.sys`, the completed `ModelingToolkit.System` with the
-`FEMMetadata` attached, and `prob.tspan`. A steady `disc` raises an `ArgumentError`, because its
-`NonlinearProblem` has no symbolic system; use `discretize` for it.
+is part of the public interface. For a time-dependent `disc` it runs the code path of
+`discretize`, takes the same keywords with the same errors, and returns `prob.f.sys`, the
+completed `ModelingToolkit.System` with the `FEMMetadata` attached, and `prob.tspan`. A steady
+`disc` returns `(sys, nothing)`: a completed time-independent `System` of the same nonlinear
+residual as its `NonlinearProblem`, with the `FEMMetadata` attached. The steady numeric problem
+itself remains a bare `NonlinearFunction`.
 
 ## Subtyping
 

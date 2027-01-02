@@ -92,19 +92,64 @@ end
         end
     end
 
-    @testset "rejections" begin
+    @testset "nonlinear and time-dependent data" begin
         Ω = MeshDomain(rectangle_grid(Quadrilateral, (2, 2)))
         left = boundarypiece(Ω, :left)
-        msg(f) = errmsg(f)
+        natural = [:right, :top, :bottom]
         nonlinear = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) - u(t, x, y)^3
-        @test occursin("nonlinear", msg(() -> FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]; eq = nonlinear), FEMDiscretization(Ω, t; natural = [:right, :top, :bottom]))))
-        @test_throws "operators returns linear operators only" FiniteElementMethod.operators(
-            heat_system(Ω, [u(t, left) ~ 0]; eq = nonlinear), FEMDiscretization(Ω, t; natural = [:right, :top, :bottom])
-        )
-        @test occursin("constant in time", msg(() -> FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ sin(t)]), FEMDiscretization(Ω, t; natural = [:right, :top, :bottom]))))
+        nl_pdesys = heat_system(Ω, [u(t, left) ~ 0]; eq = nonlinear)
+        nl_disc = FEMDiscretization(Ω, t; natural)
+        nl_ops = FiniteElementMethod.operators(nl_pdesys, nl_disc)
+        n = size(nl_ops.K, 1)
+        ustate = nl_ops.u0 .+ [0.01 * sin(i) for i in 1:n]
+        rN = zeros(n)
+        @test nl_ops.N(rN, ustate, 0.3) === rN
+
+        prob = discretize(nl_pdesys, nl_disc)
+        res = zeros(n)
+        prob.f(res, zeros(n), ustate, prob.p, 0.3)
+        free = setdiff(1:n, nl_ops.prescribed)
+        @test res[free] ≈ (nl_ops.K * ustate + rN - nl_ops.F)[free]
+
+        J = copy(nl_ops.K)
+        @test nl_ops.J_N(J, ustate, 0.3) === J
+        ε = 1.0e-6
+        Jfd = zeros(n, n)
+        r₊, r₋ = zeros(n), zeros(n)
+        for j in 1:n
+            e = zeros(n)
+            e[j] = ε
+            nl_ops.N(r₊, ustate + e, 0.3)
+            nl_ops.N(r₋, ustate - e, 0.3)
+            Jfd[:, j] .= (r₊ - r₋) / 2ε
+        end
+        @test Matrix(J) ≈ Jfd atol = 1.0e-7
+
         sourced = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) + t
-        @test occursin("time-independent", msg(() -> FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]; eq = sourced), FEMDiscretization(Ω, t; natural = [:right, :top, :bottom]))))
-        ops = FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]), FEMDiscretization(Ω, t; natural = [:right, :top, :bottom]))
+        source_pdesys = heat_system(Ω, [u(t, left) ~ 0]; eq = sourced)
+        source_ops = FiniteElementMethod.operators(source_pdesys, FEMDiscretization(Ω, t; natural))
+        @test source_ops.F isa Function
+        F03, F08 = zeros(n), zeros(n)
+        @test source_ops.F(F03, 0.3) === F03
+        source_ops.F(F08, 0.8)
+        @test !isapprox(F03, F08)
+        source_prob = discretize(source_pdesys, FEMDiscretization(Ω, t; natural))
+        state = source_ops.u0 .+ [0.01 * cos(i) for i in 1:n]
+        source_prob.f(res, zeros(n), state, source_prob.p, 0.3)
+        @test res[free] ≈ (source_ops.K * state - F03)[free]
+
+        g_ops = FiniteElementMethod.operators(
+            heat_system(Ω, [u(t, left) ~ sin(t)]), FEMDiscretization(Ω, t; natural)
+        )
+        @test g_ops.dirichlet_values isa Function
+        g = zeros(length(g_ops.prescribed))
+        @test g_ops.dirichlet_values(g, 0.5) === g
+        @test g ≈ fill(sin(0.5), length(g))
+
+        ops = FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]), FEMDiscretization(Ω, t; natural))
+        @test ops.F isa AbstractVector && ops.dirichlet_values isa AbstractVector
+        @test !haskey(ops, :N) && !haskey(ops, :J_N)
+        msg(f) = errmsg(f)
         @test occursin("not a facet set", msg(() -> facet_dofs(ops.metadata, "nope", u)))
         @test occursin("not a field", msg(() -> facet_dofs(ops.metadata, left, :v)))
     end
