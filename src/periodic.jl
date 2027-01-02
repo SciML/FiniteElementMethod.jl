@@ -11,34 +11,50 @@ function _piece_dofs(dh, field, grid, set)
     return sort(ch.prescribed_dofs)
 end
 
-# Coordinates are matched on a grid of cell `tol`, looking in the neighbouring cells too.
-function _match_translate(coords, from, to, shift, tol)
+# Points are matched in coordinates scaled by a per-axis tolerance, so a match is a distance of at most 1, on a grid of
+# cells of side 1 looking in the neighbouring cells too. The scaled coordinates are relative to the corner of the pair's cells,
+# from whose extent the tolerance comes, so they are at most about 1e6 in size; the clamp keeps any other point
+# (a facet point of a degenerate mesh) from overflowing the integer keys, and such a point matches nothing.
+function _cell_key(point)
+    limit = min(Int64(10)^15, typemax(Int) ÷ 2)
+    return Tuple(floor.(Int, clamp.(point, -limit, limit)))
+end
+
+_within_unit(delta) = eltype(delta) <: Rational ? sum(abs2, delta) <= 1 : norm(Float64.(delta)) <= 1
+
+# Nearest points of `to` to `from[d] + shift` (in scaled coordinates), as `from_dof => to_dof`, and the `from` dofs with no
+# point of `to` within distance 1.
+function _match_translate(scaled, from, to, shift)
     index = Dict{Any, Vector{Int}}()
     for d in to
-        push!(get!(index, Tuple(round.(Int, coords[d] / tol)), Int[]), d)
+        push!(get!(index, _cell_key(scaled[d]), Int[]), d)
     end
-    dim = length(first(coords))
+    dim = length(shift)
     matched = Pair{Int, Int}[]
     unmatched = Int[]
     for d in from
-        target = coords[d] + shift
-        key = round.(Int, target / tol)
+        target = scaled[d] + shift
+        key = _cell_key(target)
         best, bestdist = 0, Inf
-        for offset in Iterators.product(ntuple(_ -> -1:1, dim)...), e in get(index, Tuple(key .+ offset), Int[])
-            dist = norm(coords[e] - target)
+        for offset in Iterators.product(ntuple(_ -> -1:1, dim)...), e in get(index, key .+ offset, Int[])
+            delta = scaled[e] .- target
+            dist = eltype(delta) <: Rational ? sum(abs2, delta) : norm(Float64.(delta))
             dist < bestdist && ((best, bestdist) = (e, dist))
         end
-        bestdist <= tol ? push!(matched, d => best) : push!(unmatched, d)
+        bestdist <= 1 ? push!(matched, d => best) : push!(unmatched, d)
     end
     return matched, unmatched
 end
 
 # Why the matching of `da` onto `db` is not a one-to-one correspondence, or `nothing`: every node of Γ_a needs a node of
-# Γ_b within `tol`, no node of Γ_b may be the target of two, and the nearest node of Γ_a to each node of Γ_b must be its
-# own preimage.
-function _matching_problem(coords, da, db, matched, unmatched, shift, tol, a, b)
+# Γ_b within the tolerance, no node of Γ_b may be the target of two, and the nearest node of Γ_a to each node of Γ_b must be
+# its own preimage.
+function _matching_problem(coords, scaled, da, db, matched, unmatched, shift, sshift, tolerance, a, b)
+    # Distance from the translate of `x` on Γ_a to `y` on Γ_b, from the scaled coordinates the match was decided in.
+    gap(x, y) = norm(Float64.((scaled[x] .+ sshift .- scaled[y]) .* tolerance))
     isempty(unmatched) || return "the node at $(_tuple_str(coords[first(unmatched)])) on Γ_$a has no node of Γ_$b at " *
-        "$(_tuple_str(coords[first(unmatched)] + shift)) ($(length(unmatched)) such nodes of Γ_$a, $(length(da)) on Γ_$a and $(length(db)) on Γ_$b)"
+        "$(_tuple_str(coords[first(unmatched)] + shift)), the nearest being at distance $(round(minimum(y -> gap(first(unmatched), y), db); sigdigits = 3)) " *
+        "($(length(unmatched)) such nodes of Γ_$a, $(length(da)) on Γ_$a and $(length(db)) on Γ_$b)"
     owner = Dict{Int, Int}()
     for (x, y) in matched
         haskey(owner, y) && return "the nodes at $(_tuple_str(coords[owner[y]])) and $(_tuple_str(coords[x])) on Γ_$a both match the node at " *
@@ -47,8 +63,10 @@ function _matching_problem(coords, da, db, matched, unmatched, shift, tol, a, b)
         owner[y] = x
     end
     missed = [y for y in db if !haskey(owner, y)]
-    isempty(missed) || return "the node at $(_tuple_str(coords[first(missed)])) on Γ_$b has no node of Γ_$a ($(length(da)) on Γ_$a and $(length(db)) on Γ_$b)"
-    back, _ = _match_translate(coords, db, da, -shift, tol)
+    isempty(missed) || return "the node at $(_tuple_str(coords[first(missed)])) on Γ_$b has no node of Γ_$a at " *
+        "$(_tuple_str(coords[first(missed)] - shift)), the nearest being at distance $(round(minimum(x -> gap(x, first(missed)), da); sigdigits = 3)) " *
+        "($(length(da)) on Γ_$a and $(length(db)) on Γ_$b)"
+    back, _ = _match_translate(scaled, db, da, -sshift)
     for (y, x) in back
         owner[y] == x && continue
         return "the node at $(_tuple_str(coords[y])) on Γ_$b is nearest to the node at $(_tuple_str(coords[x])) on Γ_$a, not to its match at " *
@@ -57,37 +75,180 @@ function _matching_problem(coords, da, db, matched, unmatched, shift, tol, a, b)
     return nothing
 end
 
+# Whether two of the points `x`, each of a different node, are within `resolution` of each other along every axis.
+function _nearly_coincident(x::Vector{<:NTuple{D, Any}}, resolution) where {D}
+    bins = Dict{NTuple{D, Float64}, Vector{eltype(x)}}()
+    for p in x
+        key = ntuple(k -> floor(Float64(p[k]) / resolution[k]), D)
+        for offset in Iterators.product(ntuple(_ -> -1:1, D)...), q in get(bins, key .+ offset, eltype(x)[])
+            all(ntuple(k -> abs(Float64(p[k]) - Float64(q[k])) <= resolution[k], D)) && return true
+        end
+        push!(get!(bins, key, eltype(x)[]), p)
+    end
+    return false
+end
+
+# Lagrange shape values at nodes are simple fractions, which exact arithmetic recovers from their rounded values.
+_weight(::Type{Float64}, w) = w
+_weight(::Type{T}, w) where {T <: Rational} = rationalize(BigInt, w; tol = 1.0e-12)
+
+# The vertices of cell `c` measured from `lo`, in `T`. Each coordinate is converted before the subtraction.
+function _vertices(grid, c, lo, ::Type{T}) where {T}
+    return [Ferrite.Vec(ntuple(k -> T(x[k]) - T(lo[k]), length(x))) for x in Ferrite.getcoordinates(grid, c)]
+end
+
+# The image of the reference point `ξ` in the cell with vertices `x` and geometry `geo`, divided by `tolerance`. It is
+# formed from the first vertex, so translated cells give exactly translated points in exact arithmetic.
+function _scaled_point(geo, ξ, x::Vector{<:Ferrite.Vec{D, T}}, tolerance) where {D, T}
+    p = x[1]
+    for i in 2:length(x)
+        p += _weight(T, Ferrite.reference_shape_value(geo, ξ, i)) * (x[i] - x[1])
+    end
+    return T[p[k] / T(tolerance[k]) for k in 1:D]
+end
+
+#     _pair_frame(grid, dh, field, ip, cells) -> (lo, tolerance, scaled, T)
+#
+# The frame in which a periodic pair is matched: `cells` are the cells of `field` (interpolation `ip`) with a facet on either
+# piece, `lo` the corner of their bounding box and `tolerance` 1e-6 times its extent along each axis, so a thin mesh keeps its
+# translations. `scaled[d]` is the position of each dof `d` of `field` on the cells, measured from `lo` in the number type `T`
+# and divided by `tolerance`, so no other cell of the mesh rounds it. `T` is `Float64` when it holds every coordinate and
+# rounding over that box cannot bring two nodes, of the mesh or of the field, together, and exact rational arithmetic
+# otherwise.
+function _pair_frame(grid, dh, field, ip, cells)
+    x = [Tuple(Ferrite.get_node_coordinate(grid, n)) for n in unique(n for c in cells for n in Ferrite.getcells(grid, c).nodes)]
+    dim = length(first(x))
+    lo = ntuple(k -> minimum(p -> p[k], x), dim)
+    extent = [Float64(big(maximum(p -> p[k], x)) - big(lo[k])) for k in 1:dim]
+    tolerance = max.(1.0e-6 .* extent, floatmin(Float64))
+    rounding = 256 .* eps.(extent)
+    # A coordinate that `Float64` cannot hold would be rounded before any subtraction.
+    if !any(p -> any(v -> !isequal(Float64(v), v), p), x) && !_nearly_coincident(x, rounding)
+        scaled = _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, Float64)
+        dofs = [ntuple(k -> p[k], dim) for p in values(scaled)]
+        _nearly_coincident(dofs, rounding ./ tolerance) || return lo, tolerance, scaled, Float64
+    end
+    T = Rational{BigInt}
+    return lo, tolerance, _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, T), T
+end
+
+function _scaled_dof_positions(grid, dh, field, ip, cells, lo, tolerance, ::Type{T}) where {T}
+    refs = Ferrite.reference_coordinates(ip)
+    scaled = Dict{Int, Vector{T}}()
+    for sdh in dh.subdofhandlers, c in cells
+        field in sdh.field_names && c in sdh.cellset || continue
+        geo = Ferrite.geometric_interpolation(typeof(Ferrite.getcells(grid, c)))
+        x = _vertices(grid, c, lo, T)
+        for (ξ, d) in zip(refs, view(Ferrite.celldofs(dh, c), Ferrite.dof_range(sdh, field)))
+            scaled[d] = _scaled_point(geo, ξ, x, tolerance)
+        end
+    end
+    return scaled
+end
+
+# The geometry nodes of each of `facets`, in the frame of `_pair_frame`. They determine the facet's map.
+function _facet_points(grid, facets, lo, tolerance, ::Type{T}) where {T}
+    return map(facets) do (c, f)
+        cell = Ferrite.getcells(grid, c)
+        map(Ferrite.dirichlet_facetdof_indices(Ferrite.geometric_interpolation(typeof(cell)))[f]) do i
+            x = Ferrite.get_node_coordinate(grid, cell.nodes[i])
+            T[(T(x[k]) - T(lo[k])) / T(tolerance[k]) for k in eachindex(tolerance)]
+        end
+    end
+end
+
+# For each of the facets `fa`, the index in `fb` of the facet whose dofs are its dofs mapped by `matched`; or why one has none.
+function _matched_facets(dh, field, ip, coords, fa, fb, matched, a, b)
+    local_dofs = Ferrite.dirichlet_facetdof_indices(ip)
+    function facet_dofs((c, f))
+        sdh = dh.subdofhandlers[findfirst(s -> c in s.cellset, dh.subdofhandlers)]
+        dofs = view(Ferrite.celldofs(dh, c), Ferrite.dof_range(sdh, field))
+        return [dofs[i] for i in local_dofs[f]]
+    end
+    image = Dict(matched)
+    joined = Dict(Set(facet_dofs(f)) => g for (g, f) in enumerate(fb))
+    partners = Int[]
+    for f in fa
+        dofs = facet_dofs(f)
+        g = get(joined, Set(image[d] for d in dofs), nothing)
+        g === nothing && return "the facet of Γ_$a centred at $(_tuple_str(sum(coords[dofs]) / length(dofs))) joins nodes that no facet of Γ_$b joins: " *
+            "the two pieces are triangulated differently"
+        push!(partners, g)
+    end
+    return partners
+end
+
+# Whether the points `p`, translated by `shift`, pair off one to one with the points `q`, each pair within the tolerance.
+# Whether such a pairing exists does not depend on which side is translated; it is found by augmenting paths.
+function _pairs_off(p, q, shift)
+    partner = zeros(Int, length(q))
+    function claim(i, seen)
+        return any(eachindex(q)) do j
+            (seen[j] || !_within_unit(p[i] .+ shift .- q[j])) && return false
+            seen[j] = true
+            (partner[j] == 0 || claim(partner[j], seen)) || return false
+            partner[j] = i
+            return true
+        end
+    end
+    return length(p) == length(q) && all(i -> claim(i, falses(length(q))), eachindex(p))
+end
+
+# `nothing` if each facet of Γ_a (the scaled nodes `pa` of each), translated by `sshift`, has the nodes of its facet
+# `partners` of Γ_b, and no facet of Γ_b is left over or used twice; else why not.
+function _facet_problem(pa, pb, partners, sshift, origin, tolerance, a, b)
+    place(p) = _tuple_str(origin .+ Float64.(sum(p) ./ length(p) .* tolerance))
+    hits = zeros(Int, length(pb))
+    for (f, g) in enumerate(partners)
+        hits[g] += 1
+        _pairs_off(pa[f], pb[g], sshift) || return "the facet of Γ_$a centred at $(place(pa[f])) and the facet of " *
+            "Γ_$b centred at $(place(pb[g])) differ in shape: the two pieces are curved differently"
+    end
+    g = findfirst(!=(1), hits)
+    g === nothing || return "the facet of Γ_$b centred at $(place(pb[g])) is the image of $(hits[g]) facets of Γ_$a: the two pieces are triangulated differently"
+    return nothing
+end
+
 function _tuple_str(x)
     return "(" * join(round.(x; sigdigits = 6), ", ") * ")"
 end
 
-#     periodic_ties(grid, dh, coords, periodic, prescribed) -> Vector{Pair{Int, Int}}
+#     periodic_ties(grid, dh, ips, nodes, periodic, prescribed) -> (ties, classes)
 #
+# `ips[field]` is the interpolation of each field and `nodes` are the dof coordinates, used for the Dirichlet data and the
+# messages; each pair is matched in its own frame (`_pair_frame`), on the facets of its pieces where the field lives.
 # `(ties, classes)`: `mirror => master` dof pairs (and the prescribed dofs of each class, for `check_agreement`) that make the dofs matched by `periodic`, a collection of
 # `(field, set_a, set_b)`, equal. The pieces of a pair must be translates of each other: the translation is the
 # difference of their centroids and each node of one must have a node of the other at the translated place, or
 # an `ArgumentError` names both pieces. A master is a `prescribed` (Dirichlet) dof of its class if it has one, else
 # its lowest dof; prescribed dofs are never mirrors.
-function periodic_ties(grid, dh, nodes, periodic, prescribed; dirichlet = Dict{Int, Any}(), times = (0.0,))
+function periodic_ties(grid, dh, ips, nodes, periodic, prescribed; dirichlet = Dict{Int, Any}(), times = (0.0,))
     coords = [collect(Float64, Tuple(x)) for x in nodes]
-    lo = reduce((a, b) -> min.(a, b), coords)
-    hi = reduce((a, b) -> max.(a, b), coords)
-    tol = 1.0e-6 * max(norm(hi - lo), eps())
     parent = collect(1:Ferrite.ndofs(dh))
     root(d) = parent[d] == d ? d : (parent[d] = root(parent[d]))
     for (field, a, b) in periodic
         da, db = _piece_dofs(dh, field, grid, a), _piece_dofs(dh, field, grid, b)
-        mean_coord(ds) = sum(coords[d] for d in ds) / length(ds)
-        shift = mean_coord(db) - mean_coord(da)
+        carrying = Set(_field_cells(dh, field))
+        fa, fb = ([f for f in Ferrite.getfacetset(grid, String(set)) if f[1] in carrying] for set in (a, b))
+        cells = unique([f[1] for f in [fa; fb]])
+        lo, tolerance, scaled, T = _pair_frame(grid, dh, field, ips[field], cells)
+        mean_coord(ds) = sum(scaled[d] for d in ds) / length(ds)
+        sshift = mean_coord(db) - mean_coord(da)
+        shift = Float64.(sshift .* tolerance)
         names = "Γ_$a and Γ_$b of $field"
-        norm(shift) <= tol && throw(ArgumentError("periodic pieces $names coincide: their centroids are the same point, so there is no translation between them"))
-        matched, unmatched = _match_translate(coords, da, db, shift, tol)
-        problem = _matching_problem(coords, da, db, matched, unmatched, shift, tol, a, b)
+        _within_unit(sshift) && throw(ArgumentError("periodic pieces $names coincide: their centroids are the same point, so there is no translation between them"))
+        matched, unmatched = _match_translate(scaled, da, db, sshift)
+        problem = _matching_problem(coords, scaled, da, db, matched, unmatched, shift, sshift, tolerance, a, b)
+        if problem === nothing
+            partners = _matched_facets(dh, field, ips[field], coords, fa, fb, matched, a, b)
+            problem = partners isa String ? partners :
+                _facet_problem(_facet_points(grid, fa, lo, tolerance, T), _facet_points(grid, fb, lo, tolerance, T), partners, sshift, lo, tolerance, a, b)
+        end
         problem === nothing || throw(
             ArgumentError(
                 "periodic pieces $names do not match under a translation: $problem; the translation between their centroids is " *
-                    "$(_tuple_str(shift)) and the tolerance is $(round(tol; sigdigits = 3)). Periodic pieces must be translates of each other, " *
-                    "with a one-to-one correspondence of their nodes"
+                    "$(_tuple_str(shift)) and the tolerance per axis is $(_tuple_str(tolerance)). Periodic pieces must be translates of each other, " *
+                    "with a one-to-one correspondence of their nodes and facets"
             )
         )
         for (x, y) in matched
