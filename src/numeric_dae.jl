@@ -354,6 +354,13 @@ function full_state(e::DirichletElimination, u_free)
     return u
 end
 
+# `dirichlet = :eliminate` permits only time-independent Dirichlet data, so prescribed dofs have zero time derivative.
+function full_state_deriv(e::DirichletElimination, du_free)
+    du = zeros(eltype(du_free), e.n)
+    du[e.free] = du_free
+    return du
+end
+
 """
     eliminate_dirichlet(ops::FEMOperators) -> (reduced::FEMOperators, elimination)
 

@@ -122,6 +122,14 @@ function _full(md::FEMMetadata, U)
     foreach(((m, s),) -> out[m] = out[s], ties)
     return out
 end
+function _full_deriv(md::FEMMetadata, U)
+    md.elimination === nothing || (U = full_state_deriv(md.elimination, U))
+    ties = _ties(md)
+    isempty(ties) && return U
+    out = collect(U)
+    foreach(((m, s),) -> out[m] = out[s], ties)
+    return out
+end
 _grid(md::FEMMetadata) = _dh(md).grid
 # Ferrite's FE values default to linear geometry, which breaks on quadratic cells.
 _geometry(md::FEMMetadata) = Ferrite.geometric_interpolation(Ferrite.getcelltype(_grid(md)))
@@ -241,8 +249,9 @@ _fixed_args_message(ex, f::FieldInfo) = "$ex fixes arguments of $(f.dv); write t
 # A dependent variable, or the field differentiated in `s`, at fixed arguments such as
 # `u(t, 0, y)` is rejected rather than evaluated as the whole field.
 function _reject_fixed(md, s)
-    SymbolicUtils.iscall(s) && SymbolicUtils.operation(s) isa Symbolics.Differential &&
-        (s = Symbolics.unwrap(only(SymbolicUtils.arguments(s))))
+    while SymbolicUtils.iscall(s) && SymbolicUtils.operation(s) isa Symbolics.Differential
+        s = Symbolics.unwrap(only(SymbolicUtils.arguments(s)))
+    end
     f = _fieldinfo(md, s)
     (f === nothing || _piece_arg(s) !== nothing || _is_canonical(f, s)) && return nothing
     throw(ArgumentError(_fixed_args_message(s, f)))
@@ -478,27 +487,117 @@ function _project_at_nodes(proj, qpvals::Vector{<:Vector{<:Complex}}, qr)
     return complex.(re, im)
 end
 
-# `Differential(x)(u(t, x, y))` gives `(field, d)` with `x == x̄[d]`; anything else `nothing`.
+# Single-field mass matrix and Cholesky factorisation on a `DofHandler` we own (public Ferrite API only),
+# so higher spatial derivatives can iterate L2 projections without touching `Ferrite.L2Projector` internals.
+function _field_projector(md, f::FieldInfo)
+    grid = _grid(md)
+    cells = _field_cells(_dh(md), f.name)
+    pdh = Ferrite.DofHandler(grid)
+    sdh = Ferrite.SubDofHandler(pdh, Set(cells))
+    Ferrite.add!(sdh, f.name, f.ip)
+    Ferrite.close!(pdh)
+    qr = Ferrite.QuadratureRule{Ferrite.getrefshape(f.ip)}(2 * _order(f.ip))
+    cv = Ferrite.CellValues(qr, f.ip, _geometry(md))
+    M = Ferrite.allocate_matrix(pdh)
+    assembler = Ferrite.start_assemble(M)
+    nb = Ferrite.getnbasefunctions(cv)
+    Me = zeros(nb, nb)
+    for cell in Ferrite.CellIterator(pdh, cells)
+        Ferrite.reinit!(cv, cell)
+        fill!(Me, 0.0)
+        for q in 1:Ferrite.getnquadpoints(cv)
+            dV = Ferrite.getdetJdV(cv, q)
+            for i in 1:nb, j in 1:nb
+                Me[i, j] += Ferrite.shape_value(cv, q, i) * Ferrite.shape_value(cv, q, j) * dV
+            end
+        end
+        Ferrite.assemble!(assembler, Ferrite.celldofs(cell), Me)
+    end
+    return (; grid, dh = pdh, cells, cv, M = cholesky(Symmetric(M)))
+end
+
+_solve_mass(M, rhs) = M \ rhs
+_solve_mass(M, rhs::AbstractVector{<:Complex}) = complex.(M \ real.(rhs), M \ imag.(rhs))
+
+function _project_gradient_step(proj, src_dh, fname, d, U, rhs)
+    (; grid, dh, cells, cv, M) = proj
+    fill!(rhs, zero(eltype(rhs)))
+    nb = Ferrite.getnbasefunctions(cv)
+    nq = Ferrite.getnquadpoints(cv)
+    re = zeros(eltype(rhs), nb)
+    for c in cells
+        Ferrite.reinit!(cv, Ferrite.getcoordinates(grid, c))
+        u_cell = U[Ferrite.celldofs(src_dh, c)[_cell_range(src_dh, c, fname)]]
+        fill!(re, zero(eltype(rhs)))
+        for q in 1:nq
+            g = Ferrite.function_gradient(cv, q, u_cell)[d]
+            dV = Ferrite.getdetJdV(cv, q)
+            for i in 1:nb
+                re[i] += Ferrite.shape_value(cv, q, i) * g * dV
+            end
+        end
+        dofs = Ferrite.celldofs(dh, c)
+        for i in 1:nb
+            rhs[dofs[i]] += re[i]
+        end
+    end
+    return _solve_mass(M, rhs)
+end
+
+function _project_deriv(md, f::FieldInfo, dirs, U, proj)
+    src_dh = _dh(md)
+    cur = U
+    T = float(eltype(U))
+    rhs = zeros(T, Ferrite.ndofs(proj.dh))
+    for d in dirs
+        cur = _project_gradient_step(proj, src_dh, f.name, d, cur, rhs)
+        src_dh = proj.dh
+    end
+    return cur
+end
+
+function _nodal_higher_derivs(md, f::FieldInfo, dirs, states)
+    isempty(states) && return Vector{float(eltype(eltype(states)))}[]
+    proj = _field_projector(md, f)
+    return [Ferrite.evaluate_at_grid_nodes(proj.dh, _project_deriv(md, f, dirs, U, proj), f.name) for U in states]
+end
+
+# Any nesting of `Differential`s over a canonical dependent variable gives `(field, time_order, dirs)`
+# with `dirs` listing spatial coordinate indices from innermost to outermost; anything else `nothing`.
 # Symbolics folds `Dy(Dy(u))` into `Differential(y, 2)`, so the order is read, not the nesting.
-function _gradkey(md, s)
+function _derivkey(md, s)
     (SymbolicUtils.iscall(s) && SymbolicUtils.operation(s) isa Symbolics.Differential) || return nothing
-    D = SymbolicUtils.operation(s)
-    D.order == 1 || return nothing
-    inner = only(SymbolicUtils.arguments(s))
-    f = _fieldinfo(md, inner)
-    (f === nothing || !_is_canonical(f, inner)) && return nothing
-    d = findfirst(x -> isequal(Symbolics.unwrap(x), Symbolics.unwrap(D.x)), md.x̄)
-    return d === nothing ? nothing : (f, d)
+    time_order = 0
+    dirs = Int[]
+    cur = s
+    while SymbolicUtils.iscall(cur) && SymbolicUtils.operation(cur) isa Symbolics.Differential
+        D = SymbolicUtils.operation(cur)
+        var = Symbolics.unwrap(D.x)
+        if md.time !== nothing && isequal(var, Symbolics.unwrap(md.time))
+            time_order += D.order
+        else
+            d = findfirst(x -> isequal(Symbolics.unwrap(x), var), md.x̄)
+            d === nothing && return nothing
+            for _ in 1:(D.order)
+                push!(dirs, d)
+            end
+        end
+        cur = Symbolics.unwrap(only(SymbolicUtils.arguments(cur)))
+    end
+    f = _fieldinfo(md, cur)
+    (f === nothing || !_is_canonical(f, cur)) && return nothing
+    reverse!(dirs)
+    return (f, time_order, dirs)
 end
 
 function _key_error(A, sym)
     throw(
         ArgumentError(
             "$sym is not a key of this solution. Index with an independent variable $(A.ivs), " *
-                "a dependent variable $(A.dvs), a trace u(t, Γ) on a boundary piece, or a first " *
-                "spatial derivative such as Differential(x)(u(t, x, y)); higher derivatives are not " *
-                "accepted. Facet normal fluxes come from sol[Dn_Γ(u(t, Γ))] or normal_flux(sol, dv, Γ), and the dof " *
-                "coefficients from sol.original_sol[<array unknown>]."
+                "a dependent variable $(A.dvs), a trace u(t, Γ) on a boundary piece, or a " *
+                "derivative of a dependent variable with respect to $(A.ivs). Facet normal fluxes " *
+                "come from sol[Dn_Γ(u(t, Γ))] or normal_flux(sol, dv, Γ), and the dof coefficients " *
+                "from sol.original_sol[<array unknown>]."
         )
     )
 end
@@ -510,9 +609,17 @@ function Base.getindex(A::FEMSolution, sym::Num)
     i === nothing || return A.ivdomain[i]
     haskey(A.u, sym) && return A.u[sym]
     _reject_fixed(md, s)
-    g = _gradkey(md, s)
-    if g !== nothing
-        return _stack(A, g[1], _nodal_gradients(md, g..., _states(A)))
+    dk = _derivkey(md, s)
+    if dk !== nothing
+        f, time_order, dirs = dk
+        states = time_order == 0 ? _states(A) : [_dofs_at(A, tk, time_order) for tk in A.t]
+        if isempty(dirs)
+            return _stack(A, f, [Ferrite.evaluate_at_grid_nodes(_dh(md), U, f.name) for U in states])
+        elseif length(dirs) == 1
+            return _stack(A, f, _nodal_gradients(md, f, only(dirs), states))
+        else
+            return _stack(A, f, _nodal_higher_derivs(md, f, dirs, states))
+        end
     end
     if SymbolicUtils.iscall(s) && _is_normal_derivative(SymbolicUtils.operation(s))
         trace = Symbolics.unwrap(only(SymbolicUtils.arguments(s)))
@@ -545,10 +652,19 @@ end
 
 Base.getindex(A::FEMSolution, sym::Num, args...) = A[sym][args...]
 
-function _dofs_at(A::FEMTimeSolution, t::Real)
+function _dofs_at(A::FEMTimeSolution, t::Real, order::Int = 0)
     lo, hi = minmax(A.t[1], A.t[end])
     lo <= t <= hi || throw(DomainError(t, "outside the saved time span $(A.t[1]) .. $(A.t[end])"))
-    return _full(A.disc_data, A.original_sol(t))
+    order == 0 && return _full(A.disc_data, A.original_sol(t))
+    A.dense || throw(
+        ArgumentError(
+            "time derivative of order $order requires a dense solution; solve without `saveat` so the solver keeps its dense interpolant"
+        )
+    )
+    deriv = order == 1 ? A.original_sol(t, Val{1}) :
+        order == 2 ? A.original_sol(t, Val{2}) :
+        A.original_sol(t, Val{order})
+    return _full_deriv(A.disc_data, deriv)
 end
 
 _axis(a) = a isa AbstractVector ? collect(a) : [a]
@@ -595,42 +711,61 @@ end
 _trace_call(md, f::FieldInfo) = md.time === nothing ? "sol(Γ; dv = $(f.dv))" :
     _time_last(md, f) ? "sol(Γ, t; dv = $(f.dv))" : "sol(t, Γ; dv = $(f.dv))"
 
-# The field `f` a `dv` names and, for a first derivative, `g = (f, d)`; `(nothing, nothing)` for an
-# observed expression.
+# The field `f`, time derivative order and spatial derivative directions `dirs` (innermost to outermost)
+# that `dv` names; `(nothing, 0, Int[])` for an observed expression.
 function _dvfield(A::FEMSolution, dv)
     md = A.disc_data
     s = Symbolics.unwrap(dv)
     _reject_fixed(md, s)
-    g = _gradkey(md, s)
-    f = g === nothing ? _fieldinfo(md, s) : g[1]
+    dk = _derivkey(md, s)
+    dk === nothing || return dk
+    f = _fieldinfo(md, s)
     if f === nothing
-        _is_expression(s) && return nothing, nothing
-        throw(ArgumentError("dv = $dv is not a dependent variable or a first spatial derivative of one; the dependent variables are $(A.dvs)"))
+        _is_expression(s) && return nothing, 0, Int[]
+        throw(ArgumentError("dv = $dv is not a dependent variable or a derivative of one with respect to $(A.ivs); the dependent variables are $(A.dvs)"))
     end
-    g === nothing && !_is_canonical(f, s) &&
+    _is_canonical(f, s) ||
         throw(ArgumentError("dv = $dv is a trace; evaluate a trace as $(_trace_call(md, f))"))
-    return f, g
+    return f, 0, Int[]
 end
 
 # `states` holds one dof vector per requested time; `tshape` is `(nt,)` or `()`. The time axis of
 # the result goes where field `f` declares its time argument.
-function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
+function _evaluate(A::FEMSolution, states, tshape, xs, f, dirs, outside)
     md = A.disc_data
     if length(xs) == 1 && only(xs) isa DomainSets.Domain
-        g === nothing || throw(ArgumentError("traces of derivatives of $(f.dv) are not supported; use normal_flux(sol, dv, Γ)"))
         nodes = piece_nodes(md, only(xs))
-        rows = [Ferrite.evaluate_at_grid_nodes(_dh(md), U, f.name)[nodes] for U in states]
-        isempty(rows) && return _time_last(md, f) ?
-            Matrix{eltype(eltype(states))}(undef, length(nodes), 0) :
-            Matrix{eltype(eltype(states))}(undef, 0, length(nodes))
+        if isempty(states)
+            return _time_last(md, f) ?
+                Matrix{eltype(eltype(states))}(undef, length(nodes), 0) :
+                Matrix{eltype(eltype(states))}(undef, 0, length(nodes))
+        end
+        rows = if isempty(dirs)
+            [Ferrite.evaluate_at_grid_nodes(_dh(md), U, f.name)[nodes] for U in states]
+        elseif length(dirs) == 1
+            [v[nodes] for v in _nodal_gradients(md, f, only(dirs), states)]
+        else
+            [v[nodes] for v in _nodal_higher_derivs(md, f, dirs, states)]
+        end
         return isempty(tshape) ? only(rows) : _stack(A, f, rows)
     end
     pts, pshape = _points(md, xs)
     ph = _located(A, pts, outside)
     out = Matrix{eltype(eltype(states))}(undef, length(states), length(pts))
-    for (k, U) in enumerate(states)
-        out[k, :] .= g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
-            _point_gradient(ph, md, f, g[2], U)
+    if isempty(dirs)
+        for (k, U) in enumerate(states)
+            out[k, :] .= Ferrite.evaluate_at_points(ph, _dh(md), U, f.name)
+        end
+    elseif length(dirs) == 1
+        d = only(dirs)
+        for (k, U) in enumerate(states)
+            out[k, :] .= _point_gradient(ph, md, f, d, U)
+        end
+    else
+        proj = _field_projector(md, f)
+        for (k, U) in enumerate(states)
+            out[k, :] .= Ferrite.evaluate_at_points(ph, proj.dh, _project_deriv(md, f, dirs, U, proj), f.name)
+        end
     end
     return _shaped(out, tshape, pshape, _time_last(md, f))
 end
@@ -654,7 +789,7 @@ function (A::FEMTimeSolution)(args::Vararg{_CallArg}; dv = nothing, outside::Sym
         )
         return map(d -> A(args...; dv = d, outside), A.dvs)
     end
-    f, g = _dvfield(A, dv)
+    f, time_order, dirs = _dvfield(A, dv)
     compiled = f === nothing ? _compile_observed(A, dv) : nothing
     last_ = f === nothing ? _observed_time_last(A, dv, compiled) : _time_last(md, f)
     t = isempty(args) ? nothing : last_ ? last(args) : first(args)
@@ -663,22 +798,22 @@ function (A::FEMTimeSolution)(args::Vararg{_CallArg}; dv = nothing, outside::Sym
     )
     xs = last_ ? Base.front(args) : Base.tail(args)
     ts = _axis(t)
-    states = [_dofs_at(A, tk) for tk in ts]
+    states = [_dofs_at(A, tk, time_order) for tk in ts]
     tshape = t isa AbstractVector ? (length(t),) : ()
     f === nothing && return _evaluate_observed(A, ts, states, tshape, xs, compiled, last_, outside)
-    return _evaluate(A, states, tshape, xs, f, g, outside)
+    return _evaluate(A, states, tshape, xs, f, dirs, outside)
 end
 
 function (A::FEMSteadySolution)(xs::Vararg{_CallArg}; dv = nothing, outside::Symbol = :nan)
     dv === nothing && return map(d -> A(xs...; dv = d, outside), A.dvs)
-    f, g = _dvfield(A, dv)
+    f, _, dirs = _dvfield(A, dv)
     f === nothing && return _evaluate_observed(A, nothing, _states(A), (), xs, _compile_observed(A, dv), false, outside)
-    return _evaluate(A, _states(A), (), xs, f, g, outside)
+    return _evaluate(A, _states(A), (), xs, f, dirs, outside)
 end
 
 # Observed expressions (spec O9). Without `mtkcompile` there are no observed equations, so an
 # expression is compiled once with `build_function` into a scalar function of its leaves (the
-# fields, their first spatial derivatives, time and the coordinates) and broadcast over the
+# fields, their derivatives, time and the coordinates) and broadcast over the
 # leaves' values at every vertex or point; parameters are replaced by their PDESystem values.
 _is_expression(s) = SymbolicUtils.iscall(s) && !(SymbolicUtils.operation(s) isa Symbolics.Differential)
 
@@ -698,13 +833,16 @@ function _observed_leaves!(terms, params, A, dv, ex)
         terms[ex] = :time
     elseif any(x -> isequal(ex, Symbolics.unwrap(x)), md.x̄)
         terms[ex] = :coord
-    elseif _gradkey(md, ex) !== nothing
+    elseif _derivkey(md, ex) !== nothing
         terms[ex] = :field
     elseif SymbolicUtils.iscall(ex) && SymbolicUtils.operation(ex) isa Symbolics.Differential
-        inner = Symbolics.unwrap(only(SymbolicUtils.arguments(ex)))
+        inner = ex
+        while SymbolicUtils.iscall(inner) && SymbolicUtils.operation(inner) isa Symbolics.Differential
+            inner = Symbolics.unwrap(only(SymbolicUtils.arguments(inner)))
+        end
         f = _fieldinfo(md, inner)
         f === nothing || _piece_arg(inner) !== nothing || _check_field_call(dv, inner, f)
-        _observed_error(dv, "$ex is not a first spatial derivative of a dependent variable, the only derivatives an expression accepts")
+        _observed_error(dv, "$ex is not a derivative of a dependent variable with respect to $(join(A.ivs, ", "))")
     elseif (f = _fieldinfo(md, ex)) !== nothing
         _piece_arg(ex) === nothing ||
             _observed_error(dv, "it contains the trace $ex; an expression is evaluated at every vertex, so write $(f.dv) instead")
@@ -739,7 +877,7 @@ end
 # One call of `fn` per entry of an array of size `shape`; `values` broadcast against it.
 _broadcast_observed(fn, shape, values) = broadcast((_, v...) -> fn(v...), falses(shape), values...)
 
-_leaf_field(md, term) = (g = _gradkey(md, term); g === nothing ? _fieldinfo(md, term) : g[1])
+_leaf_field(md, term) = (dk = _derivkey(md, term); dk === nothing ? _fieldinfo(md, term) : dk[1])
 
 # Whether time goes last in the arrays of an expression: as its dependent variables declare or,
 # when it names none, as all those of the system do.
@@ -774,8 +912,10 @@ function _evaluate_observed(A::FEMSolution, ts, states, tshape, xs, (fn, terms, 
     function value(term, kind)
         kind === :time && return ts
         kind === :coord && return permutedims(coords[findfirst(x -> isequal(term, Symbolics.unwrap(x)), md.x̄)][inside])
-        f = _leaf_field(md, term)
-        v = _evaluate(A, states, (nt,), xs, f, _gradkey(md, term), outside)
+        dk = _derivkey(md, term)
+        f, time_order, dirs = dk === nothing ? (_fieldinfo(md, term), 0, Int[]) : dk
+        term_states = time_order == 0 ? states : [_dofs_at(A, tk, time_order) for tk in ts]
+        v = _evaluate(A, term_states, (nt,), xs, f, dirs, outside)
         return (
             _time_last(md, f) ? permutedims(reshape(v, length(lost), nt)) :
                 reshape(v, nt, length(lost))

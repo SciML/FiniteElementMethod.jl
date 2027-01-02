@@ -129,15 +129,23 @@ inside(grid, px, py) = PointEvalHandler(grid, [Vec(px, py)]; warn = false).cells
     build_bytes = @allocated FiniteElementMethod._gradient_projector(sol.disc_data, field)
     @test @allocated(sol[Dx(U)]) < 3 * build_bytes + nt * @allocated(FiniteElementMethod._nodal_gradient(sol.disc_data, field, 1, sol.original_sol.u[1], projector))
     @test size(sol[Dy(U)]) == (nt, nv)
+    @test size(sol[Dx(Dx(U))]) == (nt, nv)
+    @test size(sol[Dy(Dy(U))]) == (nt, nv)
+    @test size(sol[Differential(t)(U)]) == (nt, nv)
+    @test isfinite(sol(1.0, 0.2, 0.3; dv = Dy(Dy(U))))
+    @test sol(sol.t[k], Γ; dv = Dx(U)) ≈ sol[Dx(U)][k, nodes] atol = 1.0e-12
+    @test sol(sol.t[k], Γ; dv = Dy(Dy(U))) ≈ sol[Dy(Dy(U))][k, nodes] atol = 1.0e-12
+    @test sol(sol.t[k], Γ; dv = Differential(t)(U)) ≈ sol[Differential(t)(U)][k, nodes] atol = 1.0e-12
+    @test size(sol(Float64[], Γ; dv = Dx(U))) == (0, length(nodes))
+    @variables z
     err = try
-        sol[Dy(Dy(U))]
+        sol[Differential(z)(U)]
     catch e
         e
     end
     @test err isa ArgumentError
-    @test occursin("first", sprint(showerror, err))
-    @test_throws ArgumentError sol[Differential(t)(U)]
-    @test_throws ArgumentError sol(1.0, 0.2, 0.3; dv = Dy(Dy(U)))
+    @test occursin("is not a key of this solution", sprint(showerror, err))
+    @test_throws ArgumentError sol(1.0, 0.2, 0.3; dv = Differential(z)(U))
 
     flux = normal_flux(sol, U, Γ)
     @test size(flux) == (nt, 8)
@@ -692,6 +700,142 @@ end
             end
         end
     end
+end
+
+@testset "Higher spatial, time, mixed derivatives and derivative traces" begin
+    # u = x^2 + 3xy + 2y^2 + 4t + t^3 is in P2, so iterated L2 projection reproduces its
+    # second spatial derivatives to rounding and DFBDF's dense output reproduces ∂ₜu and ∂ₜ²u.
+    t = t_nounits
+    @variables x y z u(..)
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    Ω = MeshDomain(generate_grid(Triangle, (4, 4), Vec(0.0, 0.0), Vec(1.0, 1.0)))
+    sides = boundarypiece.(Ω, (:left, :right, :bottom, :top))
+    left = first(sides)
+    U = u(t, x, y)
+    exact = x^2 + 3x * y + 2y^2 + 4t + t^3
+    eq = Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U)) + 3t^2 - 2
+    bcs = [[u(t, Γ) ~ exact for Γ in sides]; u(0, x, y) ~ x^2 + 3x * y + 2y^2]
+    @named pdesys = PDESystem([eq], bcs, [(x, y) ∈ Ω, t ∈ DomainSets.Interval(0.0, 1.0)], [t, x, y], [U], [])
+    disc = FEMDiscretization(Ω, t; spaces = Dict(u => P2))
+    sol = solve(discretize(pdesys, disc), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+    disc_nondense = FEMDiscretization(Ω, t; spaces = Dict(u => P2), saveat = 0.25)
+    sol_nondense = solve(discretize(pdesys, disc_nondense), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test !sol_nondense.dense
+    @test_throws "dense solution" sol_nondense[Dt(U)]
+    @test_throws "dense solution" sol_nondense(0.5, 0.3, 0.7; dv = Dt(U))
+    @test_throws "dense solution" sol_nondense[Dt(Dt(U))]
+    nodes = piece_nodes(sol, left)
+    nt, nv = length(sol.t), length(sol[x])
+
+    # Higher spatial derivatives at vertices, interior points and boundary traces.
+    @test size(sol[Dx(Dx(U))]) == (nt, nv)
+    @test sol[Dx(Dx(U))] ≈ fill(2.0, nt, nv) atol = 1.0e-7
+    @test sol[Dy(Dy(U))] ≈ fill(4.0, nt, nv) atol = 1.0e-7
+    @test sol[Dx(Dy(U))] ≈ fill(3.0, nt, nv) atol = 1.0e-7
+    @test sol[Dy(Dx(U))] ≈ fill(3.0, nt, nv) atol = 1.0e-7
+    @test sol(0.5, 0.3, 0.7; dv = Dx(Dx(U))) ≈ 2.0 atol = 1.0e-7
+    @test sol(0.5, 0.3, 0.7; dv = Dx(Dy(U))) ≈ 3.0 atol = 1.0e-7
+    @test isnan(sol(0.5, 1.5, 0.5; dv = Dx(Dx(U))))
+    @test sol(0.5, left; dv = Dx(U)) ≈ 3 .* sol[y][nodes] atol = 1.0e-7
+    @test sol(0.5, left; dv = Dx(Dx(U))) ≈ fill(2.0, length(nodes)) atol = 1.0e-7
+    @test sol(sol.t, left; dv = Dx(U)) ≈ sol[Dx(U)][:, nodes] atol = 1.0e-12
+    @test size(sol(Float64[], left; dv = Dx(Dx(U)))) == (0, length(nodes))
+
+    # Time derivatives (first and second) at saved times, interpolated times and boundary traces.
+    # Skip DFBDF's ~1e-11 startup steps, where solver noise divided by dt (and dt^2) dominates.
+    later = findall(>=(0.1), sol.t)
+    @test !isempty(later)
+    @test maximum(abs, sol[Dt(U)][later, :] .- repeat(4 .+ 3 .* sol.t[later] .^ 2, 1, nv)) <= 1.0e-7
+    @test sol[Dt(U)][end, :] ≈ fill(7.0, nv) atol = 1.0e-8
+    # OrdinaryDiffEqBDF's Val{2} interpolant zeros out algebraic (`differential_vars == false`) dofs,
+    # so check ∂ₜ²u on interior nodes where the PDE holds differentially.
+    interior = findall(i -> 0 < sol[x][i] < 1 && 0 < sol[y][i] < 1, 1:nv)
+    @test maximum(abs, sol[Dt(Dt(U))][later, interior] .- repeat(6 .* sol.t[later], 1, length(interior))) <= 1.0e-4
+    @test sol(0.5, 0.3, 0.7; dv = Dt(U)) ≈ 4.75 atol = 1.0e-5
+    @test sol(0.5, 0.3, 0.7; dv = Dt(Dt(U))) ≈ 3.0 atol = 1.0e-4
+    @test sol(0.5, left; dv = Dt(U)) ≈ fill(4.75, length(nodes)) atol = 1.0e-5
+
+    # Observed expressions combining higher spatial and time derivatives.
+    @test sol[Dx(Dx(U)) + Dy(Dy(U))] ≈ fill(6.0, nt, nv) atol = 1.0e-7
+    @test maximum(abs, sol[Dt(U) - (Dx(Dx(U)) + Dy(Dy(U)))][later, :] .- repeat(3 .* sol.t[later] .^ 2 .- 2, 1, nv)) <= 1.0e-7
+    @test sol(0.5, 0.3, 0.7; dv = Dt(U) + Dx(Dx(U))) ≈ 6.75 atol = 1.0e-5
+    @test sol(0.5, left; dv = Dx(U) + 1) ≈ 1 .+ 3 .* sol[y][nodes] atol = 1.0e-7
+
+    # Non-separable mixed space-time derivative: u = t * (x^2 + 2xy), so ∂ₜ∂ₓu = 2x + 2y.
+    U_mix = u(t, x, y)
+    eq_mix = Dt(U_mix) ~ Dx(Dx(U_mix)) + Dy(Dy(U_mix)) + (x^2 + 2x * y - 2t)
+    bcs_mix = [[u(t, Γ) ~ t * (x^2 + 2x * y) for Γ in sides]; u(0, x, y) ~ 0]
+    @named sys_mix = PDESystem([eq_mix], bcs_mix, [(x, y) ∈ Ω, t ∈ DomainSets.Interval(0.0, 1.0)], [t, x, y], [U_mix], [])
+    sol_mix = solve(discretize(sys_mix, disc), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+    expected_mix = 2 .* sol_mix[x] .+ 2 .* sol_mix[y]
+    @test sol_mix[Dt(Dx(U_mix))][end, :] ≈ expected_mix atol = 1.0e-5
+    @test sol_mix[Dx(Dt(U_mix))][end, :] ≈ expected_mix atol = 1.0e-5
+    @test sol_mix(0.5, 0.3, 0.7; dv = Dt(Dx(U_mix))) ≈ 2.0 atol = 1.0e-5
+    @test sol_mix(0.5, 0.3, 0.7; dv = Dx(Dt(U_mix))) ≈ 2.0 atol = 1.0e-5
+
+    # Steady higher spatial derivatives and derivative trace; time derivative is still rejected.
+    grid_s = with_inlet(square_grid(4))
+    dh_s = DofHandler(grid_s)
+    add!(dh_s, :u, P2)
+    close!(dh_s)
+    U_s = zeros(ndofs(dh_s))
+    apply_analytical!(U_s, dh_s, :u, p -> p[1]^2 + 3p[1] * p[2] + 2p[2]^2)
+    sol_s, syms_s = steady_from_dofs(dh_s, (; u = P2), U_s)
+    Us = syms_s.u(syms_s.x, syms_s.y)
+    Dxs, Dys = Differential(syms_s.x), Differential(syms_s.y)
+    @test sol_s[Dxs(Dxs(Us))] ≈ fill(2.0, length(sol_s[syms_s.x])) atol = 1.0e-10
+    @test sol_s[Dxs(Dys(Us))] ≈ fill(3.0, length(sol_s[syms_s.x])) atol = 1.0e-10
+    @test sol_s(0.3, 0.7; dv = Dxs(Dxs(Us))) ≈ 2.0 atol = 1.0e-10
+    @test sol_s(syms_s.Γ; dv = Dxs(Us)) ≈ 3 .* sol_s[syms_s.y][piece_nodes(sol_s, syms_s.Γ)] atol = 1.0e-10
+    @test_throws ArgumentError sol_s[Differential(t)(Us)]
+    @test_throws ArgumentError sol_s(0.3, 0.7; dv = Differential(t)(Us))
+    @test_throws ArgumentError sol_s[Differential(t)(Us) + 1]
+    @test_throws ArgumentError sol_s[Dxs(Dxs(syms_s.u(0, syms_s.y)))]
+
+    # Complex higher spatial derivatives.
+    grid_c = square_grid(3)
+    dh_c = DofHandler(grid_c)
+    add!(dh_c, :u, P2)
+    close!(dh_c)
+    a, b = 1.0 + 2.0im, 3.0 - 1.0im
+    Uc = zeros(ComplexF64, ndofs(dh_c))
+    apply_analytical!(Uc, dh_c, :u, p -> a * p[1]^2 + b * p[1] * p[2])
+    sol_c, syms_c = steady_from_dofs(dh_c, (; u = P2), Uc)
+    Ucs = syms_c.u(syms_c.x, syms_c.y)
+    Dxc, Dyc = Differential(syms_c.x), Differential(syms_c.y)
+    @test sol_c[Dxc(Dxc(Ucs))] ≈ fill(2a, getnnodes(grid_c)) atol = 1.0e-12
+    @test sol_c[Dxc(Dyc(Ucs))] ≈ fill(b, getnnodes(grid_c)) atol = 1.0e-12
+    @test sol_c(0.3, 0.6; dv = Dxc(Dxc(Ucs))) ≈ 2a atol = 1.0e-12
+
+    # dirichlet = :eliminate: prescribed dofs carry zero time derivative, not the Dirichlet datum.
+    eq_el = Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U))
+    bcs_el = [[u(t, Γ) ~ 10.0 for Γ in sides]; u(0, x, y) ~ 10.0]
+    @named sys_el = PDESystem([eq_el], bcs_el, [(x, y) ∈ Ω, t ∈ DomainSets.Interval(0.0, 0.5)], [t, x, y], [U], [])
+    disc_el = FEMDiscretization(Ω, t; dirichlet = :eliminate)
+    sol_el = solve(discretize(sys_el, disc_el), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test maximum(abs, sol_el[Dt(U)]) <= 1.0e-10
+    @test maximum(abs, sol_el(0.25, left; dv = Dt(U))) <= 1.0e-10
+
+    # Time-last orientation for higher spatial, time derivatives and derivative traces.
+    Ul = u(x, y, t)
+    eq_l = Dt(Ul) ~ Dx(Dx(Ul)) + Dy(Dy(Ul)) + 3t^2 - 2
+    bcs_l = [[u(Γ, t) ~ exact for Γ in sides]; u(x, y, 0) ~ x^2 + 3x * y + 2y^2]
+    @named sys_l = PDESystem([eq_l], bcs_l, [(x, y) ∈ Ω, t ∈ DomainSets.Interval(0.0, 1.0)], [t, x, y], [Ul], [])
+    sol_l = solve(discretize(sys_l, disc), DFBDF(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test size(sol_l[Dx(Dx(Ul))]) == (nv, nt)
+    @test sol_l[Dx(Dx(Ul))] ≈ fill(2.0, nv, nt) atol = 1.0e-7
+    later_l = findall(>=(0.1), sol_l.t)
+    @test !isempty(later_l)
+    @test maximum(abs, sol_l[Dt(Ul)][:, later_l] .- repeat(permutedims(4 .+ 3 .* sol_l.t[later_l] .^ 2), nv, 1)) <= 1.0e-7
+    @test sol_l[Dt(Ul)][:, end] ≈ fill(7.0, nv) atol = 1.0e-8
+    @test sol_l(left, 0.5; dv = Dx(Ul)) ≈ 3 .* sol_l[y][nodes] atol = 1.0e-7
+
+    # Derivatives with respect to an unknown variable are still rejected.
+    @test_throws ArgumentError sol[Differential(z)(U)]
+    @test_throws ArgumentError sol(0.5, 0.3, 0.7; dv = Differential(z)(U))
+    @test_throws ArgumentError sol[Differential(z)(U) + 1]
+    @test_throws ArgumentError sol[Dx(Dx(u(0, x, y)))]
+    @test_throws ArgumentError sol[Dx(Dx(u(0, x, y))) + 1]
 end
 
 @testset "The solution precompile workload runs" begin
