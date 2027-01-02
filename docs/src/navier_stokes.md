@@ -99,7 +99,7 @@ the benchmark), not the benchmark's amplitudes or lift oscillation.
   When plain UMFPACK leaves too large a linear residual, use `DFG_REFINED_LINSOLVE`, which is
   `UMFPACKFactorization(control = (; irstep = 2))` and adds two steps of iterative refinement.
   Select it with `dfg_solve(; h, hc, alg = DFBDF(linsolve = DFG_REFINED_LINSOLVE))`.
-  The [axisymmetric swirl example](axisymmetric_swirl.md#discretization-and-solve) measures how the
+  The [axisymmetric swirl example](@ref "Discretization and solve") measures how the
   relative residual and factorization cost vary by problem. Compare residuals on representative
   Newton systems when choosing solver settings.
 
