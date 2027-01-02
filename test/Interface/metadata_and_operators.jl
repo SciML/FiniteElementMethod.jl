@@ -1,6 +1,6 @@
 # The data API for callers that build their own system around the discretization: `facet_dofs`, `dof_coordinates` and
 # `cell_dofs` read the index data of a problem's `FEMMetadata` (its `problem_type`), and `FiniteElementMethod.operators`
-# returns the assembled mass and stiffness matrices and the load vector as plain data.
+# returns the assembled matrices, load and nonlinear callbacks as plain data.
 using FiniteElementMethod, ModelingToolkit, DomainSets, OrdinaryDiffEqBDF, Test
 using SciMLBase: SciMLBase
 using Ferrite: generate_grid, Triangle, Vec

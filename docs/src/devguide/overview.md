@@ -146,9 +146,11 @@ from `p` with `getp`. Two kinds of parameter therefore behave differently:
     problem in which one has been changed throws an `ArgumentError` when it is solved
     (`assembled_parameter_check` in `numeric_dae.jl`).
 
-The steady path has no `System`: `_steady_problem` gives its `NonlinearFunction` a small
+The steady numeric path has no `System`: `_steady_problem` gives its `NonlinearFunction` a small
 `SteadyParameters` symbolic container instead, so that `remake(prob; p = [k => 3.0])` reaches
-the same check of the `PDESystem`'s parameters.
+the same check of the `PDESystem`'s parameters. `symbolic_discretize` builds the equivalent
+time-independent `System` of the same assembled operators separately; its parameter container is
+not used numerically.
 
 To read the generated code of a kernel, pass `expression = Val(true)` to
 [`emit_kernels`](@ref) or [`emit_dirichlet`](@ref); they then return the `Expr` in place of

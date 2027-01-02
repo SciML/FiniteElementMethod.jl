@@ -55,15 +55,29 @@ const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
         ) SciMLBase.symbolic_discretize(pdesys, disc, 1, 2)
     end
 
-    # The steady path builds its NonlinearProblem from a bare NonlinearFunction, with no System to return.
     @testset "steady discretization" begin
         @named steady = PDESystem(
             [Dx(Dx(u(x, y))) + Dy(Dy(u(x, y))) ~ 0], [u(Γ) ~ 0 for Γ in sides], [(x, y) ∈ Ω], [x, y], [u(x, y)], []
         )
-        @test discretize(steady, FEMDiscretization(Ω)).f.sys === nothing
-        @test_throws ArgumentError(
-            "a steady FEMDiscretization builds no symbolic System, so it has no symbolic_discretize; " *
-                "call discretize(pdesys, disc) for its NonlinearProblem"
-        ) SciMLBase.symbolic_discretize(steady, FEMDiscretization(Ω))
+        sys, tspan = SciMLBase.symbolic_discretize(steady, FEMDiscretization(Ω))
+        @test sys isa ModelingToolkit.System
+        @test tspan === nothing
+        @test ModelingToolkit.get_iv(sys) === nothing
+        md = ModelingToolkit.getmetadata(sys, ProblemTypeCtx, nothing)
+        @test md isa FEMMetadata
+        @test md.metadata[] === sys
+        @test length(equations(sys)) == length(md.fields)
+        @test isequal(unknowns(sys), [f.unknown for f in md.fields])
+        @test any(p -> nameof(p) === :Kop, ModelingToolkit.parameters(sys))
+        @test any(p -> nameof(p) === :Fop, ModelingToolkit.parameters(sys))
+        @test !any(p -> nameof(p) === :Mop, ModelingToolkit.parameters(sys))
+
+        nonlinear = Dx((1 + u(x, y)^2) * Dx(u(x, y))) + Dy((1 + u(x, y)^2) * Dy(u(x, y))) ~ 10 * (1 + x + 2y)
+        @named steady_nl = PDESystem(
+            [nonlinear], [u(Γ) ~ 1 + x + 2y for Γ in sides], [(x, y) ∈ Ω], [x, y], [u(x, y)], []
+        )
+        nlsys, nlspan = SciMLBase.symbolic_discretize(steady_nl, FEMDiscretization(Ω))
+        @test nlspan === nothing
+        @test any(p -> nameof(p) === :Nop, ModelingToolkit.parameters(nlsys))
     end
 end

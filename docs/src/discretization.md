@@ -29,9 +29,10 @@ ferrite_grid
 ```
 
 `discretize(pdesys, disc)` returns the `DAEProblem` of the discretization (the `NonlinearProblem` of a steady one, see [Steady problems](@ref)). `symbolic_discretize(pdesys, disc)`
-returns `(sys, tspan)`, where `sys` is the array-residual `System` attached to that problem
-(see [`FiniteElementMethod.fem_system`](@ref)): one block equation per field over the
-assembled operators, not scalar equations per node as MethodOfLines returns.
+returns `(sys, tspan)`, where `sys` is the array-residual `System` of the same assembled
+operators (see [`FiniteElementMethod.fem_system`](@ref)): one block equation per field, not
+scalar equations per node as MethodOfLines returns. A steady discretization has no time span,
+so it returns `(sys, nothing)` for the time-independent nonlinear system.
 
 ## Supported conditions
 

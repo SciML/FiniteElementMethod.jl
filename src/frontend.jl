@@ -422,15 +422,31 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
     M, K, F = copy(space.pattern), copy(space.pattern), zeros(n)
     assemble_linear!(M, K, F, ctx, static, pvals; t = t0)
     load = isempty(dynamic) ? F : (out, t) -> (assemble_sources!(out, _fresh_values(ctx), dynamic, pvals, t); out .+= F)
-    nonlinear = any(k -> k.kind === :nonlinear, kernels) ?
-        FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern), pvals) : nothing
+    nlop = any(k -> k.kind === :nonlinear, kernels) ? NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern) : nothing
+    nonlinear = nlop === nothing ? nothing : FEMNonlinear(nlop, pvals)
     coords = _dof_coordinates(space)
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
     ops = FEMOperators(
         M, K, load, [name => field_range(space, name) for name in names];
         prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
     )
-    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet)
+    N = J_N = nothing
+    if nlop !== nothing
+        raw_nonlinear = FEMNonlinear(nlop, pvals, falses(n))
+        N = let nonlinear = raw_nonlinear
+            (out, u, t) -> nonlinear_residual!(out, nonlinear, u, t)
+        end
+        J_N = let nonlinear = raw_nonlinear
+            function (J, u, t)
+                nonzeros(J) .= 0
+                return add_nonlinear_jacobian!(J, nonlinear, u, t)
+            end
+        end
+    end
+    raw = (;
+        M, K, load, N, J_N, prescribed = prescribed_dofs(space),
+        dirichlet_values = timedep_dirichlet ? values! : values0,
+    )
     return ops, coords, raw
 end
 
@@ -761,9 +777,10 @@ problem's `problem_type`) attached for rebuilding the solution; `tspan` is the t
 so the reserved keywords raise the same `ArgumentError`. Further positional arguments raise an
 `ArgumentError`.
 
-A steady `disc` (no time variable) raises an `ArgumentError`: its `NonlinearProblem` is built
-from a numeric `NonlinearFunction` with no `System`, so there is no symbolic system describing
-it; call `discretize(pdesys, disc)` for the `NonlinearProblem`.
+A steady `disc` (no time variable) returns `(sys, nothing)`: `sys` is the completed
+time-independent `System` of the nonlinear residual `K u + N(u) - F`, built from the same
+operators as the `NonlinearProblem`, whose numeric function still carries no `System` itself.
+Keywords of a steady call are validated but do not change the system.
 """
 function SciMLBase.symbolic_discretize(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization, args...; kwargs...)
     isempty(args) || throw(
@@ -771,12 +788,16 @@ function SciMLBase.symbolic_discretize(pdesys::ModelingToolkit.PDESystem, disc::
             "symbolic_discretize(pdesys, disc; kwargs...) takes no further positional arguments; got $(length(args))"
         )
     )
-    disc.time === nothing && throw(
-        ArgumentError(
-            "a steady FEMDiscretization builds no symbolic System, so it has no symbolic_discretize; " *
-                "call discretize(pdesys, disc) for its NonlinearProblem"
+    if disc.time === nothing
+        _check_reserved(kwargs)
+        parts = _lower(pdesys, disc)
+        sys, _, _ = fem_system(
+            parts.ops, nothing;
+            unknowns = parts.unknowns, metadata = parts.md, name = parts.name, parameters = parts.parameters,
         )
-    )
+        PDEBase.add_metadata!(parts.md, sys)
+        return sys, nothing
+    end
     prob = SciMLBase.discretize(pdesys, disc; kwargs...)
     return prob.f.sys, prob.tspan
 end
@@ -785,26 +806,30 @@ end
     operators(pdesys::PDESystem, disc::FEMDiscretization; periodic_identification = false) -> NamedTuple
 
 The assembled Galerkin operators of `discretize(pdesys, disc)` as plain data, for a caller that
-builds its own system around them (such as a component with boundary ports). Returns
+builds its own system around them (such as a component with boundary ports). They represent
+`M du + K u + N(u, t) = F(t)` before any Dirichlet row is replaced. Returns
 
-  - `M`, `K`: the mass and stiffness matrices with one sparsity pattern, before any Dirichlet row
-    is replaced, so a caller can impose its own conditions or read reactions from them;
-  - `F`: the load vector, the volume sources and natural boundary data, without Dirichlet values;
+  - `M`, `K`: the mass and stiffness matrices with one sparsity pattern, so a caller can impose
+    its own conditions or read reactions from them;
+  - `F`: the volume sources and natural boundary data, without Dirichlet values. It is a vector
+    when they are independent of time and a callback `(out, t) -> out` overwriting `out` with
+    `F(t)` when a source depends on time;
   - `fields`: `name => dof range` per field, in declared order;
   - `differential_vars`: rows of `M` with a nonzero entry;
   - `prescribed`, `dirichlet_values`: the dofs of the `PDESystem`'s Dirichlet conditions and
-    their values (the rows `M` and `K` would have replaced);
+    their values (the rows `M` and `K` would have replaced). `dirichlet_values` is a vector when
+    they are constant in time and a callback `(out, t) -> out` when they are not;
   - `u0`: the initial dof vector, with the Dirichlet values on the prescribed dofs. It always has
     every dof, also under `dirichlet = :eliminate`, where the `DAEProblem`'s own `u0` holds the
     free dofs only;
   - `metadata`: the [`FEMMetadata`](@ref), for [`facet_dofs`](@ref),
     [`dof_coordinates`](@ref) and [`cell_dofs`](@ref).
 
-It is the linear, time-independent case only, and anything else raises an `ArgumentError`: a
-nonlinear term ("operators returns linear operators only, but the PDESystem has nonlinear
-terms"), a time-dependent source ("operators needs time-independent sources, but a source
-depends on time") and time-dependent Dirichlet data ("operators needs Dirichlet data that are
-constant in time"). Parameters are substituted by their values, as for the `DAEProblem`.
+A system with nonlinear terms has two further fields: `N(out, u, t)` overwrites `out` with the
+nonlinear residual `N(u, t)`, and `J_N(J, u, t)` overwrites `J` with its tangent `∂N/∂u`. `J`
+must have the sparsity pattern of `K` (for example `copy(ops.K)`). Both are over all dofs,
+before Dirichlet row replacement or periodic condensation. Parameters are substituted by their
+values, as for the `DAEProblem`.
 
 By default a periodic condition `u(t, Γa) ~ u(t, Γb)` that ties dofs raises an `ArgumentError`
 ("operators does not support periodic conditions"); a pair whose dofs are all prescribed ties
@@ -819,7 +844,9 @@ in two further fields, after those above:
   - `tied`: the sorted dofs that are not the master of their periodic class, including the prescribed
     members of a class beyond its master.
 
-`P' * M * P`, `P' * K * P` and `P' * F` are the periodic system. It is the condensation `discretize`
+`P' * M * P`, `P' * K * P` and the condensed load (`P' * F` for a vector, or `P' * F(out, t)`
+inside the callback) are the periodic linear system; a nonlinear part condenses as `P' * N(P * u, t)`
+with tangent `P' * J_N(P * u, t) * P`. It is the condensation `discretize`
 uses: the row of each tied dof is added to its master's row (`discretize` then replaces the tied
 row by `u_tied - u_master`, and skips the sum into a prescribed master, whose row the Dirichlet
 condition replaces). Dirichlet conditions are not imposed on `P' * K * P`: a master is a prescribed
@@ -835,10 +862,7 @@ each prescribed value. The free equations can therefore differ.
 """
 function operators(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; periodic_identification::Bool = false)
     parts = _lower(pdesys, disc)
-    (; M, K, load, nonlinear, prescribed, dirichlet_values, timedep_dirichlet) = parts.raw
-    nonlinear && throw(ArgumentError("operators returns linear operators only, but the PDESystem has nonlinear terms"))
-    load isa AbstractVector || throw(ArgumentError("operators needs time-independent sources, but a source depends on time"))
-    timedep_dirichlet && throw(ArgumentError("operators needs Dirichlet data that are constant in time"))
+    (; M, K, load, N, J_N, prescribed, dirichlet_values) = parts.raw
     periodic_identification || isempty(parts.md.space.ties) ||
         throw(ArgumentError("operators does not support periodic conditions; use discretize, or pass periodic_identification = true"))
     differential_vars = falses(size(M, 1))
@@ -847,17 +871,36 @@ function operators(pdesys::ModelingToolkit.PDESystem, disc::FEMDiscretization; p
     end
     md = parts.md
     fields = [f.name => field_range(md.space, f.name) for f in md.fields]
+    F = load isa AbstractVector ? copy(load) : load
+    g = dirichlet_values isa AbstractVector ? copy(dirichlet_values) : dirichlet_values
     ops = (;
-        M = copy(M), K = copy(K), F = copy(load), fields, differential_vars, prescribed = copy(prescribed),
-        dirichlet_values = copy(dirichlet_values), u0 = parts.full_u0, metadata = md,
+        M = copy(M), K = copy(K), F, fields, differential_vars, prescribed = copy(prescribed),
+        dirichlet_values = g, u0 = parts.full_u0, metadata = md,
     )
+    N === nothing || (ops = merge(ops, (; N, J_N)))
     periodic_identification || return ops
     ties = class_ties(md.space.ties, md.space.classes)
-    u0, dirichlet_values = copy(ops.u0), ops.dirichlet_values
+    u0 = copy(ops.u0)
     position = Dict(d => i for (i, d) in enumerate(prescribed))
-    for (member, master) in ties
-        u0[member] = u0[master]
-        haskey(position, member) && (dirichlet_values[position[member]] = dirichlet_values[position[master]])
+    if ops.dirichlet_values isa AbstractVector
+        dirichlet_values = copy(ops.dirichlet_values)
+        for (member, master) in ties
+            u0[member] = u0[master]
+            haskey(position, member) && (dirichlet_values[position[member]] = dirichlet_values[position[master]])
+        end
+    else
+        for (member, master) in ties
+            u0[member] = u0[master]
+        end
+        value_ties = [(position[member], position[master]) for (member, master) in ties if haskey(position, member)]
+        base_values = ops.dirichlet_values
+        dirichlet_values = function (out, t)
+            base_values(out, t)
+            for (member, master) in value_ties
+                out[member] = out[master]
+            end
+            return out
+        end
     end
     isempty(ties) || (md = FEMMetadata(md.space, md.time, md.x̄, md.fields, md.pieces, md.pdesys; u0 = copy(u0), md.elimination))
     return merge(ops, (; u0, metadata = md, P = periodic_projection(size(M, 1), ties), tied = sort!(first.(ties))))
