@@ -32,8 +32,8 @@ const DERIVED_MESSAGES = (
     tspan = "keyword `tspan` cannot be passed: the time span is the time domain of the PDESystem; change that domain to change it",
     u0 = "keyword `u0` cannot be passed: the initial state comes from the PDESystem's initial conditions " *
         "(a steady problem starts from zero with its Dirichlet data); change those, or call remake(prob; u0 = ...) on the returned problem",
-    p = "keyword `p` cannot be passed: the parameter values are the PDESystem's parameter defaults; change those and " *
-        "discretize again (the operators are assembled at those values, so solve rejects remake(prob; p = ...))",
+    p = "keyword `p` cannot be passed: the parameter values are the PDESystem's parameter defaults; change them with " *
+        "remake(prob; p = ...) on the returned problem, which reassembles the operators that depend on them",
     differential_vars = "keyword `differential_vars` cannot be passed: which unknowns are differential is computed " *
         "from the weak form (the fields with a time derivative)",
 )

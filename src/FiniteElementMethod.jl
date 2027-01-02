@@ -16,12 +16,13 @@ using ForwardDiff: ForwardDiff
 using LinearAlgebra: I, dot, mul!, norm
 using ModelingToolkit: ModelingToolkit, @parameters, @variables, Differential, MTKParameters,
     ProblemTypeCtx, System, complete, getmetadata
+import NonlinearSolveFirstOrder
 using NonlinearSolveFirstOrder: NewtonRaphson
 using PDEBase: PDEBase
 using PrecompileTools: PrecompileTools
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunctions
 using SciMLBase: SciMLBase, DAEFunction, DAEProblem
-using SciMLBase.SymbolicIndexingInterface: SymbolicIndexingInterface, getp, parameter_index, variable_index
+using SciMLBase.SymbolicIndexingInterface: SymbolicIndexingInterface, getp, parameter_index, setp, variable_index
 using SparseArrays: SparseMatrixCSC, findnz, nonzeros, nzrange, rowvals, sparse
 using SymbolicUtils: SymbolicUtils
 using Symbolics: Symbolics, Equation, Num, @register_array_symbolic, substitute, unwrap

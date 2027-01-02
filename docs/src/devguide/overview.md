@@ -141,14 +141,13 @@ from `p` with `getp`. Two kinds of parameter therefore behave differently:
   - Replacing an operator parameter is supported, as `test/DAE/numeric_dae.jl` does: it builds
     `ops2` with [`FEMOperators`](@ref) from the new stiffness, which writes the Dirichlet and
     periodic rows, and calls `remake(prob; p = [sys.Kop => FiniteElementMethod.FEMOp(ops2.K)], ...)`.
-    The replacement is used as it is and needs the sparsity pattern of the original.
-  - The parameters of the `PDESystem` are substituted into the operators at assembly. A
-    problem in which one has been changed throws an `ArgumentError` when it is solved
-    (`assembled_parameter_check` in `numeric_dae.jl`).
+    The replacement needs the original sparsity pattern. Changing a PDE parameter rebuilds the
+    operators. A user-supplied load without an assembly stamp keeps the original parameter check.
+  - `discretize` supplies the reassembly callback to [`numeric_dae_problem`](@ref). Without it,
+    the residual rejects changed PDE parameters.
 
-The steady path has no `System`: `_steady_problem` gives its `NonlinearFunction` a small
-`SteadyParameters` symbolic container instead, so that `remake(prob; p = [k => 3.0])` reaches
-the same check of the `PDESystem`'s parameters.
+The steady path uses `SteadyParameters` for symbolic `remake`, including array pairs such as
+`q => [1.0, 2.0]`.
 
 To read the generated code of a kernel, pass `expression = Val(true)` to
 [`emit_kernels`](@ref) or [`emit_dirichlet`](@ref); they then return the `Expr` in place of

@@ -251,16 +251,26 @@ end
         @test norm(Matrix(J) - Jfd, Inf) <= 1.0e-7 * norm(Jfd, Inf)
     end
 
-    @testset "a parameter changed by remake is rejected, not ignored" begin
-        # The operators, the nonlinear one included, hold the values they were assembled with (spec §8.3).
+    @testset "remake reassembles a parameter inside a nonlinear coefficient, dirichlet = $mode" for mode in (:algebraic, :eliminate)
+        # u* = k(1 + x + 2y) and κ = 1 + k u². Then ∇·(κ ∇u*) = 10 k⁴ (1 + x + 2y), so u* is an exact
+        # steady solution in the P1 space. At k = 1 this is the source 10(1 + x + 2y). k = 3 is a
+        # different solution, so a residual that kept the operators assembled at k = 1 fails it.
         Ω = square()
-        eq = Dt(U) ~ Dx((1 + k * U^2) * Dx(U)) + Dy(Dy(U)) + (1 + x + 2y) - 2k * ustar * (1 + t)^2
-        prob = discretize(pdesystem([eq], [dirichlet(Ω); ic], Ω; ps = [k => 1.0]), FEMDiscretization(Ω, t))
-        sol = solve(prob, EXACT_ROWS; abstol = 1.0e-10, reltol = 1.0e-10)
-        @test nodal_error(sol, U, uexact) <= tol
-        @test SciMLBase.successful_retcode(solve(remake(prob; p = [k => 1.0]), EXACT_ROWS))
-        msg = "parameter k was 1.0 when the operators were assembled but is 3.0 in this problem; operators are not reassembled for new parameter values, so build a new problem with discretize(pdesys, disc)"
-        @test_throws ArgumentError(msg) solve(remake(prob; p = [k => 3.0]), EXACT_ROWS)
+        φ = 1 + x + 2y
+        eq = Dx((1 + k * u(x, y)^2) * Dx(u(x, y))) + Dy((1 + k * u(x, y)^2) * Dy(u(x, y))) ~ 10 * k^4 * φ
+        bcs = [u(Γ) ~ k * φ for Γ in sides(Ω)]
+        @named steady = PDESystem([eq], bcs, [(x, y) ∈ Ω], [x, y], [u(x, y)], [k => 1.0])
+        prob = discretize(steady, FEMDiscretization(Ω; dirichlet = mode))
+        sol1 = solve(prob, NewtonRaphson(); abstol = 1.0e-12)
+        sol3 = solve(remake(prob; p = [k => 3.0]), NewtonRaphson(); abstol = 1.0e-12)
+        @test SciMLBase.successful_retcode(sol1)
+        @test SciMLBase.successful_retcode(sol3)
+        pts = range(0.0, 1.0; length = 5)
+        err3 = maximum(abs(sol3(px, py; dv = u(x, y)) - 3 * (1 + px + 2py)) for px in pts, py in pts)
+        gap = maximum(abs(sol3(px, py; dv = u(x, y)) - sol1(px, py; dv = u(x, y))) for px in pts, py in pts)
+        @test err3 <= tol
+        @test gap > 0.5
+        @test SciMLBase.successful_retcode(solve(remake(prob; p = [k => 1.0]), NewtonRaphson(); abstol = 1.0e-12))
     end
 end
 

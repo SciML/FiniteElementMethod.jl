@@ -47,7 +47,7 @@ problem constructors alike. Six are set by the discretization itself and cannot 
 |:------------------- |:-------------------------------- |:------------------------------------------------------------------- |
 | `tspan`             | the time domain of the PDESystem | change that domain, `t ∈ Interval(t0, t1)`                          |
 | `u0`                | its initial conditions (steady: zero with the Dirichlet data) | change them, or `remake(prob; u0 = ...)` on the returned problem |
-| `p`                 | its parameter defaults           | change them and discretize again; the operators are assembled at those values, so `solve` rejects `remake(prob; p = ...)` |
+| `p`                 | its parameter defaults           | `remake(prob; p = ...)` on the returned problem, which reassembles the operators that depend on them |
 | `differential_vars` | the weak form: the fields with a time derivative | change the equations                              |
 
 The error message says the same, for example

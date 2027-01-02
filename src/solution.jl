@@ -159,7 +159,30 @@ end
 
 SciMLBase.PDETimeSeriesSolution(sol::SciMLBase.PDETimeSeriesSolution, ::FEMMetadata) = sol
 
+# The metadata shared by remakes keeps the Dirichlet data of the original parameters. A solution
+# whose problem reassembled a parameter-dependent boundary keeps its own copy of that data.
+steady_boundary(::Any, prob) = nothing
+
+boundary_values_of(::Any) = nothing
+boundary_values_of(prob::SciMLBase.NonlinearProblem) = steady_boundary(prob.f.f, prob)
+function boundary_values_of(prob::SciMLBase.DAEProblem)
+    sys = prob.f.sys
+    hasproperty(sys, :Fop) || return nothing
+    F = getp(sys, sys.Fop)(prob.p)
+    return F isa FEMLoad && !isempty(F.boundary) ? F.boundary : nothing
+end
+
+function _snapshot_metadata(sol, md::FEMMetadata)
+    e = md.elimination
+    e === nothing && return md
+    boundary = boundary_values_of(sol.prob)
+    (boundary === nothing || length(boundary) != length(e.values) || boundary == e.values) && return md
+    e2 = DirichletElimination(e.n, e.free, e.prescribed, copy(boundary))
+    return typeof(md)(md.space, md.time, md.x̄, md.fields, md.pieces, md.pdesys, md.metadata, md.u0, e2)
+end
+
 function SciMLBase.PDETimeSeriesSolution(sol::SciMLBase.AbstractTimeseriesSolution{T}, md::FEMMetadata) where {T}
+    md = _snapshot_metadata(sol, md)
     umap, xs, dvs, interp = _wrap_parts(sol, md, sol.u)
     ivdomain = (sol.t, xs...)
     ivs = [Num(md.time), Num.(md.x̄)...]
@@ -176,6 +199,7 @@ end
 SciMLBase.PDENoTimeSolution(sol::SciMLBase.PDENoTimeSolution, ::FEMMetadata) = sol
 
 function SciMLBase.PDENoTimeSolution(sol::SciMLBase.NonlinearSolution{T}, md::FEMMetadata) where {T}
+    md = _snapshot_metadata(sol, md)
     umap, xs, dvs, interp = _wrap_parts(sol, md, [sol.u])
     umap = Dict{Any, Vector{eltype(sol.u)}}(k => vec(v) for (k, v) in umap)
     ivs = Num.(md.x̄)
@@ -710,14 +734,13 @@ function _observed_leaves!(terms, params, A, dv, ex)
             _observed_error(dv, "it contains the trace $ex; an expression is evaluated at every vertex, so write $(f.dv) instead")
         _check_field_call(dv, ex, f)
         terms[ex] = :field
-    elseif SymbolicUtils.issym(ex) || SymbolicUtils.issym(SymbolicUtils.operation(ex))
-        # The front end requires a numeric value for every parameter of the PDESystem.
+    elseif SymbolicUtils.issym(ex) || SymbolicUtils.issym(SymbolicUtils.operation(ex)) || SymbolicUtils.issym(something(_parameter_parent(ex), ex))
         ps = md.pdesys === nothing || md.pdesys.ps isa SciMLBase.NullParameters ? [] : md.pdesys.ps
-        i = findfirst(p -> p isa Pair && isequal(Symbolics.unwrap(p.first), ex), ps)
-        i === nothing && _observed_error(
+        found = get(_parameter_defaults(ps), ex, nothing)
+        found === nothing && _observed_error(
             dv, "$ex is not a dependent variable, an independent variable or a parameter; the dependent variables are $(join(A.dvs, ", ")) and the independent variables $(join(A.ivs, ", "))"
         )
-        params[ex] = ps[i].second
+        params[ex] = found
     else
         foreach(a -> _observed_leaves!(terms, params, A, dv, a), SymbolicUtils.arguments(ex))
     end

@@ -205,14 +205,9 @@ defines nothing.
 `_lower`; it then calls `_steady_problem(parts)`, or passes the individual fields to
 [`numeric_dae_problem`](@ref). [`operators`](@ref) is the other direct caller of `_lower`.
 
-`_steady_problem` in `src/frontend.jl` is the short example of a new problem type: it builds the
-residual `K u + N(u) - F` and its Jacobian as closures over `ops`, checks the parameter values
-in both, and returns a `NonlinearProblem`. Passing `md` as the problem's `problem_type` is what
-makes `solve` return a solution in the `PDESystem`'s variables: SciMLBase's `wrap_sol` calls the
-`PDETimeSeriesSolution` or `PDENoTimeSolution` constructor that `src/solution.jl` defines for a
-[`FEMMetadata`](@ref). The residual and Jacobian must call `check_assembled_values` (or, through
-`numeric_dae_problem`, `assembled_parameter_check`), so that a changed `PDESystem` parameter
-fails instead of the old operators being used.
+The steady problem builds a residual `K u + N(u) - F` and its Jacobian. Both use operators
+assembled for the current parameters. Passing `md` as the `problem_type` lets SciMLBase's
+`wrap_sol` return a solution in the `PDESystem` variables through the constructors in `src/solution.jl`.
 
 How keywords reach the problem is stated on the [Extension contract](@ref) page;
 `_RESERVED_KWARGS` and `_DERIVED_KWARGS` in `src/discretization.jl` list the ones the
