@@ -3,7 +3,7 @@
 # Timings are the minimum of several runs after warm-up, and the gates are ratios, so a busy box slows both sides.
 include(joinpath(@__DIR__, "..", "shared", "references.jl"))
 using AllocCheck: check_allocs
-using FiniteElementMethod: NonlinearOperator, residual!, assemble_linear!, assemble_nonlinear!, LinearOp, NonlinearOp, _split, _kernels!,
+using FiniteElementMethod: FEMMetadata, FieldInfo, _node_dofs, _wrap_parts, NonlinearOperator, residual!, assemble_linear!, assemble_nonlinear!, LinearOp, NonlinearOp, _split, _kernels!,
     _facet_groups!, _start_cell!, _flat_equations, lower_vector_ops,
     FEMDiscretization, MeshDomain, boundarypieces, rectangle_grid, operators as pde_operators
 using ModelingToolkit: PDESystem, @named
@@ -270,6 +270,34 @@ end
     for bytes in (shared, kept, offset, gradients), i in 1:2
         @test bytes[i + 1] < 3bytes[i]
     end
+end
+
+# Allocations of wrapping a solution, with `ip` on an `n`×`n` grid of `shape`.
+function wrapper_case(shape, ip, n)
+    dh = DofHandler(generate_grid(shape, (n, n)))
+    add!(dh, :u, ip)
+    close!(dh)
+    field = FieldInfo(U, :u, nothing, ip)
+    return FEMMetadata((; dh), t, [x, y], [field], Dict{Any, String}(), nothing), field
+end
+node_dofs_bytes(md, field) = (_node_dofs(md, field); @allocated(_node_dofs(md, field)))
+wrap_bytes(md, states) = (_wrap_parts(nothing, md, states); @allocated(_wrap_parts(nothing, md, states)))
+
+@testset "wrapping: no node map for a basis that is not nodal, no node vector per saved state" begin
+    P1, P2 = Lagrange{RefTriangle, 1}(), Lagrange{RefTriangle, 2}()
+    # P1 on quadratic cells: the setup costs the same on both grids, a node map would be 8 bytes per node more.
+    small, large = wrapper_case(QuadraticTriangle, P1, 4), wrapper_case(QuadraticTriangle, P1, 64)
+    @test _node_dofs(large...) === nothing
+    @test node_dofs_bytes(large...) ≤ node_dofs_bytes(small...) + 1024
+
+    md, _ = wrapper_case(Triangle, P2, 40)
+    states = [rand(ndofs(md.space.dh)) for _ in 1:50]
+    vector_bytes = sizeof(Float64) * getnnodes(md.space.dh.grid)
+    # The output matrix, the node map, two coordinate vectors and the fixed setup. Evaluating each state through
+    # Ferrite would add a node vector per state, 50 in all.
+    bytes = wrap_bytes(md, states)
+    @info "wrapping 50 P2 states on 40×40 (bytes)" bytes output = 50 * vector_bytes
+    @test bytes ≤ (50 + 8) * vector_bytes + 64 * 1024
 end
 
 # Spec §6.6 item 2: the coefficient contraction (`coeffs`) must not be slower than the per-shape-function `f` path
