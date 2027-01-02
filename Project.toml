@@ -23,10 +23,12 @@ Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
 [weakdeps]
 FerriteGmsh = "4f95f4f8-b27c-4ae5-9a39-ea55e634e36b"
 Meshes = "eacbb407-ea5a-433e-ab97-5258b1ca43fa"
+OrdinaryDiffEqCore = "bbf590c4-e513-4bbe-9b18-05decba2e5d8"
 
 [extensions]
 FiniteElementMethodFerriteGmshExt = "FerriteGmsh"
 FiniteElementMethodMeshesExt = "Meshes"
+FiniteElementMethodOrdinaryDiffEqCoreExt = "OrdinaryDiffEqCore"
 
 [compat]
 ADTypes = "1.24"
@@ -43,6 +45,7 @@ LinearSolve = "5"
 Meshes = "0.60"
 NonlinearSolveFirstOrder = "2.10"
 OrdinaryDiffEqBDF = "2.4.1"
+OrdinaryDiffEqCore = "4.12"
 OrdinaryDiffEqNonlinearSolve = "2.9.4"
 PDEBase = "0.1.49"
 PrecompileTools = "1.2.1"

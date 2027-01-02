@@ -545,10 +545,42 @@ end
 
 Base.getindex(A::FEMSolution, sym::Num, args...) = A[sym][args...]
 
-function _dofs_at(A::FEMTimeSolution, t::Real)
+_values_eltype(A::FEMTimeSolution) = eltype(eltype(A.original_sol.u))
+_values_eltype(A::FEMSteadySolution) = eltype(A.original_sol.u)
+
+function _interpolation_buffer(interp, ::Type{T}) where {T}
+    ext = Base.get_extension(@__MODULE__, :FiniteElementMethodOrdinaryDiffEqCoreExt)
+    ext === nothing && return nothing
+    return ext.interpolation_buffer(interp, T)::Union{Nothing, Vector{T}}
+end
+
+function _interpolation_buffer(interp::Union{SciMLBase.LinearInterpolation, SciMLBase.HermiteInterpolation}, ::Type{T}) where {T}
+    interp.t isa AbstractVector{T} && interp.u isa Vector{Vector{T}} || return nothing
+    if interp isa SciMLBase.HermiteInterpolation
+        interp.du isa Vector{Vector{T}} || return nothing
+    end
+    return similar(first(interp.u))
+end
+
+function _query_states(A::FEMTimeSolution, ts)
+    sol, md = A.original_sol, A.disc_data
+    states = _states(md, (sol(t) for t in ts))
+    isempty(ts) && return states
+    sol isa SciMLBase.DAESolution || return states
+    T = eltype(ts)
+    T <: Union{Float16, Float32, Float64} && isconcretetype(T) || return states
+    buf = _interpolation_buffer(sol.interp, T)
+    buf === nothing && return states
+    # Each evaluator consumes the buffer before the next interpolation overwrites it.
+    return _states(md, ((sol(buf, t, Val{0}); buf) for t in ts))
+end
+
+function _check_time_span(A::FEMTimeSolution, ts)
+    isempty(ts) && return nothing
     lo, hi = minmax(A.t[1], A.t[end])
-    lo <= t <= hi || throw(DomainError(t, "outside the saved time span $(A.t[1]) .. $(A.t[end])"))
-    return _full(A.disc_data, A.original_sol(t))
+    i = findfirst(t -> !(lo <= t <= hi), ts)
+    i === nothing || throw(DomainError(ts[i], "outside the saved time span $(A.t[1]) .. $(A.t[end])"))
+    return nothing
 end
 
 _axis(a) = a isa AbstractVector ? collect(a) : [a]
@@ -612,7 +644,7 @@ function _dvfield(A::FEMSolution, dv)
     return f, g
 end
 
-# `states` holds one dof vector per requested time; `tshape` is `(nt,)` or `()`. The time axis of
+# `states` yields one dof vector per requested time; `tshape` is `(nt,)` or `()`. The time axis of
 # the result goes where field `f` declares its time argument.
 function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
     md = A.disc_data
@@ -621,18 +653,46 @@ function _evaluate(A::FEMSolution, states, tshape, xs, f, g, outside)
         nodes = piece_nodes(md, only(xs))
         rows = [Ferrite.evaluate_at_grid_nodes(_dh(md), U, f.name)[nodes] for U in states]
         isempty(rows) && return _time_last(md, f) ?
-            Matrix{eltype(eltype(states))}(undef, length(nodes), 0) :
-            Matrix{eltype(eltype(states))}(undef, 0, length(nodes))
+            Matrix{_values_eltype(A)}(undef, length(nodes), 0) :
+            Matrix{_values_eltype(A)}(undef, 0, length(nodes))
         return isempty(tshape) ? only(rows) : _stack(A, f, rows)
     end
     pts, pshape = _points(md, xs)
     ph = _located(A, pts, outside)
-    out = Matrix{eltype(eltype(states))}(undef, length(states), length(pts))
-    for (k, U) in enumerate(states)
-        out[k, :] .= g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
-            _point_gradient(ph, md, f, g[2], U)
+    rows = (
+        g === nothing ? Ferrite.evaluate_at_points(ph, _dh(md), U, f.name) :
+            _point_gradient(ph, md, f, g[2], U) for U in states
+    )
+    if isempty(tshape)
+        row = only(rows)
+        return isempty(pshape) ? only(row) : reshape(row, pshape)
     end
-    return _shaped(out, tshape, pshape, _time_last(md, f))
+    time_last = _time_last(md, f)
+    out = _sample_matrix(rows, length(pts), time_last, _values_eltype(A))
+    shape = time_last ? (pshape..., tshape...) : (tshape..., pshape...)
+    return reshape(out, shape)
+end
+
+function _sample_matrix(rows, npoints, time_last, ::Type{T}) where {T}
+    nt = length(rows)
+    dims = time_last ? (npoints, nt) : (nt, npoints)
+    item = iterate(rows)
+    item === nothing && return Matrix{T}(undef, dims)
+    out = Matrix{eltype(first(item))}(undef, dims)
+    slices = time_last ? eachcol(out) : eachrow(out)
+    for k in 1:nt
+        row, cursor = item
+        if eltype(row) !== eltype(out)
+            prefix = AbstractVector[slices[j] for j in 1:(k - 1)]
+            push!(prefix, row)
+            append!(prefix, Iterators.rest(rows, cursor))
+            stacked = reduce(hcat, prefix)
+            return time_last ? stacked : permutedims(stacked)
+        end
+        copyto!(slices[k], row)
+        item = iterate(rows, cursor)
+    end
+    return out
 end
 
 # `out` is `nt × npoints`; the time axis goes last for a time-last result.
@@ -663,7 +723,8 @@ function (A::FEMTimeSolution)(args::Vararg{_CallArg}; dv = nothing, outside::Sym
     )
     xs = last_ ? Base.front(args) : Base.tail(args)
     ts = _axis(t)
-    states = [_dofs_at(A, tk) for tk in ts]
+    _check_time_span(A, ts)
+    states = t isa AbstractVector ? _query_states(A, ts) : (_full(md, A.original_sol(t)),)
     tshape = t isa AbstractVector ? (length(t),) : ()
     f === nothing && return _evaluate_observed(A, ts, states, tshape, xs, compiled, last_, outside)
     return _evaluate(A, states, tshape, xs, f, g, outside)
