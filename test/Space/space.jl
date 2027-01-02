@@ -382,10 +382,15 @@ end
         @test agrees(broken)
     end
 
-    # An embedded grid is rejected, as by `ExclusiveTopology`.
-    surface = Grid([Triangle((1, 2, 3))], [Node((n.x[1], n.x[2], 0.0)) for n in nodes])
+    # An embedded grid, which `ExclusiveTopology` refuses, is checked through the corner nodes: triangles 1 and 2
+    # share the edge of local facet 2 of triangle 1 (nodes 2 and 3).
+    surface = Grid([Triangle((1, 2, 3)), Triangle((2, 4, 3))], [Node((n.x[1], n.x[2], 0.0)) for n in nodes[1:4]])
     addfacetset!(surface, "edge", [FacetIndex(1, 1)])
-    @test_throws "Purely embedded" check_facetsets(surface, [:edge])
+    @test check_facetsets(surface, [:edge]) === nothing
+    addfacetset!(surface, "inside", [FacetIndex(1, 2)])
+    @test errmsg(() -> check_facetsets(surface, [:edge, :inside])) ==
+        "ArgumentError: facet set :inside is not on the boundary: it contains 1 interior facets " *
+        "(shared by two cells; first: cell 1, local facet 2)"
 end
 
 @testset "custom cell types" begin

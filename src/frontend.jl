@@ -683,6 +683,9 @@ function _lower(pdesys, disc::FEMDiscretization)
     wf = weak_form(an; test_space)
     steady = disc.time === nothing
     _check_terms(wf)
+    !isempty(wf.facet) && _is_embedded_surface(disc.domain.mesh) && throw(
+        ArgumentError("Neumann or Robin conditions requiring facet integration are not supported on surface meshes embedded in 3D")
+    )
     disc.test_space isa SUPG && any(term -> term.kind === :nonlinear, wf.volume) && throw(
         ArgumentError("SUPG stabilises linear terms only, but the system has a nonlinear term; use test_space = Galerkin()")
     )

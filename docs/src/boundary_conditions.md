@@ -50,6 +50,11 @@ Line, triangle, quadrilateral, tetrahedral and hexahedral meshes are tested (3D 
 convergence in `test/Integration/three_d.jl`; see [Supported equation classes](@ref)). Every cell of the mesh must
 have the same shape.
 
+For a surface mesh embedded in 3D, use a conforming mesh with facet sets defined on the grid.
+Dirichlet and homogeneous Neumann conditions are supported. Neumann and Robin conditions
+requiring facet integration and [`normal_flux`](@ref) raise an `ArgumentError`.
+`SUPG` and boundary pieces imported from curve submeshes are unavailable on these meshes.
+
 **Pieces from submeshes.** A boundary may also be given as a lower-dimensional mesh: the boundary
 mesh that Gmsh gives for a physical group, or any `Ferrite.Grid` whose cells are facets of the
 parent (line cells on a 2D mesh, surface cells on a 3D mesh). [`add_boundary_pieces!`](@ref)
