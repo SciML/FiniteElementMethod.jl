@@ -2,7 +2,8 @@
     FEMSpace(grid, fields; dirichlet = (), periodic = (), quadrature = nothing, t0 = 0.0, regions = Dict(), hessians = false)
 
 The Ferrite discrete space of a mesh discretization (spec §6.2-6.4). `fields` is an ordered collection of
-`name => interpolation` pairs; after `renumber!(dh, DofOrder.FieldWise())` field `k` occupies a contiguous
+`name => interpolation` pairs (or `name => interpolations` with one interpolation per reference shape for a
+mesh with mixed cell shapes); after `renumber!(dh, DofOrder.FieldWise())` field `k` occupies a contiguous
 block of the global dof vector, in declaration order. `dirichlet` is a collection of
 `(field, facetset_name, g)` with `g(x, t)`. `periodic` is a collection of `(field, facetset_a, facetset_b)`
 that identify the dofs of `field` on two facet sets that are translates of each other (see `periodic_ties`).
@@ -11,17 +12,22 @@ that identify the dofs of `field` on two facet sets that are translates of each 
 updated at `t0`, the initial time, since Dirichlet data need not be defined before it.
 
 `regions` maps a field name to the name of a cell set of the grid: the field then lives only on those cells
-(spec §6.2), through one `SubDofHandler` per distinct set of fields present on a cell. Fields not in `regions`
+(spec §6.2), through one `SubDofHandler` per distinct `(celltype, present_fields)` group. Fields not in `regions`
 live on every cell. `hessians = true` builds the `CellValues` with `update_hessians = true`, which the SUPG
 kernels need.
 
 Fields: `grid`, `dh` (the `DofHandler`), `ch` (the closed `ConstraintHandler`), `fields` (names in
-declaration order), `cellvalues` and `facetvalues` (`NamedTuple`s keyed by field), `ranges` (global dof
+declaration order), `cellvalues` and `facetvalues` (`NamedTuple`s keyed by field, or per-`SubDofHandler` values
+for a mesh with mixed cell types), `ranges` (global dof
 range per field), `pieces` (piece name `=>` facet set name, for every facet set of the grid), `pattern`
 (`allocate_matrix(dh, ch)` plus the entries of the periodic ties, to be copied for every operator) and `ties`
 (`mirror => master` dofs of the periodic conditions) and `classes` (the prescribed dofs of each periodic class).
 """
-struct FEMSpace{G, DH, CH, CV <: NamedTuple, FV <: NamedTuple, R <: NamedTuple, A} <:
+struct _SubValues{T <: Tuple}
+    values::T
+end
+
+struct FEMSpace{G, DH, CH, CV, FV, R <: NamedTuple, A} <:
     PDEBase.AbstractDiscreteSpace
     grid::G
     dh::DH
@@ -35,9 +41,22 @@ struct FEMSpace{G, DH, CH, CV <: NamedTuple, FV <: NamedTuple, R <: NamedTuple, 
     gbuf::Vector{Float64}
     ties::Vector{Pair{Int, Int}}
     classes::DirichletClasses
+    sdh_ips::Vector{Dict{Symbol, Ferrite.Interpolation}}
 end
 
 _order(::Ferrite.Interpolation{shape, order}) where {shape, order} = order
+
+function _require_ip(ip::Ferrite.Interpolation, name, shape)
+    Ferrite.getrefshape(ip) == shape ||
+        throw(ArgumentError("the interpolation $ip for field $name is not on reference shape $shape"))
+    return ip
+end
+function _require_ip(ips, name, shape)
+    for ip in ips
+        Ferrite.getrefshape(ip) == shape && return ip
+    end
+    throw(ArgumentError("field $name has no interpolation on reference shape $shape"))
+end
 
 function FEMSpace(
         grid::Ferrite.Grid, fields; dirichlet = (), periodic = (), quadrature::Union{Nothing, Int} = nothing,
@@ -75,14 +94,40 @@ function FEMSpace(
     closed[] = true
     Ferrite.update!(ch, t0)
 
-    shape = Ferrite.getrefshape(first(ips))
-    order = something(quadrature, 2 * maximum(_order, ips))
-    ip_geo = Ferrite.geometric_interpolation(Ferrite.getcelltype(grid))
-    qr = Ferrite.QuadratureRule{shape}(order)
-    fqr = Ferrite.FacetQuadratureRule{shape}(order)
     key = Tuple(names)
-    cellvalues = NamedTuple{key}(map(ip -> Ferrite.CellValues(qr, ip, ip_geo; update_hessians = hessians), ips))
-    facetvalues = NamedTuple{key}(map(ip -> Ferrite.FacetValues(fqr, ip, ip_geo), ips))
+    sdh_ips = [
+        Dict{Symbol, Ferrite.Interpolation}(
+            names[k] => _require_ip(ips[k], names[k], Ferrite.getrefshape(Ferrite.getcelltype(sdh)))
+                for k in eachindex(names) if names[k] in sdh.field_names
+        ) for sdh in dh.subdofhandlers
+    ]
+    celltypes = unique(Ferrite.getcelltype(sdh) for sdh in dh.subdofhandlers)
+    if length(celltypes) == 1
+        CT = only(celltypes)
+        shape = Ferrite.getrefshape(CT)
+        ip_geo = Ferrite.geometric_interpolation(CT)
+        field_ips = Tuple(_require_ip(ips[k], names[k], shape) for k in eachindex(names))
+        order = something(quadrature, 2 * maximum(_order, field_ips))
+        qr = Ferrite.QuadratureRule{shape}(order)
+        fqr = Ferrite.FacetQuadratureRule{shape}(order)
+        cellvalues = NamedTuple{key}(map(ip -> Ferrite.CellValues(qr, ip, ip_geo; update_hessians = hessians), field_ips))
+        facetvalues = NamedTuple{key}(map(ip -> Ferrite.FacetValues(fqr, ip, ip_geo), field_ips))
+    else
+        all_ips = [ip for d in sdh_ips for ip in values(d)]
+        order = something(quadrature, 2 * maximum(_order, all_ips))
+        pairs = map(zip(dh.subdofhandlers, sdh_ips)) do (sdh, d)
+            CT = Ferrite.getcelltype(sdh)
+            shape = Ferrite.getrefshape(CT)
+            ip_geo = Ferrite.geometric_interpolation(CT)
+            qr = Ferrite.QuadratureRule{shape}(order)
+            fqr = Ferrite.FacetQuadratureRule{shape}(order)
+            cvs = NamedTuple{key}(Tuple(haskey(d, f) ? Ferrite.CellValues(qr, d[f], ip_geo; update_hessians = hessians) : nothing for f in names))
+            fvs = NamedTuple{key}(Tuple(haskey(d, f) ? Ferrite.FacetValues(fqr, d[f], ip_geo) : nothing for f in names))
+            (cvs, fvs)
+        end
+        cellvalues = _SubValues(Tuple(first.(pairs)))
+        facetvalues = _SubValues(Tuple(last.(pairs)))
+    end
     ranges = NamedTuple{key}(_global_ranges(dh, names))
     pieces = Dict(Symbol(name) => name for name in keys(grid.facetsets))
     owner = Dict{Int, Any}()
@@ -96,14 +141,14 @@ function FEMSpace(
             dirichlet = owner, times
         )
     pattern = extend_pattern(Ferrite.allocate_matrix(dh, ch), ties, ch.prescribed_dofs)
-    return FEMSpace(grid, dh, ch, names, cellvalues, facetvalues, ranges, pieces, pattern, zeros(Ferrite.ndofs(dh)), ties, classes)
+    return FEMSpace(grid, dh, ch, names, cellvalues, facetvalues, ranges, pieces, pattern, zeros(Ferrite.ndofs(dh)), ties, classes, sdh_ips)
 end
 
-# One DofHandler for all fields, or, with regions, one SubDofHandler per distinct set of fields present on a cell;
-# a cell with no field is left out.
+# One DofHandler for all fields on a single-cell-type grid, or one SubDofHandler per distinct
+# (celltype, present_fields) group with regions or mixed cell types; a cell with no field is left out.
 function _dofhandler(grid, names, ips, regions)
     dh = Ferrite.DofHandler(grid)
-    if isempty(regions)
+    if isempty(regions) && isconcretetype(Ferrite.getcelltype(grid))
         foreach((name, ip) -> Ferrite.add!(dh, name, ip), names, ips)
         return Ferrite.close!(dh)
     end
@@ -117,14 +162,16 @@ function _dofhandler(grid, names, ips, regions)
         cells[Symbol(field)] = Set(Ferrite.getcellset(grid, String(set)))
         isempty(cells[Symbol(field)]) && throw(ArgumentError("the region $(repr(Symbol(set))) of field $(Symbol(field)) has no cells"))
     end
-    groups = Dict{Vector{Int}, Vector{Int}}()
+    groups = Dict{Tuple{DataType, Vector{Int}}, Vector{Int}}()
     for c in 1:Ferrite.getncells(grid)
         present = [k for (k, name) in enumerate(names) if !haskey(cells, name) || c in cells[name]]
-        isempty(present) || push!(get!(groups, present, Int[]), c)
+        isempty(present) || push!(get!(groups, (Ferrite.getcelltype(grid, c), present), Int[]), c)
     end
-    for present in sort!(collect(keys(groups)))
-        sdh = Ferrite.SubDofHandler(dh, groups[present])
-        foreach(k -> Ferrite.add!(sdh, names[k], ips[k]), present)
+    for key in sort!(collect(keys(groups)); by = ((ct, p),) -> (p, string(ct)))
+        CT, present = key
+        shape = Ferrite.getrefshape(CT)
+        sdh = Ferrite.SubDofHandler(dh, groups[key])
+        foreach(k -> Ferrite.add!(sdh, names[k], _require_ip(ips[k], names[k], shape)), present)
     end
     return Ferrite.close!(dh)
 end

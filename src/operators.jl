@@ -63,11 +63,16 @@ end
 # Ferrite releases before `task_local_copy` (1.7.0) only have `copy`; newer ones deprecate it.
 const _values_copy = isdefined(Ferrite, :task_local_copy) ? Ferrite.task_local_copy : copy
 
+_copy_vals(v::NamedTuple) = map(_copy_vals, v)
+_copy_vals(v::_SubValues) = _SubValues(map(_copy_vals, v.values))
+_copy_vals(::Nothing) = nothing
+_copy_vals(v) = _values_copy(v)
+
 # `reinit!` mutates CellValues and FacetValues, so each load evaluation gets its own copies and
 # concurrent solves of one problem's remakes share no mutable state.
 function _fresh_values(ctx::AssemblyContext{NF, DH, CV, FV}) where {NF, DH, CV, FV}
     return AssemblyContext{NF, DH, CV, FV}(
-        ctx.dh, ctx.fields, map(_values_copy, ctx.cellvalues), map(_values_copy, ctx.facetvalues), ctx.facetsets, ctx.facetcells
+        ctx.dh, ctx.fields, _copy_vals(ctx.cellvalues), _copy_vals(ctx.facetvalues), ctx.facetsets, ctx.facetcells
     )
 end
 

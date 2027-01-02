@@ -16,11 +16,12 @@ Without `t` the discretization is steady: the `PDESystem` must have no time vari
 `discretize` returns a `NonlinearProblem` whose `solve`
 gives a `PDENoTimeSolution`.
 
-  - `spaces`: dependent variable (`u` or `u(t, x, y)`) `=>` `Ferrite.Interpolation`; the
-    default is `Lagrange{RefShape, 1}()` on the mesh's reference shape. Fields may have
+  - `spaces`: dependent variable (`u` or `u(t, x, y)`) `=>` `Ferrite.Interpolation` (or, for a
+    mesh with mixed cell shapes, a tuple or vector of interpolations, one per reference shape);
+    the default is `Lagrange{RefShape, 1}()` on each cell's reference shape. Fields may have
     different orders, such as the Taylor–Hood pair `Lagrange{RefTriangle, 2}()` for the
     velocity and `Lagrange{RefTriangle, 1}()` for the pressure. The geometry is not a choice here:
-    cells are mapped with the geometric interpolation of the mesh's cell type, so a mesh of
+    cells are mapped with the geometric interpolation of each cell's type, so a mesh of
     quadratic cells (`QuadraticTriangle`, say, from a second-order Gmsh mesh) is mapped
     isoparametrically.
   - `regions`: dependent variable `=>` `Region(Ω, name)`, a cell set of the mesh on which the
@@ -107,7 +108,7 @@ reassembled for new values: after `remake(prob; p = [k => 3.0])` the solve throw
 struct FEMDiscretization{T} <: PDEBase.AbstractMeshDiscretization
     domain::PDEBase.MeshDomain
     time::T
-    spaces::Dict{Any, Ferrite.Interpolation}
+    spaces::Dict{Any, Any}
     regions::Dict{Any, Any}
     quadrature::Union{Nothing, Int}
     test_space::AbstractTestSpace
@@ -187,11 +188,24 @@ function FEMDiscretization(
     )
     _check_reserved(kwargs)
     return FEMDiscretization{typeof(time)}(
-        domain, time, Dict{Any, Ferrite.Interpolation}(_field_op(k) => ip for (k, ip) in spaces),
+        domain, time, Dict{Any, Any}(_field_op(k) => _space_spec(k, ip) for (k, ip) in spaces),
         Dict{Any, Any}(_field_op(k) => r for (k, r) in regions),
         quadrature, test_space, Dict{Any, StrongForm.IBPPolicy}(ibp), Dict{Equation, Any}(pairing),
         codegen, dirichlet, unique(natural), boundary_check, pin, algebraic_abstol isa Real ? Float64(algebraic_abstol) : algebraic_abstol, NamedTuple(kwargs)
     )
+end
+
+# A field's space entry is a single interpolation or a tuple/vector of interpolations (for mixed cell shapes).
+function _space_spec(k, ip::Ferrite.Interpolation)
+    return ip
+end
+function _space_spec(k, ips::Union{Tuple, AbstractVector})
+    all(x -> x isa Ferrite.Interpolation, ips) ||
+        throw(ArgumentError("`spaces` entry for $(_field_op(k)) must be a Ferrite.Interpolation or a collection of them; got $(typeof(ips))"))
+    return Tuple(ips)
+end
+function _space_spec(k, ip)
+    throw(ArgumentError("`spaces` entry for $(_field_op(k)) must be a Ferrite.Interpolation or a collection of them; got $(typeof(ip))"))
 end
 
 # `u`, `u(..)` and `u(t, x, y)` all name the dependent variable `u`.
@@ -218,7 +232,7 @@ PDEBase.supported_conditions(::FEMDiscretization) = PDEBase.SupportedConditions(
     notes = """
     Restrictions of this release:
 
-      - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
+      - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are supported (defaulting to linear Lagrange on each cell's reference shape; pass a tuple of interpolations per reference shape in `spaces` for other orders).
       - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
       - Every unknown is a field on the mesh. An unknown depending only on time, such as `v(t)`, is unsupported.
       - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. When the flux mixes derivative directions, write the conormal with `facet_normal(Γ)`. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
