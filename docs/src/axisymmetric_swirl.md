@@ -142,7 +142,7 @@ eqs = [
 P2, P1 = Lagrange{RefTriangle, 2}(), Lagrange{RefTriangle, 1}()
 disc = FEMDiscretization(
     Ω, t; spaces = Dict(ur => P2, ut => P2, uz => P2, p => P1), pairing = Dict(eqs[4] => p),
-    ibp = Dict(eqs[i] => Weighted(r) for i in 1:3), natural = [Γaxis], initializealg = CheckInit(), abstol
+    ibp = Dict(eqs[i] => Weighted(r) for i in 1:3), natural = [Γaxis], abstol
 )
 ```
 
@@ -160,10 +160,10 @@ disc = FEMDiscretization(
 - **Pressure.** There is no equation for it, and the package tests `∇p` strongly, so there is no
   do-nothing condition: the level is pinned to the exact pressure on `outer`, as in the
   [Navier–Stokes: flow past a cylinder](@ref).
-- **Time integration.** The system is an index-2 DAE. It is integrated with `DFBDF`, with
-  `CheckInit()` because the zero start is consistent (the ramp is zero at `t = 0`), and with
-  UMFPACK for the linear systems. `abstol` is passed to `FEMDiscretization` and applies to
-  the differential rows only; the pressure and Dirichlet rows stay out of the error control.
+- **Time integration.** The system is an index-2 DAE. It is integrated with `DFBDF` and
+  UMFPACK for the linear systems. The zero start is consistent (the ramp is zero at `t = 0`),
+  so the default initializer is enough. `abstol` is passed to `FEMDiscretization` and applies
+  to the differential rows only; the pressure and Dirichlet rows stay out of the error control.
 - **Newton matrix.** `NLNewton(new_W_dt_cutoff = 0)` refreshes the Newton matrix at every step. On
   the DFG example the default cutoff gives identical results and is faster, but here, at
   `c = 0.05`, the default leaves the pressure error at `t = 0.5` 22% larger (5.82e-4 instead

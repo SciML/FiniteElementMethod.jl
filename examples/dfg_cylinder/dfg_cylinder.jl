@@ -16,10 +16,9 @@
 #     system is a DAE of index 2. Its initial state is consistent without index reduction because the flow starts
 #     at rest and the inflow is ramped up by 1 − exp(−t²), whose value and rate vanish at t = 0. The zero
 #     velocity is discretely divergence free, and p needs no initial condition: it is algebraic, starts at zero,
-#     and every residual row vanishes at t = 0. `CheckInit()` therefore only verifies that start. The default
-#     initialiser would instead solve the algebraic rows for the algebraic variables, and the continuity rows do
-#     not contain p, so its Newton matrix is singular in the pressure columns: there is nothing for it to fix
-#     and nothing it could determine.
+#     and every residual row vanishes at t = 0. The default `BrownFullBasicInit` therefore returns without
+#     solving the continuity rows for the pressure. Those rows do not contain p, so a start whose algebraic
+#     residual is not already small cannot be repaired by that Newton solve.
 #   - The pressure, an index-2 algebraic variable, and the Dirichlet rows are left out of DFBDF's error control (an
 #     absolute tolerance of 1e8 on them): the local error of an index-2 variable does not shrink with the step, so
 #     with it DFBDF cuts the step to nothing. The Dirichlet rows are exact anyway with a W refreshed every step.
@@ -30,7 +29,7 @@ using OrdinaryDiffEqBDF: NLNewton
 using LinearAlgebra: ⋅
 using LinearSolve: UMFPACKFactorization
 using ModelingToolkit: t_nounits as t
-using SciMLBase: SciMLBase, CheckInit, init, solve!
+using SciMLBase: SciMLBase, init, solve!
 using Ferrite: Ferrite
 
 include(joinpath(@__DIR__, "mesh.jl"))
@@ -74,7 +73,7 @@ function dfg_problem(grid; tend = 30.0, ν_ = 1.0e-3, Umax_ = 0.3, ramp = 1 - ex
     Q2, Q1 = Lagrange{RefQuadrilateral, 2}(), Lagrange{RefQuadrilateral, 1}()
     disc = FEMDiscretization(
         Ω, t; spaces = Dict(u => Q2, v => Q2, p => Q1), pairing = Dict(eqs[3] => p), natural = [Γout],
-        initializealg = CheckInit(), kwargs...
+        kwargs...
     )
     return discretize(dfg, disc)
 end
@@ -111,7 +110,7 @@ derivative is the slope between them, not the derivative at `tend`.
 function dfg_solve(; h = 0.04, hc = 0.0025, tend = 60.0, alg = DFG_ALG, abstol = 1.0e-7, reltol = 1.0e-7)
     grid = dfg_channel_grid(; h, hc)
     build_s = @elapsed prob = dfg_problem(grid; tend)
-    integrator = init(prob, alg; abstol = differential_abstol(prob, abstol), reltol, save_everystep = false)
+    integrator = init(prob, alg; abstol, reltol, save_everystep = false)
     solve_s = @elapsed solve!(integrator)
     sol = check_solved(SciMLBase.wrap_sol(integrator.sol))
     dh = sol.disc_data.space.dh
