@@ -553,6 +553,8 @@ end
 
 _axis(a) = a isa AbstractVector ? collect(a) : [a]
 
+# Pointwise cellwise gradient component `d` at the located points: discontinuous across cells and
+# evaluated in one neighbouring cell at a shared node, unlike the L2-projected `_nodal_gradient`.
 function _point_gradient(ph, md, f, d, U)
     dh = _dh(md)
     pv = Ferrite.PointValues(f.ip, _geometry(md))
