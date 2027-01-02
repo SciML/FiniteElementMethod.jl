@@ -2,37 +2,37 @@
 versions = ["lts", "1", "pre"]
 
 [Solution]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [QA]
 versions = ["lts", "1"]
 
 [Space]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [DAE]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [WeakForm]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [Kernels]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [Assembly]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [Frontend]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [Integration]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [Interface]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [Convergence]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
 
 [Perf]
 versions = ["1"]
@@ -47,4 +47,4 @@ in_all = false
 versions = ["lts", "1"]
 
 [NavierStokes]
-versions = ["lts", "1", "pre"]
+versions = ["lts", "1"]
