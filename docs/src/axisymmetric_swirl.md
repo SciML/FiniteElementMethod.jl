@@ -190,10 +190,10 @@ disc = FEMDiscretization(
   for this system; it says nothing about other saddle-point matrices. Every step of the runs needed about one Newton
   iteration (203 iterations for 202 steps to `t = 0.5` at `c = 0.05` and 207 for 203 at `c = 0.025`, with no
   Newton failure), so a linear solve error would not be iterated away; here it is at rounding level.
-  For problems where UMFPACK's
-  residual is poor, LinearSolve.jl [pull request #1414](https://github.com/SciML/LinearSolve.jl/pull/1414)
-  proposes opt-in `pivot_tolerance` and `strategy` keys for `UMFPACKFactorization`; it was open when this page was written,
-  so it is a route for large problems once a release contains it, not something this example uses.
+  The [cylinder benchmark](@ref "Formulation choices") has different Newton matrices and
+  offers iterative refinement as an option. Compare the relative linear residual on
+  representative Newton systems when choosing a factorization. LinearSolve exposes UMFPACK's
+  iterative refinement as `UMFPACKFactorization(control = (; irstep = 2))`.
 
 ## What the run shows
 

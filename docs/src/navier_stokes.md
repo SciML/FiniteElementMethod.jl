@@ -41,6 +41,14 @@ sol = solve(prob, DFBDF(linsolve = UMFPACKFactorization());
     abstol, reltol = 1e-7)
 ```
 
+When plain UMFPACK leaves too large a linear residual, for instance on a finer mesh, pass a
+factorization with iterative refinement through the `alg` keyword of the script's `dfg_solve`
+(see [Formulation choices](@ref)):
+
+```julia
+r = dfg_solve(; h = 0.01, hc = 0.00167, alg = DFBDF(linsolve = DFG_REFINED_LINSOLVE))
+```
+
 ## Vortex shedding at Reynolds number 100
 
 ![The flow past a cylinder starting from rest: speed above, vorticity below](assets/ns_showcase.gif)
@@ -82,16 +90,18 @@ the benchmark), not the benchmark's amplitudes or lift oscillation.
 - **Steady state.** 2D-1 is steady; the DAE is integrated to `t = 60`, where the flow has
   settled to the solver tolerance, and the coefficients include the `∂ₜu` term of the
   functional.
-- **Linear solver.** UMFPACK is named because LinearSolve 5.18's default sparse LU throws
-  "snlu! requires the same sparsity pattern as the analyzed matrix" on these Newton matrices
-  (and on Ferrite's own `ns_vs_diffeq.jl` tutorial). Naming it also removes the default's
-  silent fall-back to sparse QR on a singular Newton matrix, which costs tens of gigabytes
-  here; the example's `check_solved` raises if the solve stops before its final time.
-  UMFPACK's default has no iterative refinement and its residual grows above about 60k dofs
-  (about 1e-12 at 62k, 2e-4 at 248k, on this example's matrices); it is accurate at the 16,430
-  dofs here. Above about 60k dofs use `KLUFactorization()` until `pivot_tolerance` and `strategy`
-  are available in a released LinearSolve, then
-  `UMFPACKFactorization(control = (; strategy = 3, irstep = 2))`.
+- **Linear solver.** By default the example uses plain UMFPACK, which is accurate enough at the
+  16 430 unknowns here and avoids the cost of iterative refinement. An explicit factorization
+  also avoids a sparse QR fallback on singular Newton matrices. The example's `check_solved`
+  raises if integration stops before the final time. The default sparse LU is also available with LinearSolve
+  5.21 or later, where [the sparsity-pattern fix](https://github.com/SciML/LinearSolve.jl/pull/1402)
+  rebuilds the analysis when the stored Newton matrix pattern changes in place.
+  When plain UMFPACK leaves too large a linear residual, use `DFG_REFINED_LINSOLVE`, which is
+  `UMFPACKFactorization(control = (; irstep = 2))` and adds two steps of iterative refinement.
+  Select it with `dfg_solve(; h, hc, alg = DFBDF(linsolve = DFG_REFINED_LINSOLVE))`.
+  The [axisymmetric swirl example](@ref "Discretization and solve") measures how the
+  relative residual and factorization cost vary by problem. Compare residuals on representative
+  Newton systems when choosing solver settings.
 
 ## Drag and lift
 
