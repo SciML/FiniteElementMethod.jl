@@ -131,8 +131,8 @@ is, `F` when `:source` is, and the others are left as they are.
 """
 function assemble_linear!(M, K, F, ctx::AssemblyContext, kernels, p; t = 0.0, kinds = LINEAR_KINDS)
     ne = _max_ndofs(ctx.dh)
-    aM = Ferrite.start_assemble(M; fillzero = :mass in kinds)
-    aK = Ferrite.start_assemble(K; fillzero = :bilinear in kinds)
+    aM = :mass in kinds ? Ferrite.start_assemble(M) : nothing
+    aK = :bilinear in kinds ? Ferrite.start_assemble(K) : nothing
     :source in kinds && fill!(F, 0)
     op = LinearOp(aM, aK, F, zeros(eltype(M), ne, ne), zeros(eltype(K), ne, ne), zeros(eltype(F), ne))
     _assemble!(op, ctx, _split(ctx, kernels, kinds)..., p, t)
@@ -338,17 +338,21 @@ function _unit_gradient(::Val{NF}, b, ∇φ::Ferrite.Vec{DIM, T}) where {NF, DIM
     return ntuple(m -> ifelse(cld(m, DIM) == b, ∇φ[mod1(m, DIM)], zero(T)), Val(NF * DIM))
 end
 
+# A `nothing` assembler is a kind that is not assembled: its element matrix is neither cleared nor scattered.
 function _start_cell!(op::LinearOp, dofs)
-    fill!(op.Me, 0)
-    fill!(op.Ke, 0)
+    op.aM === nothing || fill!(op.Me, 0)
+    op.aK === nothing || fill!(op.Ke, 0)
     fill!(op.Fe, 0)
     return nothing
 end
 
+_scatter!(::Nothing, dofs, Ae) = nothing
+_scatter!(assembler, dofs, Ae) = Ferrite.assemble!(assembler, dofs, Ae)
+
 function _finish_cell!(op::LinearOp, dofs)
-    Ferrite.assemble!(op.aK, dofs, op.Ke)
+    _scatter!(op.aK, dofs, op.Ke)
     Ferrite.assemble!(op.F, dofs, op.Fe)
-    Ferrite.assemble!(op.aM, dofs, op.Me)
+    _scatter!(op.aM, dofs, op.Me)
     return nothing
 end
 
