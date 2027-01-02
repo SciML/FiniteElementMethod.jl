@@ -28,6 +28,7 @@ Restrictions of this release:
   - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
   - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
   - Every unknown is a field on the mesh. An unknown depending only on time, such as `v(t)`, is unsupported.
+  - Interpolations in `spaces` must be scalar-valued. Vector-valued interpolations (`Nedelec`, `RaviartThomas` and vectorized `Lagrange`) are rejected; write vector unknowns as scalar components where nodal elements are appropriate.
   - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. When the flux mixes derivative directions, write the conormal with `facet_normal(Γ)`. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
   - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`. For `operators`, their identification is the matrix `P`. Pass `periodic_identification = true` to obtain `P`. The default call accepts periodic cases in which every dof of each pair is prescribed. Interface conditions between regions have no syntax; every field lives on the whole mesh.
   - Boundary pieces must be disjoint and lie on the boundary. Boundary facets with no condition for a field get the natural zero-flux condition, with a warning when that field's equation has a flux; `natural` declares them and `boundary_check` makes the warning an error or turns it off.
@@ -274,7 +275,16 @@ These are errors whatever `boundary_check` is: a facet in two pieces that both c
 (which includes two Dirichlet values on one facet through overlapping pieces, and the same piece
 and field listed twice), and a piece that is not on the boundary.
 
-Detecting a singular pure-Neumann problem is not part of this check.
+## Singular steady problems
+
+Steady pure Neumann Poisson problems and enclosed-flow pressures can have a free additive constant.
+`discretize` warns when the weak form is invariant under a constant shift of an unconstrained field.
+Gradient-only terms preserve this invariance. The check covers constant shifts and can see weak reactions
+even when quadrature misses them.
+
+Set `pin = [p => (0.0, 0.0)]` on [`FEMDiscretization`](@ref) to prescribe the nearest free dof to zero.
+The pin requires a free constant and a redundant equation row after prescribed and periodic constraints.
+With incompatible data the dropped row absorbs the residual, so check compatibility separately.
 
 ## Validation
 
@@ -296,6 +306,7 @@ is an error that names the problem; nothing falls back to `mtkcompile`.
 | A periodic condition with `dirichlet = :eliminate`, or one that ties dofs in `operators` without `periodic_identification = true` | error |
 | A time argument between spatial arguments, such as `u(x, t, y)` | error |
 | Two Dirichlet pieces of one field sharing nodes | the condition listed last wins |
+| A steady field with no condition that fixes its constant | one warning per `discretize` call; `pin` fixes it |
 | Boundary facets with no condition for a field | natural zero-flux condition, with one warning per `discretize` call when that field's equation has a flux; `natural` declares them, `boundary_check = :error` or `:off` |
 | A piece that is not on the boundary | error |
 | A submesh cell that matches no facet, or an interior facet, of the parent | error from `add_boundary_pieces!` |

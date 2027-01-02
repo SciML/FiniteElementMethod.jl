@@ -7,7 +7,7 @@ PDEBase.contains_point(grid::Ferrite.Grid, x) = _contains_point(grid, x)
 """
     FEMDiscretization(Ω::MeshDomain, t = nothing; spaces = Dict(), regions = Dict(),
         quadrature = nothing, test_space = Galerkin(), ibp = Dict(), pairing = Dict(),
-        codegen = :numeric, dirichlet = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check = :warn, kwargs...)
+        codegen = :numeric, dirichlet = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check = :warn, pin = (), kwargs...)
 
 Finite-element discretization of a `PDESystem` whose spatial domain is the mesh domain `Ω`
 (of a `Ferrite.Grid`), with time variable `t`. `discretize(pdesys, disc)` assembles the
@@ -17,8 +17,11 @@ Without `t` the discretization is steady: the `PDESystem` must have no time vari
 gives a `PDENoTimeSolution`.
 
   - `spaces`: dependent variable (`u` or `u(t, x, y)`) `=>` `Ferrite.Interpolation`; the
-    default is `Lagrange{RefShape, 1}()` on the mesh's reference shape. Fields may have
-    different orders, such as the Taylor–Hood pair `Lagrange{RefTriangle, 2}()` for the
+    default is `Lagrange{RefShape, 1}()` on the mesh's reference shape. Interpolations must be
+    scalar-valued: vector-valued interpolations such as `Nedelec`, `RaviartThomas` and vectorized
+    `Lagrange` are rejected; write vector unknowns as scalar components where nodal elements are
+    appropriate. Fields may have different orders, such as the Taylor–Hood pair
+    `Lagrange{RefTriangle, 2}()` for the
     velocity and `Lagrange{RefTriangle, 1}()` for the pressure. The geometry is not a choice here:
     cells are mapped with the geometric interpolation of the mesh's cell type, so a mesh of
     quadratic cells (`QuadraticTriangle`, say, from a second-order Gmsh mesh) is mapped
@@ -45,6 +48,9 @@ gives a `PDENoTimeSolution`.
     `ArgumentError`, for strict completeness; `:off` skips the check. A facet claimed by two pieces that both carry
     conditions, and a piece that is not on the boundary, are errors whatever `boundary_check` is.
     A boundary given as a lower-dimensional mesh is made a piece with [`add_boundary_pieces!`](@ref).
+  - `pin`: field and point pairs, such as `[p => (0.0, 0.0)]`, for steady problems. Prescribes the nearest
+    free dof to zero for a field with a free additive constant and a redundant equation row. The dropped row
+    absorbs any residual from incompatible data. Without a pin, `discretize` warns about free constants.
   - `algebraic_abstol`: the absolute tolerance the `DAEProblem` carries for its algebraic rows
     (those with `differential_vars` false: algebraic fields and Dirichlet rows), so that they
     are left out of the solver's error control. `:auto` sets `1e8` when the system has index
@@ -114,6 +120,7 @@ struct FEMDiscretization{T} <: PDEBase.AbstractMeshDiscretization
     dirichlet::Symbol
     natural::Vector{Symbol}
     boundary_check::Symbol
+    pin::Dict{Any, Vector{Float64}}
     algebraic_abstol::Union{Symbol, Nothing, Float64}
     kwargs::NamedTuple
 end
@@ -147,7 +154,7 @@ end
 function FEMDiscretization(
         domain::PDEBase.MeshDomain, time = nothing; spaces = Dict(), regions = Dict(), quadrature = nothing,
         test_space = Galerkin(), ibp = Dict(), pairing = Dict(), codegen::Symbol = :numeric,
-        dirichlet::Symbol = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check::Symbol = :warn, kwargs...
+        dirichlet::Symbol = :algebraic, algebraic_abstol = :auto, natural = (), boundary_check::Symbol = :warn, pin = (), kwargs...
     )
     domain.mesh isa Ferrite.Grid ||
         throw(ArgumentError("FEMDiscretization needs a MeshDomain of a Ferrite.Grid, got a mesh of type $(typeof(domain.mesh))"))
@@ -165,6 +172,15 @@ function FEMDiscretization(
         throw(ArgumentError("boundary_check must be :warn, :error or :off, got $(repr(boundary_check))"))
     natural = Symbol[p isa PDEBase.BoundaryPiece ? p.name : Symbol(p) for p in natural]
     check_facetsets(domain.mesh, natural; disjoint = false)
+    pin = Dict{Any, Vector{Float64}}(_field_op(k) => collect(Float64, x0) for (k, x0) in pin)
+    isempty(pin) || time === nothing || throw(
+        ArgumentError("pin applies to steady problems, but this FEMDiscretization has a time variable")
+    )
+    for (k, x0) in pin
+        length(x0) == _meshdim(domain.mesh) || throw(
+            ArgumentError("the pin point of $(nameof(k)) must have $(_meshdim(domain.mesh)) coordinates, the dimension of the mesh; got $(x0)")
+        )
+    end
     algebraic_abstol === :auto || algebraic_abstol === nothing || algebraic_abstol isa Real && algebraic_abstol > 0 ||
         throw(ArgumentError("algebraic_abstol must be :auto, nothing or a positive number, got $(repr(algebraic_abstol))"))
     time === nothing && algebraic_abstol isa Real && throw(
@@ -177,7 +193,7 @@ function FEMDiscretization(
         domain, time, Dict{Any, Ferrite.Interpolation}(_field_op(k) => ip for (k, ip) in spaces),
         Dict{Any, Any}(_field_op(k) => r for (k, r) in regions),
         quadrature, test_space, Dict{Any, StrongForm.IBPPolicy}(ibp), Dict{Equation, Any}(pairing),
-        codegen, dirichlet, unique(natural), boundary_check, algebraic_abstol isa Real ? Float64(algebraic_abstol) : algebraic_abstol, NamedTuple(kwargs)
+        codegen, dirichlet, unique(natural), boundary_check, pin, algebraic_abstol isa Real ? Float64(algebraic_abstol) : algebraic_abstol, NamedTuple(kwargs)
     )
 end
 
@@ -208,6 +224,7 @@ PDEBase.supported_conditions(::FEMDiscretization) = PDEBase.SupportedConditions(
       - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
       - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
       - Every unknown is a field on the mesh. An unknown depending only on time, such as `v(t)`, is unsupported.
+      - Interpolations in `spaces` must be scalar-valued. Vector-valued interpolations (`Nedelec`, `RaviartThomas` and vectorized `Lagrange`) are rejected; write vector unknowns as scalar components where nodal elements are appropriate.
       - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. When the flux mixes derivative directions, write the conormal with `facet_normal(Γ)`. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
       - Periodic conditions `u(t, Γa) ~ u(t, Γb)` pair two pieces that are translates of each other; they need `dirichlet = :algebraic`. For `operators`, their identification is the matrix `P`. Pass `periodic_identification = true` to obtain `P`. The default call accepts periodic cases in which every dof of each pair is prescribed. Interface conditions between regions have no syntax; every field lives on the whole mesh.
       - Boundary pieces must be disjoint and lie on the boundary. Boundary facets with no condition for a field get the natural zero-flux condition, with a warning when that field's equation has a flux; `natural` declares them and `boundary_check` makes the warning an error or turns it off.
