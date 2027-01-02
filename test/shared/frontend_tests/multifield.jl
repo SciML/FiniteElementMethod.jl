@@ -234,6 +234,91 @@ end
         end
     end
 
+    @testset "equal-order saddle-point warning" begin
+        u1s, u2s, ps = STOKES_SOLUTION
+        f1, f2 = expand_derivatives(-Δ(u1s) + Dx(ps)), expand_derivatives(-Δ(u2s) + Dy(ps))
+        continuity = 0 ~ Dx(U1) + Dy(U2)
+        eqs = [Dt(U1) ~ Δ(U1) - Dx(P) + f1, Dt(U2) ~ Δ(U2) - Dy(P) + f2, continuity]
+        function lower_stokes(ct; spaces = Dict(), dirichlet = :algebraic)
+            Ω = MeshDomain(corner_grid(ct, 2))
+            Γs = boundarypiece.(Ω, (:left, :right, :bottom, :top, :corner))
+            bcs = [
+                [u1(t, Γ) ~ 0 for Γ in Γs]; [u2(t, Γ) ~ 0 for Γ in Γs]; p(t, Γs[end]) ~ x^3 - y^3;
+                u1(0, x, y) ~ 0; u2(0, x, y) ~ 0; p(0, x, y) ~ x^3 - y^3
+            ]
+            @named sys = PDESystem(eqs, bcs, [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.5)], [t, x, y], [U1, U2, P], [])
+            disc = FEMDiscretization(Ω, t; spaces, pairing = Dict(continuity => p), dirichlet)
+            return discretize(sys, disc)
+        end
+        function lower_steady_stokes(ct; spaces = Dict(), dirichlet = :algebraic)
+            u1_0, u2_0, p_0 = u1(x, y), u2(x, y), p(x, y)
+            scont = 0 ~ Dx(u1_0) + Dy(u2_0)
+            seqs = [0 ~ Δ(u1_0) - Dx(p_0) + f1, 0 ~ Δ(u2_0) - Dy(p_0) + f2, scont]
+            Ω = MeshDomain(corner_grid(ct, 2))
+            Γs = boundarypiece.(Ω, (:left, :right, :bottom, :top, :corner))
+            bcs = [[u1(Γ) ~ 0 for Γ in Γs]; [u2(Γ) ~ 0 for Γ in Γs]; p(Γs[end]) ~ x^3 - y^3]
+            @named sys = PDESystem(seqs, bcs, [(x, y) ∈ Ω], [x, y], [u1_0, u2_0, p_0], [])
+            disc = FEMDiscretization(Ω; spaces, pairing = Dict(scont => p), dirichlet)
+            return discretize(sys, disc)
+        end
+        P1, P2 = Lagrange{RefTriangle, 1}(), Lagrange{RefTriangle, 2}()
+        Q1, Q2 = Lagrange{RefQuadrilateral, 1}(), Lagrange{RefQuadrilateral, 2}()
+
+        # Default P1/P1 and Q1/Q1 warn once naming the pressure, velocity fields, and Taylor-Hood recommendation.
+        logs, _ = Test.collect_test_logs(() -> lower_stokes(Triangle))
+        warns = filter(l -> l.level == Base.CoreLogging.Warn, logs)
+        @test length(warns) == 1
+        @test occursin("inf-sup", warns[1].message)
+        @test occursin("p (Lagrange{RefTriangle, 1}()) paired with u1 (Lagrange{RefTriangle, 1}()), u2 (Lagrange{RefTriangle, 1}())", warns[1].message)
+        @test occursin("Lagrange{RefTriangle, 2}()", warns[1].message)
+
+        @test_logs (:warn, r"p \(Lagrange\{RefQuadrilateral, 1\}\(\)\) paired with u1 \(Lagrange\{RefQuadrilateral, 1\}\(\)\), u2 \(Lagrange\{RefQuadrilateral, 1\}\(\)\)") lower_stokes(Quadrilateral)
+        @test_logs (:warn, r"p \(Lagrange\{RefTriangle, 2\}\(\)\) paired with u1 \(Lagrange\{RefTriangle, 2\}\(\)\), u2 \(Lagrange\{RefTriangle, 2\}\(\)\)") lower_stokes(Triangle; spaces = Dict(u1 => P2, u2 => P2, p => P2))
+        @test_logs (:warn, r"p \(Lagrange\{RefTriangle, 2\}\(\)\) paired with u1 \(Lagrange\{RefTriangle, 1\}\(\)\), u2 \(Lagrange\{RefTriangle, 1\}\(\)\)") lower_stokes(Triangle; spaces = Dict(u1 => P1, u2 => P1, p => P2))
+
+        # Only the equal-order velocity component is listed when the other is higher order.
+        logs, _ = Test.collect_test_logs(() -> lower_stokes(Triangle; spaces = Dict(u1 => P2, u2 => P1, p => P1)))
+        warns = filter(l -> l.level == Base.CoreLogging.Warn, logs)
+        @test length(warns) == 1
+        @test occursin("u2 (Lagrange{RefTriangle, 1}())", warns[1].message)
+        @test !occursin("u1 (", warns[1].message)
+
+        # Steady Stokes and dirichlet = :eliminate warn as well.
+        @test_logs (:warn, r"inf-sup") lower_steady_stokes(Triangle)
+        @test_logs (:warn, r"inf-sup") lower_stokes(Triangle; dirichlet = :eliminate)
+        @test_logs (:warn, r"inf-sup") lower_steady_stokes(Quadrilateral; dirichlet = :eliminate)
+
+        # Taylor-Hood pairs do not warn (transient or steady).
+        @test_logs min_level = Base.CoreLogging.Warn lower_stokes(Triangle; spaces = Dict(u1 => P2, u2 => P2, p => P1))
+        @test_logs min_level = Base.CoreLogging.Warn lower_stokes(Quadrilateral; spaces = Dict(u1 => Q2, u2 => Q2, p => Q1))
+        @test_logs min_level = Base.CoreLogging.Warn lower_steady_stokes(Triangle; spaces = Dict(u1 => P2, u2 => P2, p => P1))
+
+        # One-way algebraic chain (u1 -> u2 -> p, zero diagonal block for u2, no bidirectional pair) and algebraic
+        # Poisson (0 ~ Δu2 + u1, nonzero diagonal block) do not warn with equal-order P1/P1.
+        Ω = MeshDomain(rectangle_grid(Triangle, (2, 2)))
+        Γs = sides(Ω)
+        eq_oneway = [Dt(U1) ~ Δ(U1), 0 ~ U1, Dt(P) ~ Δ(P) + U2]
+        bc_oneway = [[u1(t, Γ) ~ 0 for Γ in Γs]; [u2(t, Γ) ~ 0 for Γ in Γs]; [p(t, Γ) ~ 0 for Γ in Γs]; u1(0, x, y) ~ 0; p(0, x, y) ~ 0]
+        @named sys_oneway = PDESystem(eq_oneway, bc_oneway, [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.5)], [t, x, y], [U1, U2, P], [])
+        @test_logs min_level = Base.CoreLogging.Warn discretize(sys_oneway, FEMDiscretization(Ω, t; pairing = Dict(eq_oneway[2] => u2)))
+
+        eq_alg_diag = [Dt(U1) ~ Δ(U1) + U2, 0 ~ Δ(U2) + U1]
+        bc_alg_diag = [[u1(t, Γ) ~ 0 for Γ in Γs]; [u2(t, Γ) ~ 0 for Γ in Γs]; u1(0, x, y) ~ 0]
+        @named sys_alg_diag = PDESystem(eq_alg_diag, bc_alg_diag, [(x, y) ∈ Ω, t ∈ Interval(0.0, 0.5)], [t, x, y], [U1, U2], [])
+        @test_logs min_level = Base.CoreLogging.Warn discretize(sys_alg_diag, FEMDiscretization(Ω, t; pairing = Dict(eq_alg_diag[2] => u2)))
+
+        # Periodic equal-order Stokes warns too (tie rows must not mask the zero pressure diagonal block).
+        Ωp = MeshDomain(rectangle_grid(Triangle, (2, 2)))
+        left, right, bottom, top = boundarypiece.(Ωp, (:left, :right, :bottom, :top))
+        bcs_per = [
+            u1(t, left) ~ 0, u1(t, right) ~ 0, u2(t, left) ~ 0, u2(t, right) ~ 0, p(t, right) ~ 0,
+            u1(t, bottom) ~ u1(t, top), u2(t, bottom) ~ u2(t, top), p(t, bottom) ~ p(t, top),
+            u1(0, x, y) ~ 0, u2(0, x, y) ~ 0,
+        ]
+        @named sys_per = PDESystem(eqs, bcs_per, [(x, y) ∈ Ωp, t ∈ Interval(0.0, 0.5)], [t, x, y], [U1, U2, P], [])
+        @test_logs (:warn, r"inf-sup") discretize(sys_per, FEMDiscretization(Ωp, t; pairing = Dict(continuity => p)))
+    end
+
     @testset "error paths" begin
         Ω = MeshDomain(halves_grid(2))
         Γ = Dict(n => boundarypiece(Ω, n) for n in HALF_PIECES)
