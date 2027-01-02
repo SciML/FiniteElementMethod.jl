@@ -8,8 +8,18 @@ include(joinpath(@__DIR__, "..", "frontend.jl"))
 
 using ModelingToolkit: t_nounits as t
 using SparseArrays: nnz
+using Symbolics: Symbolics, @register_symbolic
 
 @variables x y u(..)
+twice(u) = 2u
+@register_symbolic twice(u)
+Symbolics.@register_derivative twice(u) 1 Symbolics.unwrap(Num(2))
+shifted(u) = 2u + 1
+@register_symbolic shifted(u)
+Symbolics.@register_derivative shifted(u) 1 Symbolics.unwrap(Num(2))
+positive(u) = u > 0 ? u : throw(DomainError(u))
+@register_symbolic positive(u)
+Symbolics.@register_derivative positive(u) 1 Symbolics.unwrap(Num(1))
 const Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
 heat = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))
 
@@ -90,6 +100,76 @@ end
             @test size(C) == (order == 1 ? 3 : 6, 4 * 3 * 2)
             @test sort!(unique(vec(C))) == 1:size(ops.K, 1)
         end
+    end
+
+    @testset "a coordinate switch between affine reactions stays linear" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (4, 4)))
+        left = boundarypiece(Ω, :left)
+        U = u(t, x, y)
+        lap = Dx(Dx(U)) + Dy(Dy(U))
+        disc = FEMDiscretization(Ω, t; natural = [:right, :top, :bottom])
+        stiffness(reaction) = FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]; eq = Dt(U) ~ lap - reaction), disc).K
+        K_ref = stiffness(ifelse(x < 0.5, 1, 2) * U)
+        @test stiffness(ifelse(x < 0.5, U, 2U)) ≈ K_ref
+        @test stiffness(ifelse(x >= 0.5, 2U, U)) ≈ K_ref
+        for switch in (Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+            @test stiffness(switch(x < 0.5, U, 2U)) ≈ K_ref
+            @test stiffness(switch(x >= 0.5, 2U, U)) ≈ K_ref
+        end
+        @test_throws "operators returns linear operators only" stiffness(ifelse(U > 1.5, U, 2U))
+        # Elementwise-linear heads of the state are bilinear; any other head of the state is nonlinear.
+        @test stiffness(deg2rad(U)) ≈ stiffness((pi / 180) * U)
+        @test stiffness(rad2deg(U)) ≈ stiffness((180 / pi) * U)
+        @test stiffness(real(U)) ≈ stiffness(U)
+        for g in (sign, floor, ceil)
+            @test_throws "operators returns linear operators only" stiffness(g(U))
+        end
+    end
+
+    @testset "fma and a registered function with a constant derivative stay linear" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (2, 2)))
+        U = u(t, x, y)
+        disc = FEMDiscretization(Ω, t; boundary_check = :off)
+        stiffness(reaction) = FiniteElementMethod.operators(heat_system(Ω, Equation[]; eq = Dt(U) ~ -reaction), disc).K
+        K_ref = stiffness(2U)
+        @test sum(K_ref) ≈ 2                        # ∫ 2 dΩ
+        @test stiffness(twice(U)) ≈ K_ref
+        @test_throws "operators returns linear operators only" stiffness(twice(floor(U)))
+        # `fma` has a symbolic method from Symbolics 7.51 on.
+        if pkgversion(Symbolics) >= v"7.51"
+            @test stiffness(fma(2.0, U, 0.0)) ≈ K_ref
+            @test_throws "operators returns linear operators only" stiffness(fma(2.0, floor(U), 0.0))
+        end
+    end
+
+    @testset "the offset of an affine reaction goes to the load vector" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (2, 2)))
+        U = u(t, x, y)
+        disc = FEMDiscretization(Ω, t; boundary_check = :off)
+        ops(reaction) = FiniteElementMethod.operators(heat_system(Ω, Equation[]; eq = Dt(U) ~ -reaction), disc)
+        cases = Any[
+            (ifelse(x < 0.5, U + 1, 2U + 2), ifelse(x < 0.5, 1, 2) * U + ifelse(x < 0.5, 1, 2), 1.5, -1.5),
+            (ifelse(x < 0.5, U + 1, U), U + ifelse(x < 0.5, 1, 0), 1.0, -0.5),
+            (shifted(U), 2U + 1, 2.0, -1.0),
+        ]
+        pkgversion(Symbolics) >= v"7.51" && push!(cases, (fma(2.0, U, 1.0), 2U + 1, 2.0, -1.0))
+        @testset "$reaction" for (reaction, separated, sumK, sumF) in cases
+            got, ref = ops(reaction), ops(separated)
+            @test sum(got.K) ≈ sumK
+            @test sum(got.F) ≈ sumF
+            @test got.K ≈ ref.K && got.F ≈ ref.F
+        end
+        # x > 0 on the whole mesh, so `positive` is never called.
+        @test ops(Symbolics.ifelse_branching(x < 0, positive(U), U)).K ≈ ops(U).K
+    end
+
+    @testset "a state-free coefficient may use any head, wherever the mesh sits" begin
+        Ω = MeshDomain(rectangle_grid(Quadrilateral, (4, 4); lo = (101.0, 0.0), hi = (102.0, 1.0)))
+        left = boundarypiece(Ω, :left)
+        U = u(t, x, y)
+        disc = FEMDiscretization(Ω, t; natural = [:right, :top, :bottom])
+        stiffness(reaction) = FiniteElementMethod.operators(heat_system(Ω, [u(t, left) ~ 0]; eq = Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U)) - reaction), disc).K
+        @test stiffness(sqrt(x - 100) * deg2rad(U)) ≈ stiffness(sqrt(x - 100) * (pi / 180) * U)
     end
 
     @testset "rejections" begin

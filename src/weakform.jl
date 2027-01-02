@@ -110,11 +110,46 @@ function state_slots(slots)
     return S
 end
 
+function affine_in(term, S)
+    all(s -> !depends(Symbolics.derivative(term, s), S), S) || return false
+    return arithmetic_in(term, S; extended = true)
+end
+
+# Calls that `substitute` and `derivative` leave unevaluated: an `ifelse` of equal branches is that branch, an `fma`
+# with a zero factor is its last argument, and an elementwise-linear head of zero is zero.
+function simplify_call(ex)
+    SU.iscall(ex) || return nothing
+    op, args = SU.operation(ex), SU.arguments(ex)
+    if op in IFELSE_HEADS
+        same = isequal(args[2], args[3]) || SU._iszero(SU.expand(args[2] - args[3]))
+        return same ? args[2] : nothing
+    end
+    op === fma && return any(SU._iszero, args[1:2]) ? args[3] : nothing
+    return op in LINEAR_HEADS && all(SU._iszero, args) ? args[1] : nothing
+end
+const simplify_calls = SU.Rewriters.Postwalk(SU.Rewriters.PassThrough(simplify_call))
+
+# The part of the affine `term` linear in the state `S` and its value at a zero state. When the latter is known to be
+# zero, that part is `term` itself; otherwise the linear part is built from the derivatives, so that it is free of what
+# only the offset has. The offset may hold calls of registered functions at zero: they are left for the assembly, which
+# reaches only the branches the mesh takes.
+function split_affine(term, S)
+    offset = simplify_calls(Symbolics.unwrap(Symbolics.substitute(term, Dict(s => 0.0 for s in S); fold = Val(false))))
+    SU._iszero(offset) && return simplify_calls(term), Num(0)
+    return sum(simplify_calls(Symbolics.unwrap(Symbolics.derivative(term, s))) * s for s in S if depends(term, [s])), offset
+end
+
 """
     classify(integrand, slots, test)
 
-Split the expanded `integrand` into additive terms and bucket each as `:source` (no state slot),
-`:bilinear` (every derivative with respect to a state slot is state-free) or `:nonlinear`. State slots
+Split the expanded `integrand` into additive terms and bucket each as `:source` (no state slot), `:bilinear` (every
+derivative with respect to a state slot is state-free and the term is affine in the state: every part that depends on
+the state is built from `+`, `*`, `/`, the linear heads `LINEAR_HEADS`, an `ifelse` on a state-free condition between
+such parts, and any other function of such parts from outside Base whose derivative rule is finite, state-free and not
+zero in every state slot; a function such as `sign` or `floor`, whose derivative is zero, makes it nonlinear) or
+`:nonlinear`. The value of an affine term at a zero state goes to `:source` and only its linear part to `:bilinear`. A
+registered function is taken at its derivative rule: one that jumps but declares a nonzero constant derivative counts
+as affine. State slots
 are the declared `slots.U`, `slots.G` and `slots.H` (if present). Returns `(kind, integrand, timedep,
 paramdep)` named tuples, one per non-empty bucket, where `timedep` means the bucket contains `slots.T`
 and `paramdep` that it contains a parameter slot of `slots.P`.
@@ -123,9 +158,13 @@ function classify(integrand, slots, test)
     S = state_slots(slots)
     buckets = Dict(:bilinear => Num(0), :source => Num(0), :nonlinear => Num(0))
     for term in addterms(Symbolics.unwrap(Symbolics.expand(integrand)))
-        kind = !depends(term, S) ? :source :
-            all(s -> !depends(Symbolics.derivative(term, s), S), S) ? :bilinear : :nonlinear
-        buckets[kind] += term
+        if depends(term, S) && affine_in(term, S)
+            linear, offset = split_affine(term, S)
+            buckets[:bilinear] += linear
+            buckets[:source] += offset
+        else
+            buckets[depends(term, S) ? :nonlinear : :source] += term
+        end
     end
     out = @NamedTuple{kind::Symbol, integrand::Num, timedep::Bool, paramdep::Bool}[]
     for kind in (:bilinear, :source, :nonlinear)

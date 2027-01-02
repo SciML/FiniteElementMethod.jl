@@ -197,3 +197,147 @@ end
     @test matches(classes, Dict(:bilinear => s.U[1] * V, :source => (1 + T) * X[1] * V / r))
     @test only(c.timedep for c in classes if c.kind === :bilinear) == false
 end
+
+@testset "a term with a zero symbolic derivative but not affine in the state is nonlinear" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    for g in (sign, floor, ceil)
+        classes = classify(V * g(s.U[1]) + V * s.U[1], s, TestSlots(2))
+        @test isequal(Dict(c.kind => c.integrand for c in classes)[:nonlinear], V * g(s.U[1]))
+        @test [c.kind for c in classes] == [:bilinear, :nonlinear]
+    end
+end
+
+@testset "an ifelse on a state-free condition between affine branches is bilinear" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, X = s.U[1], s.X[1]
+    @test [c.kind for c in classify(V * ifelse(X < 0.5, U, 2U), s, TestSlots(2))] == [:bilinear]
+    @test [c.kind for c in classify(V * ifelse(X < 0.5, 2U, U), s, TestSlots(2))] == [:bilinear]
+    for switch in (Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        @test [c.kind for c in classify(V * switch(X < 0.5, U, 2U), s, TestSlots(2))] == [:bilinear]
+        @test [c.kind for c in classify(V * switch(U > 1.5, U, 2U), s, TestSlots(2))] == [:nonlinear]
+    end
+    @test [c.kind for c in classify(V * ifelse(U > 1.5, U, 2U), s, TestSlots(2))] == [:nonlinear]
+    @test [c.kind for c in classify(V * ifelse(X < 0.5, sign(U), U), s, TestSlots(2))] == [:nonlinear]
+end
+
+@testset "a state-free nonlinear coefficient of the state stays bilinear" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, X, T, P = s.U[1], s.X[1], s.T, s.P[1]
+    for coefficient in (sin(X), cos(X) * exp(T), P, abs(X), max(X, 0.5), min(X, T), sqrt(abs(X)), log(1 + X^2), ifelse(X < 0.5, sin(X), exp(T)))
+        @test [c.kind for c in classify(V * coefficient * U, s, TestSlots(2))] == [:bilinear]
+    end
+end
+
+@testset "a state-dependent head outside the linear list is nonlinear, a state-free one is not" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, X = s.U[1], s.X[1]
+    kind(ex) = only(c.kind for c in classify(V * ex, s, TestSlots(2)))
+    @testset "$g" for g in (deg2rad, rad2deg, real, conj, float, identity)
+        @test kind(g(U)) == :bilinear
+    end
+    @testset "$g" for g in (sign, floor, ceil, v -> floor((v + 50) / 100), v -> clamp(v, -100, 100), v -> min(v, 1), v -> ifelse(v > 1.5, 1, 0) * v, v -> sign(X) * sign(v))
+        @test kind(g(U)) == :nonlinear
+    end
+    @test kind(sqrt(X - 100) * deg2rad(U)) == :bilinear
+    @test kind(sinpi(1 / 3) * U * abs2(X)) == :bilinear
+end
+
+twice(u) = 2u
+@register_symbolic twice(u)
+Symbolics.@register_derivative twice(u) 1 Symbolics.unwrap(Num(2))
+jump(u) = u > 1 ? 1.0 : 0.0
+@register_symbolic jump(u)
+Symbolics.@register_derivative jump(u) 1 Symbolics.unwrap(Num(0.0))
+nanruled(u) = sin(u)
+@register_symbolic nanruled(u)
+Symbolics.@register_derivative nanruled(u) 1 Symbolics.unwrap(Num(NaN))
+unruled(u) = 2u
+@register_symbolic unruled(u)
+weighted(a, u, g) = a * u + g
+@register_symbolic weighted(a, u, g)
+Symbolics.@register_derivative weighted(a, u, g) 1 u
+Symbolics.@register_derivative weighted(a, u, g) 2 a
+Symbolics.@register_derivative weighted(a, u, g) 3 Symbolics.unwrap(Num(1))
+
+@testset "a registered head is bilinear when its derivative rule is state-free and not all zero" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, G, X = s.U[1], s.G[1], s.X[1]
+    # The value of a registered head at a zero state is a source, after the bilinear part.
+    kind(ex) = first(classify(V * ex, s, TestSlots(2))).kind
+    @test kind(twice(U)) == :bilinear
+    @test kind(weighted(0.0, U, G)) == :bilinear
+    @test kind(weighted(U, U, 0.0)) == :nonlinear
+    @test kind(unruled(U)) == :nonlinear
+    @test kind(jump(U)) == :nonlinear
+    @test kind(nanruled(U)) == kind(nanruled(X * U)) == :nonlinear
+    # Base functions that jump, whatever derivative Symbolics gives them.
+    u = Symbolics.unwrap(U)
+    @testset "$(Symbolics.wrap(wrapped))" for wrapped in (rem2pi(u, RoundNearest), mod2pi(u), mod(u, 2.0), rem(u, 2.0))
+        @test kind(Symbolics.wrap(wrapped)) == :nonlinear
+    end
+    @testset "$g" for g in (sign, floor, ceil, jump)
+        @test kind(twice(g(U))) == :nonlinear
+        @test kind(weighted(2.0, g(U), G)) == :nonlinear
+        @test kind(weighted(0.0, g(U), G)) == :nonlinear
+    end
+    # `fma` has a symbolic method from Symbolics 7.51 on.
+    if pkgversion(Symbolics) >= v"7.51"
+        @test kind(fma(2.0, U, 0.0)) == :bilinear
+        @test kind(fma(X, U, 0.0)) == :bilinear
+        @test kind(fma(0.0, U, G)) == :bilinear
+        @test kind(fma(U, U, 0.0)) == :nonlinear
+        @test kind(fma(2.0, floor(U), 0.0)) == :nonlinear
+        @test kind(fma(0.0, floor(U), G)) == :nonlinear
+    end
+end
+
+shifted(u) = 2u + 1
+@register_symbolic shifted(u)
+Symbolics.@register_derivative shifted(u) 1 Symbolics.unwrap(Num(2))
+
+positive(u) = u > 0 ? u : throw(DomainError(u))
+@register_symbolic positive(u)
+Symbolics.@register_derivative positive(u) 1 Symbolics.unwrap(Num(1))
+
+@testset "the value of an affine term at a zero state is a source" begin
+    s = StateSlots(1, 2, 0)
+    (; V) = TestSlots(2)
+    U, G, X, T = s.U[1], s.G[1], s.X[1], s.T
+    split(ex) = classify(V * ex, s, TestSlots(2))
+    @test matches(split(shifted(U)), Dict(:bilinear => 2U * V, :source => V))
+    @test matches(split(twice(ifelse(X < 0.5, U, 2U))), Dict(:bilinear => ifelse(X < 0.5, 2, 4) * U * V, :source => Num(0)))
+    @test matches(split(weighted(X, U, T)), Dict(:bilinear => X * U * V, :source => T * V))
+    for switch in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        classes = split(switch(X < 0.5, U + 1, 3U))
+        @testset "$switch at X = $x" for (x, slope, offset) in ((0.25, 1, 1), (0.75, 3, 0))
+            there = [(; c.kind, integrand = Num(substitute(c.integrand, Dict(X => x); fold = Val(true)))) for c in classes]
+            @test matches(there, Dict(:bilinear => slope * U * V, :source => Num(offset * V)))
+        end
+    end
+    # No registered function is called while classifying: `positive(0.0)` throws, in a branch that X < 0 never takes.
+    classes = split(Symbolics.ifelse_branching(X > 0, positive(U), U))
+    @test isequal(only(c.integrand for c in classes if c.kind === :bilinear), U * V)
+    @test [(c.kind, c.timedep) for c in split(ifelse(T > 0, U, U))] == [(:bilinear, false)]
+    # Branches with the same slope leave the condition's dependencies to the source.
+    for (reaction, slope) in ((ifelse(T > 0, U + 1, U), 1), (ifelse(T > 0, U / X + 1, U / X), 1 / X), (ifelse(T > 0, 1.0U + 1, U), 1))
+        classes = split(reaction)
+        @test [(c.kind, c.timedep) for c in classes] == [(:bilinear, false), (:source, true)]
+        @test numeq(classes[1].integrand, slope * U * V)
+    end
+    # A time-dependent offset leaves the bilinear part time-independent.
+    classes = split(ifelse(X < 0.5, U + T, 2U))
+    @test [(c.kind, c.timedep) for c in classes] == [(:bilinear, false), (:source, true)]
+    if pkgversion(Symbolics) >= v"7.51"
+        @test matches(split(fma(X, U, 1.0)), Dict(:bilinear => X * U * V, :source => V))
+        @test matches(split(fma(0.0, U, X)), Dict(:source => X * V))
+        # `fma` keeps its single rounding outside affine terms.
+        for ex in (V * sign(fma(X, T, s.X[2])), V * sign(fma(X, U, T)))
+            @test isequal(only(classify(ex, s, TestSlots(2))).integrand, ex)
+        end
+    end
+end
