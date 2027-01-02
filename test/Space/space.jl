@@ -42,6 +42,12 @@ Ferrite.vertices(c::Pentagon) = c.nodes
 const P1 = Lagrange{RefTriangle, 1}()
 const P2 = Lagrange{RefTriangle, 2}()
 
+struct ExternalTriangle <: Ferrite.AbstractCell{RefTriangle}
+    ids::NTuple{3, Int}
+end
+Ferrite.get_node_ids(c::ExternalTriangle) = c.ids
+Ferrite.geometric_interpolation(::Type{ExternalTriangle}) = Lagrange{RefTriangle, 1}()
+
 @testset "rectangle_grid" begin
     grid = rectangle_grid(Quadrilateral, (4, 3))
     @test _meshdim(grid) == 2
@@ -90,6 +96,13 @@ const P2 = Lagrange{RefTriangle, 2}()
     @test _contains_point(graded, (4.9, 4.9))
     @test !_contains_point(graded, (6.0, 6.0))
     @test !_contains_point(graded, (11.0, 1.0))
+end
+
+@testset "quadratic geometry nodes belong to cells" begin
+    grid = generate_grid(QuadraticTriangle, (2, 2))
+    space = FEMSpace(grid, [:u => P1])
+    @test getnnodes(grid) == 25
+    @test FiniteElementMethod._check_nodes_in_cells(grid, space.dh) === nothing
 end
 
 @testset "FieldWise blocks in declaration order" begin
@@ -401,6 +414,22 @@ end
     @test !haskey(grid.facetsets, "four")
     add_boundary_pieces!(grid, :five => Grid([Pentagon((1, 5, 4, 3, 2))], nodes))
     @test collect(getfacetset(grid, "five")) == [FacetIndex(1, 1)]
+
+    @testset "external cell connectivity" begin
+        nodes = [Node((0.0, 0.0)), Node((1.0, 0.0)), Node((0.0, 1.0))]
+        cells = [ExternalTriangle((1, 2, 3))]
+        grid = Grid(cells, nodes)
+        space = FEMSpace(grid, [:u => P1])
+        @test ndofs(space) == 3
+        @test FiniteElementMethod._check_nodes_in_cells(grid, space.dh) === nothing
+
+        grid = Grid(cells, [nodes; Node((1.5, 1.5))])
+        space = FEMSpace(grid, [:u => P1])
+        @test ndofs(space) == 3
+        @test_throws ArgumentError(
+            "the mesh has 1 node that belongs to no cell (first: node 4 at (1.5, 1.5)); remove unused nodes from the mesh"
+        ) FiniteElementMethod._check_nodes_in_cells(grid, space.dh)
+    end
 end
 
 @testset "Gmsh L-shape" begin

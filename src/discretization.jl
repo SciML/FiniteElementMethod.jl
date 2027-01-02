@@ -218,7 +218,7 @@ PDEBase.supported_conditions(::FEMDiscretization) = PDEBase.SupportedConditions(
     notes = """
     Restrictions of this release:
 
-      - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
+      - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested. Mixed cell types raise an error. `discretize` also rejects a node that belongs to no cell.
       - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
       - Every unknown is a field on the mesh. An unknown depending only on time, such as `v(t)`, is unsupported.
       - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. When the flux mixes derivative directions, write the conormal with `facet_normal(Γ)`. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.

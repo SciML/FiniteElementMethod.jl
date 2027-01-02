@@ -57,7 +57,9 @@ function channel_with_block(nx, ny)
     full = generate_grid(Quadrilateral, (nx, ny), Vec(0.0, 0.0), Vec(2.0, 1.0))
     center(cell) = sum(n -> full.nodes[n].x, cell.nodes) / 4
     cells = [c for c in full.cells if !(0.4 < center(c)[1] < 0.6 && 0.4 < center(c)[2] < 0.6)]
-    grid = Grid(cells, full.nodes)
+    used = sort!(unique!(reduce(vcat, [collect(c.nodes) for c in cells])))
+    newid = Dict(old => new for (new, old) in enumerate(used))
+    grid = Grid([Quadrilateral(map(i -> newid[i], c.nodes)) for c in cells], full.nodes[used])
     tol = 1.0e-8
     addfacetset!(grid, "inlet", X -> X[1] < tol)
     addfacetset!(grid, "outlet", X -> X[1] > 2 - tol)

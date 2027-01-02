@@ -64,7 +64,8 @@ The checks include:
     (`FEMDiscretization discretizes a ModelingToolkit.PDESystem; got ...`);
   - domains: no `(x, y) ∈ MeshDomain(mesh)` pairing, a `MeshDomain` other than the
     discretization's, a time variable not paired with an interval, a time interval with a steady
-    `disc` or the reverse, mixed cell types, interpolations on another reference shape;
+    `disc` or the reverse, mixed cell types, interpolations on another reference shape, a node
+    that belongs to no cell;
   - equations: an equation count that differs from the number of dependent variables, unknown
     `pairing`, `spaces` or `regions` keys, time-dependent mass or stiffness coefficients,
     parameters without a numeric value, SUPG with parameters in `τ` or `b`;
@@ -78,6 +79,9 @@ linear in it or is not finite at a node raises, as does a field with a time deri
 initial condition. The [Discretization](@ref) page describes what is supported.
 
 ## Metadata and the solution
+
+When wrapping a solution built from manual [`FEMMetadata`](@ref), a mesh node that belongs
+to no cell raises `ArgumentError` before nodal values are evaluated.
 
 The problem's `problem_type` is a [`FEMMetadata`](@ref), a subtype of
 `SciMLBase.AbstractDiscretizationMetadata{hasTime}` that holds the dof handler, the fields,

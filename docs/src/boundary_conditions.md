@@ -25,7 +25,7 @@ rendering.
 
 Restrictions of this release:
 
-  - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested; meshes with mixed cell types are rejected.
+  - Geometries are `Ferrite.Grid` meshes (1D, 2D and 3D cell shapes) wrapped as `MeshDomain(grid)`, with boundary pieces named by the grid's facet sets. 1D, 2D and 3D meshes are tested. Mixed cell types raise an error. `discretize` also rejects a node that belongs to no cell.
   - Coordinates are Cartesian and named by the `(x, y) ∈ Ω` pairing. Time is the first or last argument of every dependent variable, never between spatial arguments.
   - Every unknown is a field on the mesh. An unknown depending only on time, such as `v(t)`, is unsupported.
   - Dirichlet data may depend on space, time and parameters but not on another field. Neumann and Robin conditions are written with `NormalDerivative(Γ)`, with any conormal coefficient written explicitly. When the flux mixes derivative directions, write the conormal with `facet_normal(Γ)`. Neumann and Robin data may depend on time; the Robin coefficient multiplying `u(t, Γ)` may depend only on space and parameters.
@@ -48,7 +48,9 @@ piece containing an interior facet (one shared by two cells) is an error, since 
 the boundary.
 Line, triangle, quadrilateral, tetrahedral and hexahedral meshes are tested (3D heat
 convergence in `test/Integration/three_d.jl`; see [Supported equation classes](@ref)). Every cell of the mesh must
-have the same shape.
+have the same shape. A node that no cell refers to has no finite-element value. `discretize`
+and nodal solution wrapping raise an `ArgumentError` for such nodes. `operators` can assemble
+the dof matrices and vectors on these meshes.
 
 **Pieces from submeshes.** A boundary may also be given as a lower-dimensional mesh: the boundary
 mesh that Gmsh gives for a physical group, or any `Ferrite.Grid` whose cells are facets of the
@@ -300,6 +302,7 @@ is an error that names the problem; nothing falls back to `mtkcompile`.
 | A symbolic index into a computed vector, such as `grad(u)[i]` | error; use an integer or a range |
 | `FEMDiscretization(…; codegen = :mtk)` | error |
 | A mesh with mixed cell types | error |
+| A mesh with a node that belongs to no cell | error from `discretize` or nodal solution wrapping |
 | A periodic condition `u(t, Γa) ~ u(t, Γb)` between pieces that are not translates of each other | error naming both pieces |
 | A periodic piece that also carries a Dirichlet, Neumann or Robin condition for that field | error |
 | A periodic condition with `dirichlet = :eliminate`, or one that ties dofs in `operators` without `periodic_identification = true` | error |
