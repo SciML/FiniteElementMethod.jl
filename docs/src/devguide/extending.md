@@ -193,9 +193,8 @@ and `[extensions]` in `Project.toml` (with a `[compat]` entry), the extension mo
 meshes from the new source work with no further code.
 
 Boundary pieces are the facet sets of the grid, so a source must name the boundary parts it
-wants as pieces. Gmsh meshes need no conversion, since `FerriteGmsh.togrid` already returns a
-`Ferrite.Grid`, and the FerriteGmsh extension `ext/FiniteElementMethodFerriteGmshExt.jl`
-defines nothing.
+wants as pieces. `FerriteGmsh.togrid` already returns a `Ferrite.Grid`, which can be passed
+directly to `MeshDomain`.
 
 ## A new problem type or solver hook
 
