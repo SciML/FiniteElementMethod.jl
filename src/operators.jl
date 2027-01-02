@@ -76,6 +76,85 @@ function independent_copy(op::NonlinearOperator)
     return NonlinearOperator(_fresh_values(op.ctx), op.volume, op.groups, zero(op.r), copy(op.J), zero(op.Je), zero(op.re), zero(op.u_elem))
 end
 
+"""
+    DynamicLinearOperator(ctx, kernels, pattern; has_mass, has_bilinear)
+
+The time-dependent `:mass` and `:bilinear` kernels of `kernels` on `ctx`, with preallocated
+sparse matrices `M` and `K` (sharing `pattern`), element scratch, and the last evaluated time
+`last_t` so repeated residual and Jacobian calls at the same `t` reuse the assembled matrices.
+"""
+mutable struct DynamicLinearOperator{C <: AssemblyContext, V <: Tuple, G <: Tuple, JT, T <: AbstractFloat}
+    const ctx::C
+    const volume::V
+    const groups::G
+    const has_mass::Bool
+    const has_bilinear::Bool
+    const M::JT
+    const K::JT
+    const Me::Matrix{T}
+    const Ke::Matrix{T}
+    const Fe::Vector{T}
+    const r::Vector{T}
+    const u_full::Vector{T}
+    last_t::Float64
+end
+
+function DynamicLinearOperator(ctx::AssemblyContext, kernels, pattern; has_mass::Bool, has_bilinear::Bool)
+    kinds = has_mass && has_bilinear ? (:mass, :bilinear) : has_mass ? (:mass,) : (:bilinear,)
+    volume, groups = _split(ctx, kernels, kinds)
+    ne = _max_ndofs(ctx.dh)
+    n = Ferrite.ndofs(ctx.dh)
+    M = copy(pattern)
+    K = copy(pattern)
+    nonzeros(M) .= 0
+    nonzeros(K) .= 0
+    return DynamicLinearOperator(
+        ctx, volume, groups, has_mass, has_bilinear, M, K,
+        zeros(ne, ne), zeros(ne, ne), zeros(ne), zeros(n), zeros(n), NaN
+    )
+end
+
+function independent_copy(op::DynamicLinearOperator)
+    M = copy(op.M)
+    K = copy(op.K)
+    nonzeros(M) .= 0
+    nonzeros(K) .= 0
+    return DynamicLinearOperator(
+        _fresh_values(op.ctx), op.volume, op.groups, op.has_mass, op.has_bilinear,
+        M, K, zero(op.Me), zero(op.Ke), zero(op.Fe),
+        zero(op.r), zero(op.u_full), NaN
+    )
+end
+
+# Sum periodic mirror rows into their master rows (when unprescribed) and zero mirror and prescribed rows.
+function _constrain_dynamic!(A, prescribed::BitVector, ties)
+    vals = nonzeros(A)
+    if ties !== nothing
+        _, from, to = ties
+        for (a, b) in zip(from, to)
+            vals[b] += vals[a]
+        end
+    end
+    rows = rowvals(A)
+    for k in eachindex(rows)
+        prescribed[rows[k]] && (vals[k] = 0)
+    end
+    return A
+end
+
+function update_dynamic!(op::DynamicLinearOperator, p, t, prescribed::BitVector, ties)
+    tf = Float64(t)
+    op.last_t == tf && return op
+    aM = op.has_mass ? Ferrite.start_assemble(op.M) : nothing
+    aK = op.has_bilinear ? Ferrite.start_assemble(op.K) : nothing
+    lop = LinearOp(aM, aK, nothing, op.Me, op.Ke, op.Fe)
+    _assemble!(lop, op.ctx, op.volume, op.groups, p, tf)
+    op.has_mass && _constrain_dynamic!(op.M, prescribed, ties)
+    op.has_bilinear && _constrain_dynamic!(op.K, prescribed, ties)
+    op.last_t = tf
+    return op
+end
+
 const LINEAR_TARGET = (mass = :M, bilinear = :K, source = :F)
 
 """

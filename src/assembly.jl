@@ -161,7 +161,7 @@ function assemble_nonlinear!(r, J, ctx::AssemblyContext, kernels, u, p; t = 0.0)
     return r, J
 end
 
-struct LinearOp{AM, AK, FV <: AbstractVector{<:AbstractFloat}, ME <: AbstractMatrix{<:AbstractFloat}, KE <: AbstractMatrix{<:AbstractFloat}, FE <: AbstractVector{<:AbstractFloat}}
+struct LinearOp{AM, AK, FV <: Union{Nothing, AbstractVector{<:AbstractFloat}}, ME <: AbstractMatrix{<:AbstractFloat}, KE <: AbstractMatrix{<:AbstractFloat}, FE <: AbstractVector{<:AbstractFloat}}
     aM::AM
     aK::AK
     F::FV
@@ -346,9 +346,9 @@ function _start_cell!(op::LinearOp, dofs)
 end
 
 function _finish_cell!(op::LinearOp, dofs)
-    Ferrite.assemble!(op.aK, dofs, op.Ke)
-    Ferrite.assemble!(op.F, dofs, op.Fe)
-    Ferrite.assemble!(op.aM, dofs, op.Me)
+    op.aK === nothing || Ferrite.assemble!(op.aK, dofs, op.Ke)
+    op.F === nothing || Ferrite.assemble!(op.F, dofs, op.Fe)
+    op.aM === nothing || Ferrite.assemble!(op.aM, dofs, op.Me)
     return nothing
 end
 

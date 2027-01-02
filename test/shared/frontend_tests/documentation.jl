@@ -51,7 +51,7 @@ using ModelingToolkit: t_nounits as t
         exact = [(1 + swapped[y][i] + 2swapped[x][i]) * (1 + tk) for tk in swapped.t, i in eachindex(swapped[x])]
         @test maximum(abs, swapped[u(t, x, y)] - exact) <= 1.0e-8
     end
-    @testset "a time-dependent Robin coefficient is rejected" begin
+    @testset "a time-dependent Robin coefficient is accepted" begin
         @variables x y u(..)
         Ω = MeshDomain(rectangle_grid(Triangle, (2, 2)))
         Γl, Γr, Γb, Γt = boundarypiece.(Ω, (:left, :right, :bottom, :top))
@@ -61,8 +61,9 @@ using ModelingToolkit: t_nounits as t
             NormalDerivative(Γr)(u(t, Γr)) + (1 + t) * u(t, Γr) ~ 0, u(0, x, y) ~ 0,
         ]
         @named sys = PDESystem([eq], bcs, [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [])
-        @test_throws ArgumentError(
-            "time-dependent coefficients in the mass or stiffness operator are not supported: equation 1 has U₁*V + T*U₁*V"
-        ) discretize(sys, FEMDiscretization(Ω, t))
+        prob = discretize(sys, FEMDiscretization(Ω, t))
+        @test prob isa SciMLBase.DAEProblem
+        sol = solve(prob, EXACT_ROWS)
+        @test SciMLBase.successful_retcode(sol)
     end
 end
