@@ -330,6 +330,13 @@ function _space(disc, ctx, analysis, dirichlet, periodic, pvals, t0, tend)
             )
         )
     end
+    for (name, ip) in zip(names, ips)
+        ip isa Ferrite.VectorInterpolation && throw(
+            ArgumentError(
+                lazy"the interpolation $ip for field $name is vector-valued; the PDESystem front end supports scalar interpolations only, so write vector unknowns as scalar components where nodal elements are appropriate"
+            )
+        )
+    end
     pairs = [(names[f], String(Γa.name), String(Γb.name)) for (f, Γa, Γb) in periodic]
     space = FEMSpace(
         grid, names .=> ips; dirichlet = bcs, periodic = pairs, quadrature = disc.quadrature, t0, tend, regions,
