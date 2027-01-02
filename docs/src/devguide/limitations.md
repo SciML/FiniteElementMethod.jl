@@ -23,12 +23,8 @@ from design choices a contributor is likely to meet, and the questions the code 
     without that step, and pull request
     [#98](https://github.com/SciML/FiniteElementMethod.jl/pull/98) proposes a `gmsh_domain`
     function in the FerriteGmsh extension.
-  - **Parameter derivatives through assembly.** `remake(prob; p = ...)` reassembles operators
-    and Dirichlet data that depend on the new floating-point values. A `Dual` value is rejected
-    when an operator or a boundary depends on it, because the assembled matrices are `Float64`
-    and converting would drop the partials. Initial conditions and observed expressions keep the
-    `PDESystem` values. [`LinearCache`](@ref) still reassembles only the stale linear operators;
-    the `discretize` path does not use it.
+  - **Parameter derivatives through assembly.** Operators assembled at new parameter values
+    use `Float64`. Assembly rejects a `Dual` parameter when an operator or boundary depends on it.
 
 ## Open design questions
 

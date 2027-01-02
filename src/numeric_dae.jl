@@ -558,14 +558,18 @@ function numeric_dae_problem(
     check_finite_initial_condition(u0, ops.fields; coordinate)
     sys, _, pmap = fem_system(ops, iv; unknowns, metadata, name, parameters)
     p = MTKParameters(sys, pmap)
+    check_assembled = assembled_parameter_check(sys, parameters)
     if reassemble === nothing
-        sync_parameters! = assembled_parameter_check(sys, parameters)
+        sync_parameters! = check_assembled
+    elseif reassemble === false
+        sync_parameters! = Returns(nothing)
     else
-        get_params = isempty(reassemble.syms) ? Returns(Float64[]) : getp(sys, reassemble.syms)
+        get_params = getp(sys, first.(parameters))
         get_load = getp(sys, sys.Fop)
         slots = ops.nonlinear === nothing ? (sys.Mop, sys.Kop, sys.Fop) : (sys.Mop, sys.Kop, sys.Fop, sys.Nop)
         setter = setp(sys, slots)
-        sync_parameters! = p -> materialize_operators(reassemble, p, get_params, get_load, setter)
+        lock = ReentrantLock()
+        sync_parameters! = p -> materialize_operators(reassemble, ops, p, get_params, get_load, setter, check_assembled, lock)
     end
     getM, getK, getF = getp(sys, sys.Mop), getp(sys, sys.Kop), getp(sys, sys.Fop)
     getN = ops.nonlinear === nothing ? Returns(nothing) : getp(sys, sys.Nop)
