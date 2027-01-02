@@ -114,7 +114,7 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
                 "for a time-dependent problem write FEMDiscretization(Ω, t)"
         ) discretize(transient, FEMDiscretization(Ω))
         @test_throws ArgumentError(
-            "keyword `name` is set by the FEM discretization and cannot be passed; the reserved keywords are iv, unknowns, du0, coordinate, name, parameters"
+            "keyword `name` is set by the FEM discretization and cannot be passed; the reserved keywords are iv, unknowns, coordinate, name, parameters"
         ) discretize(steady, FEMDiscretization(Ω); name = :other)
         @test_throws ArgumentError(
             "algebraic_abstol applies to time-dependent problems (the DAE path); a steady FEMDiscretization has no time stepper"
