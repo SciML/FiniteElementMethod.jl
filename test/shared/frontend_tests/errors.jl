@@ -2,7 +2,7 @@
 # `discretize(pdesys, disc)`) before any solver runs. Documented user-facing messages are matched
 # exactly; errors raised inside PDEBase's analysis are matched by substring.
 using Test
-using FiniteElementMethod: FiniteElementMethod, rectangle_grid
+using FiniteElementMethod: FiniteElementMethod, operators, rectangle_grid
 using Ferrite: Ferrite, Triangle, Quadrilateral, Grid, Node, Vec, addfacetset!
 using PDEBase: PDEBase
 
@@ -141,6 +141,41 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         @test occursin("is not finite at the node coordinate (0.0, 0.0)", msg)
     end
 
+    @testset "conflicting initial conditions" begin
+        Ω = box()
+        first_ic = u(0, x, y) ~ x + y
+        second_ic = u(0, x, y) ~ 1 + x + y
+        for (a, b) in ((first_ic, second_ic), (second_ic, first_ic))
+            @test_throws ArgumentError(
+                "initial conditions $a and $b give different values for u at the node coordinate (0.0, 0.0)"
+            ) lower([heat], [a, b], Ω; natural = boundarypieces(Ω))
+        end
+        same_ic = 2 * u(0, x, y) ~ 2 * x + 2 * y
+        single = lower([heat], [first_ic], Ω; natural = boundarypieces(Ω))
+        repeated = lower([heat], [first_ic, same_ic], Ω; natural = boundarypieces(Ω))
+        @test repeated.u0 == single.u0
+    end
+
+    @testset "roundoff-equivalent initial conditions" begin
+        Ω = box()
+        terms = u(0, x, y) ~ x / 10 + y / 10
+        combined = u(0, x, y) ~ (x + y) / 10
+        prob = lower([heat], [terms, combined], Ω; natural = boundarypieces(Ω))
+        coords = dof_coordinates(SciMLBase.problem_type(prob))
+        @test prob.u0 == [(x_ + y_) / 10 for (x_, y_) in eachcol(coords)]
+    end
+
+    @testset "repeated initial conditions compare to the first" begin
+        Ω = box()
+        close_ic = u(0, x, y) ~ 7.5e-9
+        far_ic = u(0, x, y) ~ 1.5e-8
+        prob = lower([heat], [ic, close_ic], Ω; natural = boundarypieces(Ω))
+        @test all(==(7.5e-9), prob.u0)
+        @test_throws ArgumentError(
+            "initial conditions $ic and $far_ic give different values for u at the node coordinate (0.0, 0.0)"
+        ) lower([heat], [ic, close_ic, far_ic], Ω; natural = boundarypieces(Ω))
+    end
+
     @testset "essential condition coupling two fields" begin
         Ω = box()
         eqs = [heat, Dt(v(t, x, y)) ~ Dx(Dx(v(t, x, y))) + Dy(Dy(v(t, x, y)))]
@@ -173,6 +208,64 @@ dirichlet(Ω) = [u(t, Γ) ~ 0 for Γ in sides(Ω)]
         @test_throws ArgumentError("time must be the first or the last argument of u(x, t, y), as in u(t, x, y) or u(x, y, t)") lower(
             [eq], bcs, Ω; dvs = [u(x, t, y)]
         )
+    end
+
+    @testset "unknowns of time only are rejected" begin
+        Ω = MeshDomain(rectangle_grid(Ferrite.Line, (4,)))
+        left, right = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+        eqs = [Dt(u(t, x)) ~ Dx(Dx(u(t, x))) + v(t), Dt(v(t)) ~ -v(t) + x]
+        bcs = [u(t, left) ~ 0, u(t, right) ~ 0, u(0, x) ~ 0, v(0) ~ 1]
+        msg = "v(t) depends on time only, but unknowns that depend on time alone are not supported: " *
+            "every unknown is a field on the mesh, so a lumped or global unknown cannot be coupled to the fields"
+        for (dvs, ps) in (([u(t, x), v(t)], []), ([u(t, x), v(t)], [v(t) => 1.0]), ([u(t, x)], [v(t)]), ([u(t, x)], []))
+            @named pdesys = PDESystem(eqs, bcs, [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], dvs, ps)
+            @test_throws ArgumentError(msg) discretize(pdesys, FEMDiscretization(Ω, t))
+        end
+        @variables outer(..)
+        source = outer(v(t))
+        @named pdesys = PDESystem(
+            [Dt(u(t, x)) ~ Dx(Dx(u(t, x))) + source], bcs[1:3],
+            [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x), v(t)], [source => 2.0]
+        )
+        @test_throws ArgumentError(msg) discretize(pdesys, FEMDiscretization(Ω, t))
+    end
+
+    @testset "numeric parameters written as calls of time" begin
+        Ω = MeshDomain(rectangle_grid(Ferrite.Line, (4,)))
+        left, right = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+        @parameters k(..)
+        @discretes d(t)
+        @testset "$a" for a in (k(t), d, v(t))
+            eqs = [Dt(u(t, x)) ~ a * Dx(Dx(u(t, x))) + a]
+            bcs = [u(t, left) ~ a * t, NormalDerivative(right)(u(t, right)) ~ a, u(0, x) ~ 2x]
+            sol, _ = fem_solve(eqs, bcs, Ω, (x,), t, [u(t, x)]; ps = [a => 2.0])
+            @test SciMLBase.successful_retcode(sol)
+            @test nodal_error(sol, u(t, x), (t_, x_) -> 2 * (t_ + x_)) < 1.0e-8
+        end
+    end
+
+    @testset "numeric parameter expressions containing time-only calls" begin
+        Ω = MeshDomain(rectangle_grid(Ferrite.Line, (4,)))
+        left, right = boundarypiece.(Ω, (:x1_lo, :x1_hi))
+        @parameters A(..)[1:2]
+        @variables outer(..)
+        @testset "array parameter" begin
+            a, b = A(t)[1], A(t)[2]
+            eqs = [Dt(u(t, x)) ~ a * Dx(Dx(u(t, x))) + b]
+            bcs = [u(t, left) ~ b * t, NormalDerivative(right)(u(t, right)) ~ a, u(0, x) ~ 2x]
+            sol, _ = fem_solve(eqs, bcs, Ω, (x,), t, [u(t, x)]; ps = [a => 2.0, b => 2.0])
+            @test SciMLBase.successful_retcode(sol)
+            @test nodal_error(sol, u(t, x), (t_, x_) -> 2 * (t_ + x_)) < 1.0e-8
+        end
+        @testset "$source" for source in (A(t)[1], outer(v(t)))
+            eqs = [Dt(u(t, x)) ~ Dx(Dx(u(t, x))) + source]
+            bcs = [u(t, left) ~ 0, u(t, right) ~ 0, u(0, x) ~ 0]
+            @named pdesys = PDESystem(
+                eqs, bcs, [x ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)], [source => 2.0]
+            )
+            ops = operators(pdesys, FEMDiscretization(Ω, t))
+            @test sum(ops.F) ≈ 2.0 atol = 8eps(2.0) rtol = 0
+        end
     end
 
     @testset "unknown spaces key" begin

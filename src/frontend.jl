@@ -14,12 +14,13 @@ _unwrap_arg(a) = SymbolicUtils.unwrap_const(unwrap(a))
 
 # Calls `f` once on each distinct subexpression of `ex`: one that occurs many times is stored once, and following every
 # occurrence takes time exponential in the depth of `c = sin(c) + cos(c)`.
-function _walk(f, ex, seen = Base.IdSet{Any}())
+function _walk(f, ex, seen = Base.IdSet{Any}(), skip = Returns(false))
     ex = _unwrap_arg(ex)
     ex in seen && return nothing
     push!(seen, ex)
+    skip(ex) && return nothing
     f(ex)
-    SymbolicUtils.iscall(ex) && foreach(a -> _walk(f, a, seen), SymbolicUtils.arguments(ex))
+    SymbolicUtils.iscall(ex) && foreach(a -> _walk(f, a, seen, skip), SymbolicUtils.arguments(ex))
     return nothing
 end
 
@@ -76,6 +77,32 @@ function _check_domains(pdesys, disc::FEMDiscretization)
     return nothing
 end
 
+# Every unknown is a field on the mesh. A call of time alone, `v(t)`, is allowed only as a parameter with a numeric value.
+function _check_time_only(pdesys, t, dvs)
+    t === nothing && return nothing
+    found = String[]
+    function check(ex)
+        SymbolicUtils.iscall(ex) && SymbolicUtils.issym(SymbolicUtils.operation(ex)) || return nothing
+        args = SymbolicUtils.arguments(ex)
+        length(args) == 1 && isequal(_unwrap_arg(only(args)), unwrap(t)) && push!(found, string(ex))
+        return nothing
+    end
+    foreach(u -> check(_unwrap_arg(u)), dvs)
+    given = _parameter_defaults(pdesys)
+    skip(ex) = !isempty(given) && get(given, ex, nothing) isa Number
+    seen = Base.IdSet{Any}()
+    for eq in Iterators.flatten((pdesys.eqs, pdesys.bcs))
+        _walk(check, eq.lhs - eq.rhs, seen, skip)
+    end
+    isempty(found) && return nothing
+    throw(
+        ArgumentError(
+            "$(join(unique(found), ", ")) depends on time only, but unknowns that depend on time alone are not " *
+                "supported: every unknown is a field on the mesh, so a lumped or global unknown cannot be coupled to the fields"
+        )
+    )
+end
+
 function PDEBase.interface_errors(pdesys::ModelingToolkit.PDESystem, v::PDEBase.VariableMap, disc::FEMDiscretization)
     _check_domains(pdesys, disc)
     dvs = PDEBase.depvars(v)
@@ -90,6 +117,7 @@ function PDEBase.interface_errors(pdesys::ModelingToolkit.PDESystem, v::PDEBase.
         )
     end
     t = v.time
+    _check_time_only(pdesys, t, dvs)
     for u in dvs
         args = SymbolicUtils.arguments(unwrap(u))
         t !== nothing && any(a -> isequal(a, t), args[2:(end - 1)]) &&
@@ -262,9 +290,13 @@ function _check_terms(wf)
     return nothing
 end
 
-function _parameter_values(pdesys, ctx)
+function _parameter_defaults(pdesys)
     ps = pdesys.ps isa SciMLBase.NullParameters ? () : pdesys.ps
-    given = Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
+    return Dict{Any, Any}(unwrap(p.first) => p.second for p in ps if p isa Pair)
+end
+
+function _parameter_values(pdesys, ctx)
+    given = _parameter_defaults(pdesys)
     return map(ctx.params) do p
         haskey(given, p) && given[p] isa Number ||
             throw(ArgumentError("parameter $p needs a numeric value in the PDESystem, as $p => value"))
@@ -404,9 +436,10 @@ end
 
 function _initial_values(ics, ctx, space, coords, an, names, pvals)
     u0 = zeros(Ferrite.ndofs(space.dh))
-    given = falses(length(names))
+    first_condition = zeros(Int, length(names))
+    first_values = Dict{Int, Vector{Float64}}()
     params = Dict{Any, Any}(p => v for (p, v) in zip(ctx.params, pvals))
-    for ic in ics
+    for (i, ic) in enumerate(ics)
         ex = unwrap(ic.lhs - ic.rhs)
         calls = Any[]
         _walk(e -> _field_index(ctx, e) === nothing || push!(calls, e), ex)
@@ -420,15 +453,29 @@ function _initial_values(ics, ctx, space, coords, an, names, pvals)
         (_depends(a, [z]) || isequal(a, 0)) && throw(ArgumentError("initial condition $ic must be linear in $(Num(call))"))
         value = substitute(-substitute(r, Dict(z => 0)) / a, params)
         fun = Symbolics.build_function(value, ctx.sivs...; expression = Val(false))
-        for d in field_range(space, names[f])
-            u0[d] = fun(coords[d]...)
-            isfinite(u0[d]) ||
-                throw(ArgumentError("initial condition $ic is not finite at the node coordinate $(Tuple(coords[d])): $(u0[d])"))
+        name = names[f]
+        dofs = field_range(space, name)
+        previous = first_condition[f]
+        reference = nothing
+        if iszero(previous)
+            first_condition[f] = i
+        else
+            reference = get!(first_values, f) do
+                u0[dofs]
+            end
         end
-        given[f] = true
+        for (j, d) in enumerate(dofs)
+            nodal_value = convert(eltype(u0), fun(coords[d]...))
+            isfinite(nodal_value) ||
+                throw(ArgumentError("initial condition $ic is not finite at the node coordinate $(Tuple(coords[d])): $nodal_value"))
+            if reference !== nothing && !isapprox(nodal_value, reference[j]; atol = 1.0e-8, rtol = 1.0e-8)
+                throw(ArgumentError("initial conditions $(ics[previous]) and $ic give different values for $name at the node coordinate $(Tuple(coords[d]))"))
+            end
+            u0[d] = nodal_value
+        end
     end
     for (f, op) in enumerate(ctx.ops)
-        given[f] || !any(m -> _depends(m, [an.slots.Ud[f]]), an.mass) ||
+        !iszero(first_condition[f]) || !any(m -> _depends(m, [an.slots.Ud[f]]), an.mass) ||
             throw(ArgumentError("$op has a time derivative but no initial condition"))
     end
     return u0
