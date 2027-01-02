@@ -155,7 +155,7 @@ function add_nonlinear!(r, N::FEMNonlinear, u, t)
     check_state(u)
     N.elimination === nothing && return add_full_nonlinear!(r, N, u, t)
     e = first(N.elimination)
-    r .+= view(add_full_nonlinear!(zeros(eltype(r), e.n), N, full_state(e, u), t), e.free)
+    r .+= view(add_full_nonlinear!(zeros(eltype(r), e.n), N, full_state(e, u, t), t), e.free)
     return r
 end
 
@@ -208,7 +208,7 @@ function add_nonlinear_jacobian!(J, N::FEMNonlinear, u, t)
             end
         else
             e, nzmap = elimination
-            vals, out = nonzeros(jacobian!(op.J, op, full_state(e, u), N.p, t)), nonzeros(J)
+            vals, out = nonzeros(jacobian!(op.J, op, full_state(e, u, t), N.p, t)), nonzeros(J)
             for k in eachindex(nzmap)
                 out[k] += vals[nzmap[k]]
             end
@@ -339,18 +339,21 @@ function replace_dirichlet_rows!(M, K, prescribed)
     return M, K
 end
 
-# What the post-step needs to rebuild the full dof vector from the free dofs.
+# What the post-step needs to rebuild the full dof vector from the free dofs. `data` is `nothing` for Dirichlet data
+# that are constant in time, which are then `values`, and otherwise the `FEMLoad` that evaluates `g(t)`.
 struct DirichletElimination
     n::Int
     free::Vector{Int}
     prescribed::Vector{Int}
     values::Vector{Float64}
+    data::Union{Nothing, FEMLoad}
 end
+DirichletElimination(n, free, prescribed, values) = DirichletElimination(n, free, prescribed, values, nothing)
 
-function full_state(e::DirichletElimination, u_free)
+function full_state(e::DirichletElimination, u_free, t)
     u = zeros(eltype(u_free), e.n)
     u[e.free] = u_free
-    u[e.prescribed] = e.values
+    u[e.prescribed] = e.data === nothing ? e.values : dirichlet_values!(zeros(length(e.prescribed)), e.data, t)
     return u
 end
 
@@ -358,18 +361,17 @@ end
     eliminate_dirichlet(ops::FEMOperators) -> (reduced::FEMOperators, elimination)
 
 Restrict `ops` to its free dofs `fr` (spec §7.3): `M[fr, fr]`, `K[fr, fr]` and the load
-`F[fr] - K[fr, cd] g` for the prescribed dofs `cd`. The Dirichlet data `g` must be constant in
-time, so `g' = 0` and the term `M[fr, cd] g'` vanishes; time-dependent data, and operators
-with every dof prescribed, throw an `ArgumentError`.
+`F[fr] - K[fr, cd] g - M[fr, cd] g'` for the prescribed dofs `cd`. For Dirichlet data that are constant in
+time `g' = 0` and the load keeps its form; for data that depend on time the load is a function of `t`, with
+`g'` from [`dirichlet_rates`](@ref), so such data must accept `ForwardDiff.Dual` numbers (otherwise the load
+throws the `ArgumentError` of `dirichlet_rates` when it is evaluated). Operators with every dof prescribed throw an `ArgumentError`.
 The field ranges of `reduced` count free dofs only, and a field whose dofs are all prescribed
-is left out of them; `full_state(elimination, u_free)` rebuilds
-the full dof vector with `u[cd] = g`. A nonlinear part `N` is kept: it is evaluated at that
+is left out of them; `full_state(elimination, u_free, t)` rebuilds
+the full dof vector with `u[cd] = g(t)`. A nonlinear part `N` is kept: it is evaluated at that
 full vector, with its rows `fr` and its Jacobian block `[fr, fr]`.
 """
 function eliminate_dirichlet(ops::FEMOperators)
     F = ops.load
-    F.values isa Union{Number, AbstractVector} ||
-        throw(ArgumentError("eliminate_dirichlet needs Dirichlet data that are constant in time"))
     n = size(ops.K, 1)
     isfree = trues(n)
     isfree[ops.prescribed] .= false
@@ -378,9 +380,21 @@ function eliminate_dirichlet(ops::FEMOperators)
         ArgumentError("dirichlet = :eliminate leaves no unknowns because every dof is prescribed; use the default dirichlet = :algebraic")
     )
     g = dirichlet_values!(zeros(length(ops.prescribed)), F, 0.0)
-    Kg = ops.K[free, ops.prescribed] * g
-    load = F.load isa AbstractVector ? F.load[free] - Kg :
-        (out, t) -> (out .= view(F.load(zeros(n), t), free) .- Kg; out)
+    Kfd = ops.K[free, ops.prescribed]
+    moving = !(F.values isa Union{Number, AbstractVector})
+    if moving
+        Mfd = ops.M[free, ops.prescribed]
+        load = function (out, t)
+            full = F.load isa AbstractVector ? F.load : F.load(zeros(n), t)
+            gt = dirichlet_values!(zeros(length(ops.prescribed)), F, t)
+            out .= view(full, free) .- Kfd * gt .- Mfd * dirichlet_rates(F, t)
+            return out
+        end
+    else
+        Kg = Kfd * g
+        load = F.load isa AbstractVector ? F.load[free] - Kg :
+            (out, t) -> (out .= view(F.load(zeros(n), t), free) .- Kg; out)
+    end
     stop = 0
     fields = Pair{Symbol, UnitRange{Int}}[]
     for (name, r) in ops.fields
@@ -390,7 +404,7 @@ function eliminate_dirichlet(ops::FEMOperators)
         stop += nfree
     end
     reduced = FEMOperators(ops.M[free, free], ops.K[free, free], load, fields)
-    elimination = DirichletElimination(n, free, ops.prescribed, g)
+    elimination = DirichletElimination(n, free, ops.prescribed, g, moving ? F : nothing)
     N = ops.nonlinear
     N === nothing && return reduced, elimination
     # The positions of the stored entries of K[free, free], which has the pattern of N's Jacobian block.
