@@ -415,7 +415,153 @@ function assemble_sources!(F, ctx::AssemblyContext, kernels, p, t)
     return F
 end
 
-function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
+# The bilinear terms of one equation integrated against a constant test function, per trial dof. `magnitude` bounds
+# the quadrature contributions summed into `signed`, so roundoff from cancellation is judged on that dof's own scale.
+struct BalanceOp
+    signed::Vector{Float64}
+    magnitude::Vector{Float64}
+    se::Vector{Float64}
+    me::Vector{Float64}
+end
+
+_sized(op::BalanceOp, n) = op
+_start_cell!(op::BalanceOp, dofs) = (fill!(op.se, 0); fill!(op.me, 0); nothing)
+function _finish_cell!(op::BalanceOp, dofs)
+    for (i, d) in enumerate(dofs)
+        op.signed[d] += op.se[i]
+        op.magnitude[d] += op.me[i]
+    end
+    return nothing
+end
+
+function _kernel!(op::BalanceOp, k, ::Val{E}, vals, xs, ranges::NTuple{NF}, p, t) where {E, NF}
+    isempty(ranges[E]) && return nothing
+    ve = vals[E]
+    for q in 1:Ferrite.getnquadpoints(ve)
+        dΩ = Ferrite.getdetJdV(ve, q)
+        X = Ferrite.spatial_coordinate(ve, q, xs)
+        dim = length(X)
+        c = k.coeffs(X, t, _normal(ve, q, X), p)
+        for b in 1:NF
+            cu, g0 = c[b], NF + (b - 1) * dim
+            cg = sum(d -> abs(c[g0 + d]), 1:dim)
+            iszero(cu) && iszero(cg) && continue
+            for (j, col) in enumerate(ranges[b])
+                ∇φ = Ferrite.shape_gradient(vals[b], q, j)
+                op.se[col] += (cu * Ferrite.shape_value(vals[b], q, j) + sum(d -> c[g0 + d] * ∇φ[d], 1:dim)) * dΩ
+                op.me[col] += (abs(cu) + cg * sum(abs, ∇φ)) * abs(dΩ)
+            end
+        end
+    end
+    return nothing
+end
+
+function _balance_coefficients(balance, slots)
+    state = [slots.U; slots.G]
+    coeffs = [checked_derivative(Num(balance), s) for s in state]
+    reconstructed = sum(coeffs .* state)
+    isequal(_unwrap_arg(Symbolics.expand(balance - reconstructed)), 0) || return nothing
+    return coeffs
+end
+
+function _total_derivative(coeffs, slots)
+    n, dim = length(slots.U), length(slots.X)
+    for b in 1:n
+        divergence = sum(Symbolics.derivative(coeffs[n + (b - 1) * dim + d], slots.X[d]) for d in 1:dim)
+        isequal(_unwrap_arg(Symbolics.simplify(Symbolics.expand(coeffs[b] - divergence))), 0) || return false
+    end
+    return true
+end
+
+function _flux_coefficients(coeffs, slots)
+    n, dim = length(slots.U), length(slots.X)
+    flux = [Num(0) for _ in 1:(n * (1 + dim))]
+    for b in 1:n
+        flux[b] = sum(coeffs[n + (b - 1) * dim + d] * slots.N[d] for d in 1:dim)
+    end
+    return flux
+end
+
+function _assemble_balance(groups, ctx, pvals, ties)
+    n, ne = Ferrite.ndofs(ctx.dh), _max_ndofs(ctx.dh)
+    op = BalanceOp(zeros(n), zeros(n), zeros(ne), zeros(ne))
+    _assemble!(op, ctx, (), Tuple(groups), pvals, 0.0)
+    for (m, s) in ties
+        op.signed[s] += op.signed[m]
+        op.magnitude[s] += op.magnitude[m]
+    end
+    return op
+end
+
+# Whether the rows of equation `f` sum to zero for every free dof, with tied dofs summed into their master.
+function _redundant_rows(f, terms, test_rules, slots, ctx, free, ties, pvals)
+    facet_groups, flux_groups = [], []
+    pieces = Dict{Any, Any}(ctx.facetsets)
+    boundary = _boundary_facets(ctx.dh.grid)
+    pieces[:steady_boundary] = boundary
+    rctx = AssemblyContext(ctx.dh, ctx.fields, ctx.cellvalues, ctx.facetvalues, pieces)
+    for (term, ex) in terms
+        term.eq == f || continue
+        balance = Symbolics.expand(substitute(ex, test_rules))
+        isequal(_unwrap_arg(balance), 0) && continue
+        term.kind === :nonlinear && return false
+        coeffs = _balance_coefficients(balance, slots)
+        coeffs === nothing && return false
+        if term isa FacetTerm
+            compiled = compile_tuple(coeffs, (slots.X, slots.T, slots.N, slots.P))
+            k = (; eq = f, coeffs = compiled)
+            push!(facet_groups, (rctx.facetsets[term.piece], (k,), term.piece))
+        else
+            _total_derivative(coeffs, slots) || return false
+            compiled = compile_tuple(_flux_coefficients(coeffs, slots), (slots.X, slots.T, slots.N, slots.P))
+            k = (; eq = f, coeffs = compiled)
+            push!(flux_groups, (boundary, (k,), :steady_boundary))
+        end
+    end
+    n = Ferrite.ndofs(ctx.dh)
+    free_mask = falses(n)
+    free_mask[free] .= true
+    if !isempty(facet_groups)
+        op = _assemble_balance(facet_groups, rctx, pvals, ties)
+        any(d -> free_mask[d] && !iszero(op.signed[d]), 1:n) && return false
+    end
+    isempty(flux_groups) && return true
+    op = _assemble_balance(flux_groups, rctx, pvals, ties)
+    return all(d -> !free_mask[d] || abs(op.signed[d]) <= 128 * eps(Float64) * op.magnitude[d], 1:n)
+end
+
+function _steady_pins!(prescribed, wf, fields, ctx, ties, coords, pvals, pins)
+    slots = wf.analysis.slots
+    rules = Dict{Any, Any}(unwrap(P) => v for (P, v) in zip(slots.P, pvals))
+    terms = [(t, substitute(unwrap(t.integrand), rules)) for t in [wf.volume; wf.facet] if t.kind in (:bilinear, :nonlinear)]
+    shift = Symbolics.variable(gensym(:shift))
+    taken = [prescribed; first.(ties)]
+    free = setdiff(1:Ferrite.ndofs(ctx.dh), taken)
+    test_rules = Dict{Any, Any}(unwrap(w) => 0 for w in wf.test.W)
+    test_rules[unwrap(wf.test.V)] = 1
+    unpinned = Symbol[]
+    for (f, (name, r)) in enumerate(fields)
+        U = unwrap(slots.U[f])
+        invariant = !isempty(r) && !any(in(r), prescribed) && all(terms) do (_, ex)
+            !_depends(ex, (U,)) || isequal(
+                _unwrap_arg(Symbolics.simplify(Symbolics.expand(substitute(ex, Dict(U => U + shift)) - ex))), 0
+            )
+        end
+        if !haskey(pins, f)
+            invariant && push!(unpinned, name)
+            continue
+        end
+        invariant || throw(ArgumentError("cannot pin $(name): its constant is already fixed or its shift invariance cannot be proven, because of a Dirichlet condition on it, a weak reaction, or a nonlinear term in its value"))
+        _redundant_rows(f, terms, test_rules, slots, ctx, free, ties, pvals) ||
+            throw(ArgumentError("cannot pin $(name): replacing one of its equation rows is unsupported; row redundancy could not be established from the weak form"))
+        point = pins[f]
+        push!(prescribed, argmin(d -> sum(k -> (coords[d][k] - point[k])^2, eachindex(point)), intersect(r, free)))
+    end
+    isempty(unpinned) || @warn "the steady problem is singular: no condition fixes the constant of $(join(unpinned, ", ")), so a solution is determined only up to an additive constant (and has none if the data are incompatible). Pin one point with `FEMDiscretization(…; pin = [$(first(unpinned)) => point])` or add a Dirichlet condition"
+    return nothing
+end
+
+function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet, steady, pins)
     kernels = emit_kernels(wf)
     # `emit_kernels` sums the terms sharing an equation, kind and piece, so a kernel is dynamic when any of its terms is.
     terms = [[(t, nothing) for t in wf.volume]; [(t, t.piece) for t in wf.facet]]
@@ -433,11 +579,16 @@ function _operators(space, wf, names, dirichlet, pvals, t0, timedep_dirichlet)
         FEMNonlinear(NonlinearOperator(_fresh_values(ctx), kernels; pattern = space.pattern), pvals) : nothing
     coords = _dof_coordinates(space)
     values!, values0 = _dirichlet_values(space, dirichlet, coords, pvals, t0)
+    fields = [name => field_range(space, name) for name in names]
+    prescribed = copy(prescribed_dofs(space))
+    if steady
+        _steady_pins!(prescribed, wf, fields, ctx, space.ties, coords, pvals, pins)
+        append!(values0, zeros(length(prescribed) - length(values0)))
+    end
     ops = FEMOperators(
-        M, K, load, [name => field_range(space, name) for name in names];
-        prescribed = prescribed_dofs(space), dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
+        M, K, load, fields; prescribed, dirichlet_values = timedep_dirichlet ? values! : values0, nonlinear, ties = space.ties
     )
-    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed = prescribed_dofs(space), dirichlet_values = values0, timedep_dirichlet)
+    raw = (; M, K, load, nonlinear = nonlinear !== nothing, prescribed, dirichlet_values = values0, timedep_dirichlet)
     return ops, coords, raw
 end
 
@@ -557,7 +708,9 @@ function _lower(pdesys, disc::FEMDiscretization)
     disc.dirichlet === :eliminate && !isempty(periodic) && throw(
         ArgumentError("dirichlet = :eliminate does not support periodic conditions; use the default dirichlet = :algebraic")
     )
-    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing)
+    all(k -> any(isequal(k), ctx.ops), keys(disc.pin)) || throw(ArgumentError("pin must name a dependent variable of the system"))
+    pins = Dict(f => disc.pin[op] for (f, op) in enumerate(ctx.ops) if haskey(disc.pin, op))
+    ops, coords, raw = _operators(space, wf, names, dirichlet, pvals, t0, timedep !== nothing, steady, pins)
     u0 = _initial_values(Equation[b.eq for b in ics], ctx, space, coords, an, names, pvals)
     dirichlet_values!(view(u0, ops.prescribed), ops.load, t0)
     for (m, s) in ops.ties
@@ -799,8 +952,8 @@ builds its own system around them (such as a component with boundary ports). Ret
   - `F`: the load vector, the volume sources and natural boundary data, without Dirichlet values;
   - `fields`: `name => dof range` per field, in declared order;
   - `differential_vars`: rows of `M` with a nonzero entry;
-  - `prescribed`, `dirichlet_values`: the dofs of the `PDESystem`'s Dirichlet conditions and
-    their values (the rows `M` and `K` would have replaced);
+  - `prescribed`, `dirichlet_values`: the dofs of the `PDESystem`'s Dirichlet conditions, followed by
+    the dofs of the `pin` of the discretization, and their values (the rows `M` and `K` would have replaced);
   - `u0`: the initial dof vector, with the Dirichlet values on the prescribed dofs. It always has
     every dof, also under `dirichlet = :eliminate`, where the `DAEProblem`'s own `u0` holds the
     free dofs only;

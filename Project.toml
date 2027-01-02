@@ -1,6 +1,6 @@
 name = "FiniteElementMethod"
 uuid = "e08948db-0ae8-498a-9b98-73fc7f237ce3"
-version = "0.1.15"
+version = "0.1.16"
 authors = ["Alex Jones <alex.w.jones1994@gmail.com>"]
 
 [deps]
@@ -36,7 +36,7 @@ DomainSets = "0.8"
 Ferrite = "1.7"
 FerriteGmsh = "1.5"
 ForwardDiff = "1.4"
-Gmsh = "0.3"
+Gmsh = "0.3, 0.4"
 LinearAlgebra = "1.10"
 ModelingToolkit = "11.34"
 LinearSolve = "5"

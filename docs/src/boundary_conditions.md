@@ -275,7 +275,16 @@ These are errors whatever `boundary_check` is: a facet in two pieces that both c
 (which includes two Dirichlet values on one facet through overlapping pieces, and the same piece
 and field listed twice), and a piece that is not on the boundary.
 
-Detecting a singular pure-Neumann problem is not part of this check.
+## Singular steady problems
+
+Steady pure Neumann Poisson problems and enclosed-flow pressures can have a free additive constant.
+`discretize` warns when the weak form is invariant under a constant shift of an unconstrained field.
+Gradient-only terms preserve this invariance. The check covers constant shifts and can see weak reactions
+even when quadrature misses them.
+
+Set `pin = [p => (0.0, 0.0)]` on [`FEMDiscretization`](@ref) to prescribe the nearest free dof to zero.
+The pin requires a free constant and a redundant equation row after prescribed and periodic constraints.
+With incompatible data the dropped row absorbs the residual, so check compatibility separately.
 
 ## Validation
 
@@ -297,6 +306,7 @@ is an error that names the problem; nothing falls back to `mtkcompile`.
 | A periodic condition with `dirichlet = :eliminate`, or one that ties dofs in `operators` without `periodic_identification = true` | error |
 | A time argument between spatial arguments, such as `u(x, t, y)` | error |
 | Two Dirichlet pieces of one field sharing nodes | the condition listed last wins |
+| A steady field with no condition that fixes its constant | one warning per `discretize` call; `pin` fixes it |
 | Boundary facets with no condition for a field | natural zero-flux condition, with one warning per `discretize` call when that field's equation has a flux; `natural` declares them, `boundary_check = :error` or `:off` |
 | A piece that is not on the boundary | error |
 | A submesh cell that matches no facet, or an interior facet, of the parent | error from `add_boundary_pieces!` |
