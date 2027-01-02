@@ -732,10 +732,10 @@ function _steady_problem(parts; kwargs...)
     cache = Dict{UInt, Tuple{WeakRef, typeof(initial)}}()
     residual = SteadyResidual(SteadyAssembly(parts.reassemble, initial, cache, ReentrantLock(), t0))
     function jac!(J, u, p)
-        ops, _ = _steady_current(residual.asm, p)
-        check_pattern(J, ops.K, "the Jacobian")
-        copyto!(nonzeros(J), nonzeros(ops.K))
-        N = ops.nonlinear
+        current_ops, _ = _steady_current(residual.asm, p)
+        check_pattern(J, current_ops.K, "the Jacobian")
+        copyto!(nonzeros(J), nonzeros(current_ops.K))
+        N = current_ops.nonlinear
         N === nothing || add_nonlinear_jacobian!(J, N, u, t0)
         return nothing
     end
