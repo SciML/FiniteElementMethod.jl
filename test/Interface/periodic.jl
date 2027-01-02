@@ -155,6 +155,7 @@ end
     @named pdesys = PDESystem([heat], bcs, [(x, y) ∈ Ω, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [])
     disc = FEMDiscretization(Ω, t; spaces = Dict(u => Ferrite.Nedelec{RefTriangle, 1}()))
     @test_throws "is not a nodal Lagrange space" discretize(pdesys, disc)
+    @test_throws "is not a nodal Lagrange space" FiniteElementMethod.operators(pdesys, disc; periodic_identification = true)
 end
 
 # PDE:    ((1 + u^2) u_x)_x + ((1 + u^2) u_y)_y - u = f, a steady nonlinear diffusion solved by Newton's method
